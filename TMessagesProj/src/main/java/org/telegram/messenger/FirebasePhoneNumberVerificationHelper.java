@@ -211,8 +211,8 @@ public class FirebasePhoneNumberVerificationHelper {
 
         final TLRPC.TL_auth_initFirebasePnvLogin req =
                 new TLRPC.TL_auth_initFirebasePnvLogin();
-        req.api_id = BuildVars.APP_ID;
-        req.api_hash = BuildVars.APP_HASH;
+        req.api_id = org.veyra.client.VeyraUIConfig.getApiId(currentAccount);
+        req.api_hash = org.veyra.client.VeyraUIConfig.getApiHash(currentAccount);
         req.except_ids = UserConfig.getLoggedInAccountIds();
 
         final int requestId = ConnectionsManager.getInstance(currentAccount).sendRequestTyped(

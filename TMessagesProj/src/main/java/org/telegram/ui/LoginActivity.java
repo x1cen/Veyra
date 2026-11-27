@@ -2758,11 +2758,13 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                     org.veyra.client.VeyraFakeIdentity.setEnabled(currentAccount, fakeIdentity);
                     if (fakeIdentity) {
                         useMyOwnCredentials = false;
+                        org.veyra.client.VeyraUIConfig.clearCustomCredentials(currentAccount);
                         if (credentialsBox != null) {
                             credentialsBox.setChecked(false, true);
                         }
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.fire_on, "Change Identity enabled").show();
                     } else {
+                        org.veyra.client.VeyraUIConfig.clearCustomCredentials(currentAccount);
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.contacts_sync_off, "Change Identity disabled").show();
                     }
                 });
@@ -2786,6 +2788,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                         }
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.info, "Custom API credentials enabled").show();
                     } else {
+                        org.veyra.client.VeyraUIConfig.clearCustomCredentials(currentAccount);
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.contacts_sync_off, "Using default Telegram credentials").show();
                     }
                 });
@@ -11056,11 +11059,18 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             }
 
             org.veyra.client.VeyraUIConfig.setCustomCredentials(currentAccount, customId, hashStr);
-            BuildVars.APP_ID = customId;
-            BuildVars.APP_HASH = hashStr;
 
             try {
-                ConnectionsManager.getInstance(currentAccount).setDeviceParams(customId, Build.MANUFACTURER + " " + Build.MODEL, "SDK " + Build.VERSION.SDK_INT, "11.12.0", "en", "en");
+                String sysLang = LocaleController.getSystemLocaleStringIso639();
+                String appLang = LocaleController.getLocaleStringIso639();
+                if (TextUtils.isEmpty(sysLang)) sysLang = "en";
+                if (TextUtils.isEmpty(appLang)) appLang = "en";
+                String appVer = BuildConfig.VERSION_NAME;
+                try {
+                    PackageInfo pInfo = ApplicationLoader.applicationContext.getPackageManager().getPackageInfo(ApplicationLoader.applicationContext.getPackageName(), 0);
+                    appVer = pInfo.versionName;
+                } catch (Throwable ignored) {}
+                ConnectionsManager.getInstance(currentAccount).setDeviceParams(customId, Build.MANUFACTURER + Build.MODEL, "SDK " + Build.VERSION.SDK_INT, appVer, appLang, sysLang);
             } catch (Throwable ignored) {}
 
             ((PhoneView) views[VIEW_PHONE_INPUT]).proceedSendCode(currentParams);
@@ -11330,8 +11340,6 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             if (!appVer.isEmpty()) currentProfile.appVersion = appVer;
 
             org.veyra.client.VeyraFakeIdentity.saveProfile(currentAccount, currentProfile);
-            BuildVars.APP_ID = customId;
-            BuildVars.APP_HASH = hashStr;
 
             try {
                 ConnectionsManager.getInstance(currentAccount).setDeviceParams(

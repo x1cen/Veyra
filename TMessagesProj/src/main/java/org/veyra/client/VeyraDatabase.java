@@ -454,13 +454,20 @@ public final class VeyraDatabase {
 
                     try {
                         db.executeFast(String.format(Locale.US, "DELETE FROM messages_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did)).stepThis().dispose();
-                        db.executeFast(String.format(Locale.US, "DELETE FROM messages_topics WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did)).stepThis().dispose();
-                        db.executeFast(String.format(Locale.US, "DELETE FROM media_v4 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did)).stepThis().dispose();
-                        db.executeFast(String.format(Locale.US, "DELETE FROM chat_pinned_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did)).stepThis().dispose();
-                        db.executeFast(String.format(Locale.US, "DELETE FROM widget_state WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did)).stepThis().dispose();
-                        db.executeFast(String.format(Locale.US, "DELETE FROM bot_keyboard WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did)).stepThis().dispose();
                     } catch (Throwable t) {
                         FileLog.e(t);
+                    }
+                    String[] extraTables = new String[]{
+                        "messages_topics", "media_v4", "media_topics",
+                        "chat_pinned_v2", "polls_v2", "widget_state",
+                        "widget_heights", "bot_keyboard", "bot_keyboard_topics"
+                    };
+                    for (String table : extraTables) {
+                        try {
+                            db.executeFast(String.format(Locale.US, "DELETE FROM %s WHERE mid IN(%s) AND (uid = %d OR uid = %d)", table, ids, did, -did)).stepThis().dispose();
+                        } catch (Throwable t) {
+                            FileLog.e(t);
+                        }
                     }
                 }
             }
@@ -471,7 +478,30 @@ public final class VeyraDatabase {
                 } catch (Throwable ignored) {}
             }
 
-            // Mark all deleted messages as self-deleted so ChatActivity removes them immediately
+            // Resolve channel IDs on storage queue before clearing Veyra state or posting to UI thread
+            final LongSparseArray<Long> resolvedChannelIds = new LongSparseArray<>();
+            if (deletedByDialog != null && deletedByDialog.size() > 0) {
+                for (int a = 0; a < deletedByDialog.size(); a++) {
+                    long did = deletedByDialog.keyAt(a);
+                    if (did < 0) {
+                        TLRPC.Chat chat = VeyraScope.findChat(account, -did);
+                        if (chat != null && org.telegram.messenger.ChatObject.isChannel(chat)) {
+                            resolvedChannelIds.put(did, chat.id);
+                        }
+                    }
+                }
+            }
+
+            if (specificDialogId != 0) {
+                vDb.deleteForDialog(specificDialogId);
+                VeyraEditHistoryManager.clearDialog(account, specificDialogId);
+                VeyraAntiDelete.removeChatDeleted(account, specificDialogId);
+            } else {
+                VeyraAntiDelete.clearAll(account);
+                VeyraEditHistoryManager.clearAll(account);
+            }
+
+            // Mark all purged messages as self-deleted AFTER clearAll so ChatActivity removes them immediately
             if (deletedByDialog != null && deletedByDialog.size() > 0) {
                 for (int a = 0; a < deletedByDialog.size(); a++) {
                     long did = deletedByDialog.keyAt(a);
@@ -483,16 +513,6 @@ public final class VeyraDatabase {
                         }
                     }
                 }
-            }
-
-            if (specificDialogId != 0) {
-                vDb.deleteForDialog(specificDialogId);
-                VeyraEditHistoryManager.clearDialog(account, specificDialogId);
-                VeyraAntiDelete.removeChatDeleted(account, specificDialogId);
-            } else {
-                vDb.clearAll();
-                VeyraEditHistoryManager.clearAll(account);
-                VeyraAntiDelete.clearAll(account);
             }
 
             try {
@@ -512,11 +532,8 @@ public final class VeyraDatabase {
                         long did = finalDeletedByDialog.keyAt(a);
                         ArrayList<Integer> mids = finalDeletedByDialog.valueAt(a);
                         if (mids != null && !mids.isEmpty()) {
-                            long channelId = 0;
-                            if (did < 0) {
-                                TLRPC.Chat chat = MessagesController.getInstance(account).getChat(-did);
-                                channelId = (chat != null && org.telegram.messenger.ChatObject.isChannel(chat)) ? chat.id : 0;
-                            }
+                            Long resolvedCid = resolvedChannelIds.get(did);
+                            long channelId = resolvedCid != null ? resolvedCid : 0;
                             NotificationCenter.getInstance(account).postNotificationName(
                                 NotificationCenter.messagesDeleted,
                                 mids,

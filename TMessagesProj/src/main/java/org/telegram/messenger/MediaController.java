@@ -1099,6 +1099,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
     private int emojiSoundPlayerNum = 0;
     private boolean isStreamingCurrentAudio;
     private int playerNum;
+    private final java.util.Set<String> retriedAudioRecoveryKeys = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private String shouldSavePositionForCurrentAudio;
     private long lastSaveTime;
     private float currentPlaybackSpeed = 1.0f;
@@ -3994,6 +3995,9 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                             lastProgress = seekTo;
                             seekToProgressPending = 0;
                         }
+                        if (playbackState == ExoPlayer.STATE_READY && messageObject != null) {
+                            retriedAudioRecoveryKeys.remove(messageObject.currentAccount + "_" + messageObject.getDialogId() + "_" + messageObject.getId());
+                        }
                         if (audioPlayer != null && CastSync.isActive()) {
                             audioPlayer.setMute(true);
                         }
@@ -4005,13 +4009,14 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                         final File corruptedFile = cacheFile;
                         final MessageObject currentMsg = messageObject;
                         cleanupPlayer(true, true);
-                        if (corruptedFile != null && corruptedFile.exists()) {
-                            try {
-                                corruptedFile.delete();
-                            } catch (Exception ex) {
-                                FileLog.e(ex);
-                            }
-                            if (currentMsg != null) {
+                        if (corruptedFile != null && corruptedFile.exists() && currentMsg != null) {
+                            String recoveryKey = currentMsg.currentAccount + "_" + currentMsg.getDialogId() + "_" + currentMsg.getId();
+                            if (retriedAudioRecoveryKeys.add(recoveryKey)) {
+                                try {
+                                    corruptedFile.delete();
+                                } catch (Exception ex) {
+                                    FileLog.e(ex);
+                                }
                                 currentMsg.mediaExists = false;
                                 AndroidUtilities.runOnUIThread(() -> playMessage(currentMsg));
                             }

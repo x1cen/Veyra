@@ -138,6 +138,7 @@ public class VeyraQrHelper {
                             ApplicationLoader.applicationContext.startActivity(chooserIntent);
                         }
                     } else {
+                        AndroidUtilities.addToClipboard(text);
                         BulletinFactory.of(Bulletin.BulletinWindow.make(context), resourcesProvider).createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
                     }
                 });
@@ -175,9 +176,10 @@ public class VeyraQrHelper {
             if (results.isEmpty()) {
                 inverted = invert(bitmap);
                 results.addAll(readQrInternal(inverted));
-                AndroidUtilities.recycleBitmap(inverted);
             }
         } catch (Throwable ignored) {
+        } finally {
+            AndroidUtilities.recycleBitmap(inverted);
         }
         return results;
     }

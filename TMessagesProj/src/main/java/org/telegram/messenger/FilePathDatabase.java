@@ -590,6 +590,37 @@ public class FilePathDatabase {
                 FileLog.e(e);
             }
 
+            if (!filesToDelete.isEmpty()) {
+                SQLitePreparedStatement deletePathState = null;
+                boolean inTx = false;
+                try {
+                    database.beginTransaction();
+                    inTx = true;
+                    deletePathState = database.executeFast("DELETE FROM paths WHERE path = ?");
+                    for (File f : filesToDelete) {
+                        if (f != null) {
+                            deletePathState.requery();
+                            deletePathState.bindString(1, f.getPath());
+                            deletePathState.step();
+                        }
+                    }
+                    database.commitTransaction();
+                    inTx = false;
+                } catch (Exception e) {
+                    FileLog.e(e);
+                } finally {
+                    if (inTx) {
+                        try {
+                            database.commitTransaction();
+                        } catch (Throwable ignored) {}
+                    }
+                    if (deletePathState != null) {
+                        deletePathState.dispose();
+                    }
+                }
+                cache.clear();
+            }
+
             for (File f : filesToDelete) {
                 try {
                     if (f != null && f.exists()) {
