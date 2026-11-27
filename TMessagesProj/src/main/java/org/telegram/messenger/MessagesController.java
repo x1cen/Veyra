@@ -9361,6 +9361,9 @@ public class MessagesController extends BaseController implements NotificationCe
             } else if (welcomeMessages) {
                 getMessagesStorage().markMessagesAsDeleted(dialogId, messages, true, false, ChatActivity.MODE_WELCOME_MESSAGES, topicId);
             } else {
+                if (!cacheOnly && dialogId != 0) {
+                    org.veyra.client.VeyraAntiDelete.addSelfDeletedMessages(currentAccount, dialogId, messages);
+                }
                 if (channelId == 0) {
                     for (int a = 0; a < messages.size(); a++) {
                         Integer id = messages.get(a);
@@ -9963,6 +9966,28 @@ public class MessagesController extends BaseController implements NotificationCe
             dialogs.remove(dialog);
         }
         removeDialogFromCommunityMap(dialog);
+    }
+
+    public void removeDialogFromMemory(long did) {
+        TLRPC.Dialog dialog = dialogs_dict.get(did);
+        if (dialog != null) {
+            removeDialog(dialog);
+        }
+        ArrayList<MessageObject> msgs = dialogMessage.remove(did);
+        if (msgs != null) {
+            for (int i = 0; i < msgs.size(); i++) {
+                MessageObject msg = msgs.get(i);
+                if (msg != null) {
+                    if (msg.messageOwner.peer_id.channel_id == 0) {
+                        dialogMessagesByIds.remove(msg.getId());
+                    }
+                    if (msg.messageOwner.random_id != 0) {
+                        dialogMessagesByRandomIds.remove(msg.messageOwner.random_id);
+                    }
+                }
+            }
+        }
+        getNotificationsController().removeNotificationsForDialog(did);
     }
 
     private void removeDialogFromCommunityMap(TLRPC.Dialog dialog) {
@@ -13041,9 +13066,21 @@ public class MessagesController extends BaseController implements NotificationCe
                 putUsers(dialogsRes.users, false);
                 putChats(dialogsRes.chats, false);
 
+                ArrayList<TLRPC.Dialog> preservedPeerDialogs = null;
+                LongSparseArray<ArrayList<MessageObject>> preservedPeerMessages = null;
                 for (int a = 0; a < allDialogs.size(); a++) {
                     TLRPC.Dialog oldDialog = allDialogs.get(a);
                     if (!DialogObject.isEncryptedDialog(oldDialog.id)) {
+                        if (DialogObject.isUserDialog(oldDialog.id)
+                                && org.veyra.client.VeyraAntiDelete.isChatDeleted(currentAccount, oldDialog.id, null)
+                                && new_dialogs_dict.get(oldDialog.id) == null) {
+                            if (preservedPeerDialogs == null) {
+                                preservedPeerDialogs = new ArrayList<>();
+                                preservedPeerMessages = new LongSparseArray<>();
+                            }
+                            preservedPeerDialogs.add(oldDialog);
+                            preservedPeerMessages.put(oldDialog.id, dialogMessage.get(oldDialog.id));
+                        }
                         dialogs_dict.remove(oldDialog.id);
                         ArrayList<MessageObject> messages = dialogMessage.get(oldDialog.id);
                         dialogMessage.remove(oldDialog.id);
@@ -13060,6 +13097,13 @@ public class MessagesController extends BaseController implements NotificationCe
                                 }
                             }
                         }
+                    }
+                }
+                if (preservedPeerDialogs != null) {
+                    for (int a = 0; a < preservedPeerDialogs.size(); a++) {
+                        TLRPC.Dialog preserved = preservedPeerDialogs.get(a);
+                        new_dialogs_dict.put(preserved.id, preserved);
+                        new_dialogMessage.put(preserved.id, preservedPeerMessages.get(preserved.id));
                     }
                 }
 
@@ -14043,17 +14087,22 @@ public class MessagesController extends BaseController implements NotificationCe
                         }
                         if (getMediaDataController().getDraft(dialog.id, 0) == null) {
                             TLRPC.Dialog currentDialog = dialogs_dict.get(dialog.id);
-                            if (currentDialog == null) {
-                                if (BuildVars.LOGS_ENABLED) {
-                                    FileLog.d("checkLastDialogMessage for " + dialog.id + " current dialog not found");
-                                }
-                                getMessagesStorage().isDialogHasTopMessage(dialog.id, () -> deleteDialog(dialog.id, 3));
-                            } else {
-                                if (BuildVars.LOGS_ENABLED) {
-                                    FileLog.d("checkLastDialogMessage for " + dialog.id + " current dialog top message " + currentDialog.top_message);
-                                }
-                                if (currentDialog.top_message == 0) {
-                                    deleteDialog(dialog.id, 3);
+                            boolean keepByAntiDelete = (DialogObject.isUserDialog(dialog.id) || DialogObject.isEncryptedDialog(dialog.id))
+                                    && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, dialog.id)
+                                    && org.veyra.client.VeyraAntiDelete.isChatDeleted(currentAccount, dialog.id, null);
+                            if (!keepByAntiDelete) {
+                                if (currentDialog == null) {
+                                    if (BuildVars.LOGS_ENABLED) {
+                                        FileLog.d("checkLastDialogMessage for " + dialog.id + " current dialog not found");
+                                    }
+                                    getMessagesStorage().isDialogHasTopMessage(dialog.id, () -> deleteDialog(dialog.id, 3));
+                                } else {
+                                    if (BuildVars.LOGS_ENABLED) {
+                                        FileLog.d("checkLastDialogMessage for " + dialog.id + " current dialog top message " + currentDialog.top_message);
+                                    }
+                                    if (currentDialog.top_message == 0) {
+                                        getMessagesStorage().isDialogHasTopMessage(dialog.id, () -> deleteDialog(dialog.id, 3));
+                                    }
                                 }
                             }
                         }
@@ -17636,7 +17685,19 @@ public class MessagesController extends BaseController implements NotificationCe
                         Integer id = ids.get(b);
                         MessageObject obj = dialogMessagesByIds.get(id);
                         if (obj != null) {
-                            obj.deleted = true;
+                            long dId = dialogId != 0 ? dialogId : obj.getDialogId();
+                            if (!org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, dId, id)
+                                    && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, dId, obj.getFromChatId())) {
+                                obj.deleted = false;
+                                if (obj.messageOwner != null) {
+                                    obj.messageOwner.isDeleted = true;
+                                }
+                                obj.forceUpdate = true;
+                                obj.resetLayout();
+                                org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, dId, id);
+                            } else {
+                                obj.deleted = true;
+                            }
                         }
                     }
                 } else {
@@ -17646,7 +17707,18 @@ public class MessagesController extends BaseController implements NotificationCe
                             MessageObject obj = objs.get(i);
                             for (int b = 0, size2 = ids.size(); b < size2; b++) {
                                 if (obj.getId() == ids.get(b)) {
-                                    obj.deleted = true;
+                                    if (!org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, -channelId, obj.getId())
+                                            && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, -channelId, obj.getFromChatId())) {
+                                        obj.deleted = false;
+                                        if (obj.messageOwner != null) {
+                                            obj.messageOwner.isDeleted = true;
+                                        }
+                                        obj.forceUpdate = true;
+                                        obj.resetLayout();
+                                        org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, -channelId, obj.getId());
+                                    } else {
+                                        obj.deleted = true;
+                                    }
                                     break;
                                 }
                             }
@@ -21248,10 +21320,22 @@ public class MessagesController extends BaseController implements NotificationCe
                             Integer id = arrayList.get(b);
                             MessageObject obj = dialogMessagesByIds.get(id);
                             if (obj != null) {
-                                if (BuildVars.LOGS_ENABLED) {
-                                    FileLog.d("mark messages " + obj.getId() + " deleted");
+                                long objDid = obj.getDialogId();
+                                if (!org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, objDid, id)
+                                        && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, objDid, obj.getFromChatId())) {
+                                    obj.deleted = false;
+                                    if (obj.messageOwner != null) {
+                                        obj.messageOwner.isDeleted = true;
+                                    }
+                                    obj.forceUpdate = true;
+                                    obj.resetLayout();
+                                    org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, objDid, id);
+                                } else {
+                                    if (BuildVars.LOGS_ENABLED) {
+                                        FileLog.d("mark messages " + obj.getId() + " deleted");
+                                    }
+                                    obj.deleted = true;
                                 }
-                                obj.deleted = true;
                             }
                         }
                     } else {
@@ -21262,7 +21346,18 @@ public class MessagesController extends BaseController implements NotificationCe
                                 if (obj != null) {
                                     for (int b = 0, size2 = arrayList.size(); b < size2; b++) {
                                         if (obj.getId() == arrayList.get(b)) {
-                                            obj.deleted = true;
+                                            if (!org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, dialogId, obj.getId())
+                                                    && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, dialogId, obj.getFromChatId())) {
+                                                obj.deleted = false;
+                                                if (obj.messageOwner != null) {
+                                                    obj.messageOwner.isDeleted = true;
+                                                }
+                                                obj.forceUpdate = true;
+                                                obj.resetLayout();
+                                                org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, dialogId, obj.getId());
+                                            } else {
+                                                obj.deleted = true;
+                                            }
                                             break;
                                         }
                                     }

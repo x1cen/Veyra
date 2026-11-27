@@ -808,6 +808,10 @@ public class MessagesStorage extends BaseController {
 
     private void cleanupInternal(boolean deleteFiles) {
         if (deleteFiles) {
+            try {
+                org.veyra.client.VeyraAntiDelete.clearAll(currentAccount);
+                org.veyra.client.VeyraEditHistoryManager.clearAll(currentAccount);
+            } catch (Throwable ignored) {}
             reset();
         } else {
             clearDatabaseValues();
@@ -4534,6 +4538,12 @@ public class MessagesStorage extends BaseController {
             SQLitePreparedStatement state6 = null;
             try {
                 if (messagesOnly == 3) {
+                    if ((DialogObject.isUserDialog(did) || DialogObject.isEncryptedDialog(did))
+                            && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did)
+                            && (org.veyra.client.VeyraAntiDelete.isChatDeleted(currentAccount, did, null)
+                                || org.veyra.client.VeyraDatabase.getInstance(currentAccount).isPeerDeletedChatInDb(did))) {
+                        return;
+                    }
                     int lastMid = -1;
                     cursor = database.queryFinalized("SELECT last_mid FROM dialogs WHERE did = " + did);
                     if (cursor.next()) {
@@ -4545,7 +4555,7 @@ public class MessagesStorage extends BaseController {
                         return;
                     }
                 }
-                if (DialogObject.isEncryptedDialog(did) || messagesOnly == 2) {
+                if (DialogObject.isEncryptedDialog(did) || messagesOnly == 2 || messagesOnly == 0 || messagesOnly == 1) {
                     cursor = database.queryFinalized("SELECT data FROM messages_v2 WHERE uid = " + did);
                     ArrayList<File> filesToDelete = new ArrayList<>();
                     ArrayList<String> namesToDelete = new ArrayList<>();
@@ -4568,6 +4578,11 @@ public class MessagesStorage extends BaseController {
                     deleteFromDownloadQueue(idsToDelete, true);
                     AndroidUtilities.runOnUIThread(() -> getFileLoader().cancelLoadFiles(namesToDelete));
                     getFileLoader().deleteFiles(filesToDelete, messagesOnly);
+                }
+                if (messagesOnly == 0 || messagesOnly == 1 || messagesOnly == 2) {
+                    try {
+                        getFileLoader().getFileDatabase().clearFilesForDialog(did, null);
+                    } catch (Throwable ignored) {}
                 }
 
                 if (messagesOnly == 0 || messagesOnly == 3) {
@@ -4735,11 +4750,19 @@ public class MessagesStorage extends BaseController {
                     orderArrayList.add(dialog.id);
                 }
 
+                ArrayList<Long> preservedPeerDids = new ArrayList<>();
                 cursor = database.queryFinalized("SELECT did, pinned FROM dialogs WHERE 1");
                 while (cursor.next()) {
                     long did = cursor.longValue(0);
                     int pinnedNum = cursor.intValue(1);
                     if (!DialogObject.isEncryptedDialog(did)) {
+                        if (DialogObject.isUserDialog(did)
+                                && (new_dialogs_dict == null || new_dialogs_dict.get(did) == null)
+                                && (org.veyra.client.VeyraAntiDelete.isChatDeleted(currentAccount, did, null)
+                                    || org.veyra.client.VeyraDatabase.getInstance(currentAccount).isPeerDeletedChatInDb(did))) {
+                            preservedPeerDids.add(did);
+                            continue;
+                        }
                         dids.add(did);
                         if (pinnedNum > 0) {
                             maxPinnedNum = Math.max(pinnedNum, maxPinnedNum);
@@ -4763,26 +4786,31 @@ public class MessagesStorage extends BaseController {
                 }
                 cursor.dispose();
                 cursor = null;
-                String ids = "(" + TextUtils.join(",", dids) + ")";
 
                 database.beginTransaction();
-                database.executeFast("DELETE FROM chat_pinned_count WHERE uid IN " + ids).stepThis().dispose();
-                database.executeFast("DELETE FROM chat_pinned_v2 WHERE uid IN " + ids).stepThis().dispose();
-                database.executeFast("DELETE FROM dialogs WHERE did IN " + ids).stepThis().dispose();
-                database.executeFast("DELETE FROM messages_v2 WHERE uid IN " + ids).stepThis().dispose();
+                if (!dids.isEmpty()) {
+                    String ids = "(" + TextUtils.join(",", dids) + ")";
+                    database.executeFast("DELETE FROM chat_pinned_count WHERE uid IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM chat_pinned_v2 WHERE uid IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM dialogs WHERE did IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM messages_v2 WHERE uid IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM widget_state WHERE uid IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM widget_heights WHERE uid IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM bot_keyboard WHERE uid IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM bot_keyboard_topics WHERE uid IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM media_v4 WHERE uid IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM messages_holes WHERE uid IN " + ids).stepThis().dispose();
+                    database.executeFast("DELETE FROM media_holes_v2 WHERE uid IN " + ids).stepThis().dispose();
+                }
                 database.executeFast("DELETE FROM polls_v2 WHERE 1").stepThis().dispose();
-                database.executeFast("DELETE FROM widget_state WHERE uid IN " + ids).stepThis().dispose();
-                database.executeFast("DELETE FROM widget_heights WHERE uid IN " + ids).stepThis().dispose();
-                database.executeFast("DELETE FROM bot_keyboard WHERE uid IN " + ids).stepThis().dispose();
-                database.executeFast("DELETE FROM bot_keyboard_topics WHERE uid IN " + ids).stepThis().dispose();
-                database.executeFast("DELETE FROM media_v4 WHERE uid IN " + ids).stepThis().dispose();
-                database.executeFast("DELETE FROM messages_holes WHERE uid IN " + ids).stepThis().dispose();
-                database.executeFast("DELETE FROM media_holes_v2 WHERE uid IN " + ids).stepThis().dispose();
                 database.commitTransaction();
 
                 try {
                     org.veyra.client.VeyraDatabase.getInstance(currentAccount).restoreDeletedMessagesToStorage(currentAccount, database);
                 } catch (Throwable ignored) {}
+                if (!preservedPeerDids.isEmpty()) {
+                    updateDialogsWithDeletedMessagesInternal(0, 0, new ArrayList<>(), preservedPeerDids);
+                }
 
                 for (int a = 0; a < totalPinnedCount; a++) {
                     TLRPC.Dialog dialog = dialogsRes.dialogs.get(dialogsCount + a);
@@ -10743,7 +10771,22 @@ public class MessagesStorage extends BaseController {
                 if (cursor.next()) {
                     exists = cursor.intValue(0) != 0;
                 }
-
+                cursor.dispose();
+                cursor = null;
+                if (!exists
+                        && (DialogObject.isUserDialog(did) || DialogObject.isEncryptedDialog(did))
+                        && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did)) {
+                    if (org.veyra.client.VeyraAntiDelete.isChatDeleted(currentAccount, did, null)
+                            || org.veyra.client.VeyraDatabase.getInstance(currentAccount).isPeerDeletedChatInDb(did)) {
+                        exists = true;
+                    } else {
+                        cursor = database.queryFinalized(String.format(Locale.US, "SELECT 1 FROM messages_v2 WHERE uid = %d LIMIT 1", did));
+                        if (cursor.next()) {
+                            exists = true;
+                            org.veyra.client.VeyraDatabase.getInstance(currentAccount).saveDeletedChat(did);
+                        }
+                    }
+                }
             } catch (Exception e) {
                 checkSQLException(e);
             } finally {
@@ -14818,6 +14861,12 @@ public class MessagesStorage extends BaseController {
                     updateDialogsWithDeletedMessagesInternal(did, did < 0 ? -did : 0, mids, null);
                 }
             }
+            for (int a = 0; a < dialogsToUpdate.size(); a++) {
+                long did = dialogsToUpdate.get(a);
+                if (DialogObject.isUserDialog(did) || DialogObject.isEncryptedDialog(did)) {
+                    org.veyra.client.VeyraDatabase.getInstance(currentAccount).markChatAsPeerDeletedIfAllDeleted(currentAccount, database, did);
+                }
+            }
             updateWidgets(dialogsToUpdate);
             return dialogsToUpdate;
         } catch (Exception e) {
@@ -15394,6 +15443,23 @@ public class MessagesStorage extends BaseController {
                     database.executeFast(String.format(Locale.US, "DELETE FROM messages_seq WHERE mid IN(%s)", seqIds)).stepThis().dispose();
                 }
                 if (!unknownMessages.isEmpty()) {
+                    if (dialogId != 0) {
+                        ArrayList<Integer> unknownToPurge = new ArrayList<>();
+                        for (int u = 0; u < unknownMessages.size(); u++) {
+                            int uMid = unknownMessages.get(u);
+                            if (bypassAntiDelete
+                                    || org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, dialogId, uMid)
+                                    || !org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, dialogId)) {
+                                unknownToPurge.add(uMid);
+                            }
+                        }
+                        if (!unknownToPurge.isEmpty()) {
+                            try {
+                                org.veyra.client.VeyraDatabase.getInstance(currentAccount).deleteMessages(dialogId, unknownToPurge);
+                                org.veyra.client.VeyraEditHistoryManager.deleteHistoryBatch(currentAccount, dialogId, unknownToPurge);
+                            } catch (Throwable ignored) {}
+                        }
+                    }
                     if (dialogId == 0) {
                         database.executeFast("UPDATE media_counts_v2 SET old = 1 WHERE 1").stepThis().dispose();
                     } else {
@@ -15507,7 +15573,7 @@ public class MessagesStorage extends BaseController {
                 state.dispose();
                 state = null;
                 database.commitTransaction();
-            } else {
+            } else if (channelId != 0) {
                 dialogsToUpdate.add(-channelId);
             }
             if (additionalDialogsToUpdate != null) {
@@ -15517,6 +15583,9 @@ public class MessagesStorage extends BaseController {
                         dialogsToUpdate.add(did);
                     }
                 }
+            }
+            if (dialogsToUpdate.isEmpty()) {
+                return;
             }
             String ids = TextUtils.join(",", dialogsToUpdate);
 
@@ -15815,6 +15884,10 @@ public class MessagesStorage extends BaseController {
             database.executeFast(String.format(Locale.US, "DELETE FROM media_v4 WHERE uid = %d AND mid <= %d", -channelId, mid)).stepThis().dispose();
             database.executeFast(String.format(Locale.US, "UPDATE media_counts_v2 SET old = 1 WHERE uid = %d", -channelId)).stepThis().dispose();
             database.executeFast(String.format(Locale.US, "UPDATE media_counts_topics SET old = 1 WHERE uid = %d", -channelId)).stepThis().dispose();
+            try {
+                org.veyra.client.VeyraDatabase.getInstance(currentAccount).deleteMessagesUpTo(-channelId, mid);
+                org.veyra.client.VeyraEditHistoryManager.deleteHistoryUpTo(currentAccount, -channelId, mid);
+            } catch (Throwable ignored) {}
             updateWidgets(dialogsIds);
             return dialogsIds;
         } catch (Exception e) {

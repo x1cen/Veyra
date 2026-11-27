@@ -256,7 +256,7 @@ public class VeyraAntiDelete {
     }
 
     public static void markChatDeleted(int account, long dialogId) {
-        if (dialogId > 0) {
+        if (dialogId != 0) {
             getPeerDeletedChats(account).add(dialogId);
         }
     }
@@ -267,10 +267,21 @@ public class VeyraAntiDelete {
 
     public static void removeChatDeleted(int account, long dialogId) {
         getPeerDeletedChats(account).remove(dialogId);
+        if (dialogId != 0) {
+            getPeerDeletedChats(account).remove(-dialogId);
+        }
         java.util.concurrent.ConcurrentHashMap<Long, java.util.Set<Integer>> deletedMessagesByDialog = getDeletedMap(account);
         deletedMessagesByDialog.remove(dialogId);
         if (dialogId != 0) {
             deletedMessagesByDialog.remove(-dialogId);
+        }
+    }
+
+    public static void clearSelfDeletedForDialog(int account, long dialogId) {
+        java.util.concurrent.ConcurrentHashMap<Long, java.util.Set<Integer>> selfDeletedMessagesByDialog = getSelfDeletedMap(account);
+        selfDeletedMessagesByDialog.remove(dialogId);
+        if (dialogId != 0) {
+            selfDeletedMessagesByDialog.remove(-dialogId);
         }
     }
 
@@ -292,8 +303,11 @@ public class VeyraAntiDelete {
         if (user != null && (user.deleted || UserObject.isDeleted(user))) {
             return true;
         }
-        if (dialogId > 0) {
-            return getPeerDeletedChats(account).contains(dialogId);
+        if (dialogId != 0) {
+            java.util.Set<Long> set = getPeerDeletedChats(account);
+            if (set.contains(dialogId) || set.contains(-dialogId)) {
+                return true;
+            }
         }
         return false;
     }
@@ -318,6 +332,7 @@ public class VeyraAntiDelete {
     }
 
     public static void clearDialog(int account, long dialogId) {
+        clearSelfDeletedForDialog(account, dialogId);
         removeChatDeleted(account, dialogId);
         VeyraDatabase.getInstance(account).deleteForDialog(dialogId);
     }

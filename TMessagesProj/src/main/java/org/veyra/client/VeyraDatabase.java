@@ -76,6 +76,7 @@ public final class VeyraDatabase {
                 // Create independent tables
                 database.executeFast("CREATE TABLE IF NOT EXISTS veyra_deleted_index (mid INTEGER, uid INTEGER, isdel INTEGER, PRIMARY KEY (mid, uid));").stepThis().dispose();
                 database.executeFast("CREATE TABLE IF NOT EXISTS veyra_deleted_messages (mid INTEGER, uid INTEGER, date INTEGER, data BLOB, PRIMARY KEY (mid, uid));").stepThis().dispose();
+                database.executeFast("CREATE TABLE IF NOT EXISTS veyra_deleted_chats (uid INTEGER PRIMARY KEY, deleted_at INTEGER);").stepThis().dispose();
 
                 // Migrate legacy entries from Telegram's cache4.db if any exist
                 if (telegramDb != null) {
@@ -138,6 +139,147 @@ public final class VeyraDatabase {
             } catch (Throwable t) {
                 FileLog.e(t);
             }
+            try {
+                SQLiteCursor chatCursor = database.queryFinalized("SELECT uid FROM veyra_deleted_chats");
+                while (chatCursor.next()) {
+                    VeyraAntiDelete.markChatDeleted(currentAccount, chatCursor.longValue(0));
+                }
+                chatCursor.dispose();
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        }
+    }
+
+    public void saveDeletedChat(long uid) {
+        if (uid == 0) return;
+        synchronized (lock) {
+            if (database == null) {
+                try {
+                    init(null);
+                } catch (Throwable ignored) {}
+            }
+            if (database != null) {
+                try {
+                    long now = System.currentTimeMillis() / 1000L;
+                    database.executeFast(String.format(Locale.US, "INSERT OR REPLACE INTO veyra_deleted_chats (uid, deleted_at) VALUES (%d, %d);", uid, now)).stepThis().dispose();
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+            }
+        }
+        VeyraAntiDelete.markChatDeleted(currentAccount, uid);
+    }
+
+    public void deleteDeletedChat(long uid) {
+        if (uid == 0) return;
+        synchronized (lock) {
+            if (database != null) {
+                try {
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_chats WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+            }
+        }
+        VeyraAntiDelete.removeChatDeleted(currentAccount, uid);
+    }
+
+    public boolean isPeerDeletedChatInDb(long uid) {
+        if (uid == 0) return false;
+        synchronized (lock) {
+            if (database == null) {
+                File dbFile = getDbFile(currentAccount);
+                if (!dbFile.exists()) return false;
+                try {
+                    init(null);
+                } catch (Throwable ignored) {}
+            }
+            if (database == null) return false;
+            SQLiteCursor cursor = null;
+            try {
+                cursor = database.queryFinalized(String.format(Locale.US, "SELECT 1 FROM veyra_deleted_chats WHERE uid = %d OR uid = %d LIMIT 1", uid, -uid));
+                return cursor.next();
+            } catch (Throwable ignored) {
+                return false;
+            } finally {
+                if (cursor != null) cursor.dispose();
+            }
+        }
+    }
+
+    /**
+     * Marks all existing messages in mainDb for {@code did} (except self-deleted ones) as
+     * anti-deleted, persists their payloads into veyra.db, and records {@code did} in veyra_deleted_chats.
+     */
+    public ArrayList<Integer> markAllDialogMessagesAsDeleted(int account, SQLiteDatabase mainDb, long did) {
+        ArrayList<Integer> markedMids = new ArrayList<>();
+        if (mainDb == null || did == 0) return markedMids;
+        saveDeletedChat(did);
+        SQLiteCursor cursor = null;
+        try {
+            cursor = mainDb.queryFinalized(String.format(Locale.US, "SELECT mid, date, data FROM messages_v2 WHERE uid = %d", did));
+            while (cursor.next()) {
+                int mid = cursor.intValue(0);
+                if (mid == 0) continue;
+                if (VeyraAntiDelete.isSelfDeleted(account, did, mid)) continue;
+                int msgDate = cursor.intValue(1);
+                byte[] dataBytes = null;
+                try {
+                    NativeByteBuffer data = cursor.byteBufferValue(2);
+                    if (data != null) {
+                        dataBytes = new byte[data.limit()];
+                        data.readBytes(dataBytes, false);
+                        data.reuse();
+                    }
+                } catch (Throwable ignored) {}
+                if (dataBytes != null && dataBytes.length > 0) {
+                    saveDeletedMessage(did, mid, msgDate, dataBytes);
+                } else {
+                    saveDeletedIndex(did, mid);
+                }
+                VeyraAntiDelete.addDeletedMessage(account, did, mid);
+                markedMids.add(mid);
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        } finally {
+            if (cursor != null) cursor.dispose();
+        }
+        return markedMids;
+    }
+
+    /**
+     * If every cached message in a private or secret chat has been deleted by the peer (retained
+     * by anti-delete) and none remain live, persist the chat as peer-deleted so dialog resets keep it.
+     */
+    public void markChatAsPeerDeletedIfAllDeleted(int account, SQLiteDatabase mainDb, long did) {
+        if (mainDb == null || did == 0) return;
+        if (!org.telegram.messenger.DialogObject.isUserDialog(did) && !org.telegram.messenger.DialogObject.isEncryptedDialog(did)) {
+            return;
+        }
+        SQLiteCursor cursor = null;
+        boolean hasLiveMessage = false;
+        int totalChecked = 0;
+        try {
+            String filter = org.telegram.messenger.DialogObject.isEncryptedDialog(did) ? "mid != 0" : "mid > 0";
+            cursor = mainDb.queryFinalized(String.format(Locale.US, "SELECT mid FROM messages_v2 WHERE uid = %d AND %s LIMIT 200", did, filter));
+            while (cursor.next()) {
+                totalChecked++;
+                int mid = cursor.intValue(0);
+                if (!VeyraAntiDelete.isMessageDeleted(account, did, mid)) {
+                    hasLiveMessage = true;
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return;
+        } finally {
+            if (cursor != null) cursor.dispose();
+        }
+        if (totalChecked > 0 && !hasLiveMessage) {
+            saveDeletedChat(did);
         }
     }
 
@@ -251,46 +393,193 @@ public final class VeyraDatabase {
         }
     }
 
-    public void deleteForDialog(long uid) {
-        synchronized (lock) {
-            if (database == null) return;
-            try {
-                database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_index WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
-                database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_messages WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
-            } catch (Throwable t) {
-                FileLog.e(t);
+    private static boolean isAppOwnedMediaFile(File file) {
+        if (file == null) return false;
+        String path;
+        try {
+            path = file.getCanonicalPath();
+        } catch (Throwable t) {
+            path = file.getAbsolutePath();
+        }
+        try {
+            File filesDir = ApplicationLoader.getFilesDirFixed();
+            if (filesDir != null && path.startsWith(filesDir.getCanonicalPath())) {
+                return true;
+            }
+            if (ApplicationLoader.applicationContext != null) {
+                File cacheDir = ApplicationLoader.applicationContext.getCacheDir();
+                if (cacheDir != null && path.startsWith(cacheDir.getCanonicalPath())) {
+                    return true;
+                }
+                File extCache = ApplicationLoader.applicationContext.getExternalCacheDir();
+                if (extCache != null && path.startsWith(extCache.getCanonicalPath())) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private void collectMediaFilesFromMessage(TLRPC.Message message, long currentUser, ArrayList<File> filesToDelete) {
+        if (message == null || filesToDelete == null) return;
+        FileLoader loader = FileLoader.getInstance(currentAccount);
+        if (message.media != null) {
+            if (message.media.document != null) {
+                File f = loader.getPathToAttach(message.media.document);
+                if (f != null && f.exists()) filesToDelete.add(f);
+                File fc = loader.getPathToAttach(message.media.document, true);
+                if (fc != null && fc.exists()) filesToDelete.add(fc);
+            }
+            if (message.media.photo != null && message.media.photo.sizes != null) {
+                for (TLRPC.PhotoSize size : message.media.photo.sizes) {
+                    File f = loader.getPathToAttach(size);
+                    if (f != null && f.exists()) filesToDelete.add(f);
+                    File fc = loader.getPathToAttach(size, true);
+                    if (fc != null && fc.exists()) filesToDelete.add(fc);
+                }
+            }
+            if (message.media.webpage != null) {
+                if (message.media.webpage.document != null) {
+                    File f = loader.getPathToAttach(message.media.webpage.document);
+                    if (f != null && f.exists()) filesToDelete.add(f);
+                    File fc = loader.getPathToAttach(message.media.webpage.document, true);
+                    if (fc != null && fc.exists()) filesToDelete.add(fc);
+                }
+                if (message.media.webpage.photo != null && message.media.webpage.photo.sizes != null) {
+                    for (TLRPC.PhotoSize size : message.media.webpage.photo.sizes) {
+                        File f = loader.getPathToAttach(size);
+                        if (f != null && f.exists()) filesToDelete.add(f);
+                        File fc = loader.getPathToAttach(size, true);
+                        if (fc != null && fc.exists()) filesToDelete.add(fc);
+                    }
+                }
             }
         }
+        if (!TextUtils.isEmpty(message.attachPath)) {
+            File f = new File(message.attachPath);
+            if (f.exists() && isAppOwnedMediaFile(f)) {
+                filesToDelete.add(f);
+            }
+        }
+    }
+
+    private void collectMediaFilesFromDbQuery(SQLiteDatabase sourceDb, String sql, ArrayList<File> filesToDelete) {
+        if (sourceDb == null || sql == null) return;
+        long currentUser = UserConfig.getInstance(currentAccount).getClientUserId();
+        SQLiteCursor cursor = null;
+        try {
+            cursor = sourceDb.queryFinalized(sql);
+            while (cursor.next()) {
+                NativeByteBuffer data = cursor.byteBufferValue(0);
+                if (data != null) {
+                    try {
+                        TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                        if (message != null) {
+                            message.readAttachPath(data, currentUser);
+                            collectMediaFilesFromMessage(message, currentUser, filesToDelete);
+                        }
+                    } catch (Throwable ignored) {}
+                    data.reuse();
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        } finally {
+            if (cursor != null) cursor.dispose();
+        }
+    }
+
+    private static void deleteCollectedFiles(ArrayList<File> filesToDelete) {
+        if (filesToDelete == null || filesToDelete.isEmpty()) return;
+        for (File f : filesToDelete) {
+            try {
+                if (f != null && f.exists()) {
+                    f.delete();
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public void deleteForDialog(long uid) {
+        ArrayList<File> filesToDelete = new ArrayList<>();
+        synchronized (lock) {
+            if (database == null) {
+                File dbFile = getDbFile(currentAccount);
+                if (dbFile.exists()) {
+                    try {
+                        init(null);
+                    } catch (Throwable ignored) {}
+                }
+            }
+            if (database != null) {
+                try {
+                    collectMediaFilesFromDbQuery(database, String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND (uid = %d OR uid = %d)", uid, -uid), filesToDelete);
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_index WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_messages WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_chats WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+            }
+        }
+        deleteCollectedFiles(filesToDelete);
         VeyraAntiDelete.removeChatDeleted(currentAccount, uid);
     }
 
     public void deleteMessage(long uid, int mid) {
-        synchronized (lock) {
-            if (database == null) return;
-            try {
-                database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_index WHERE mid = %d AND (uid = %d OR uid = %d)", mid, uid, -uid)).stepThis().dispose();
-                database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_messages WHERE mid = %d AND (uid = %d OR uid = %d)", mid, uid, -uid)).stepThis().dispose();
-            } catch (Throwable t) {
-                FileLog.e(t);
-            }
-        }
-        VeyraAntiDelete.removeDeletedMessage(currentAccount, uid, mid);
+        ArrayList<Integer> single = new ArrayList<>(1);
+        single.add(mid);
+        deleteMessages(uid, single);
     }
 
     public void deleteMessages(long uid, List<Integer> mids) {
         if (mids == null || mids.isEmpty()) return;
+        ArrayList<File> filesToDelete = new ArrayList<>();
         synchronized (lock) {
-            if (database == null) return;
-            try {
-                String ids = TextUtils.join(",", mids);
-                database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_index WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, uid, -uid)).stepThis().dispose();
-                database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_messages WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, uid, -uid)).stepThis().dispose();
-            } catch (Throwable t) {
-                FileLog.e(t);
+            if (database != null) {
+                try {
+                    String ids = TextUtils.join(",", mids);
+                    collectMediaFilesFromDbQuery(database, String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND mid IN(%s) AND (uid = %d OR uid = %d)", ids, uid, -uid), filesToDelete);
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_index WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, uid, -uid)).stepThis().dispose();
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_messages WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, uid, -uid)).stepThis().dispose();
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
             }
         }
+        deleteCollectedFiles(filesToDelete);
         for (int i = 0; i < mids.size(); i++) {
             VeyraAntiDelete.removeDeletedMessage(currentAccount, uid, mids.get(i));
+        }
+    }
+
+    public void deleteMessagesUpTo(long uid, int maxMid) {
+        if (maxMid <= 0) return;
+        ArrayList<Integer> removedMids = new ArrayList<>();
+        ArrayList<File> filesToDelete = new ArrayList<>();
+        synchronized (lock) {
+            if (database != null) {
+                SQLiteCursor cursor = null;
+                try {
+                    cursor = database.queryFinalized(String.format(Locale.US, "SELECT mid FROM veyra_deleted_index WHERE mid > 0 AND mid <= %d AND (uid = %d OR uid = %d)", maxMid, uid, -uid));
+                    while (cursor.next()) {
+                        removedMids.add(cursor.intValue(0));
+                    }
+                    cursor.dispose();
+                    cursor = null;
+                    collectMediaFilesFromDbQuery(database, String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND mid > 0 AND mid <= %d AND (uid = %d OR uid = %d)", maxMid, uid, -uid), filesToDelete);
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_index WHERE mid > 0 AND mid <= %d AND (uid = %d OR uid = %d)", maxMid, uid, -uid)).stepThis().dispose();
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_messages WHERE mid > 0 AND mid <= %d AND (uid = %d OR uid = %d)", maxMid, uid, -uid)).stepThis().dispose();
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                } finally {
+                    if (cursor != null) cursor.dispose();
+                }
+            }
+        }
+        deleteCollectedFiles(filesToDelete);
+        for (int i = 0; i < removedMids.size(); i++) {
+            VeyraAntiDelete.removeDeletedMessage(currentAccount, uid, removedMids.get(i));
         }
     }
 
@@ -306,15 +595,24 @@ public final class VeyraDatabase {
                 } catch (Throwable ignored) {}
             }
             if (database == null) return false;
-            SQLiteCursor cursor = null;
-            try {
-                cursor = database.queryFinalized("SELECT 1 FROM veyra_deleted_index LIMIT 1");
-                return cursor.next();
-            } catch (Throwable ignored) {
-                return false;
-            } finally {
-                if (cursor != null) cursor.dispose();
+            String[] checks = new String[]{
+                "SELECT 1 FROM veyra_deleted_index LIMIT 1",
+                "SELECT 1 FROM veyra_deleted_messages LIMIT 1",
+                "SELECT 1 FROM veyra_deleted_chats LIMIT 1"
+            };
+            for (String sql : checks) {
+                SQLiteCursor cursor = null;
+                try {
+                    cursor = database.queryFinalized(sql);
+                    if (cursor.next()) {
+                        return true;
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (cursor != null) cursor.dispose();
+                }
             }
+            return false;
         }
     }
 
@@ -407,6 +705,24 @@ public final class VeyraDatabase {
 
             ArrayList<File> filesToDelete = new ArrayList<>();
             long currentUser = UserConfig.getInstance(account).getClientUserId();
+            ArrayList<Long> clearedPeerChats = new ArrayList<>();
+            SQLiteDatabase vSqliteDb = vDb.getDatabase();
+            if (vSqliteDb != null) {
+                SQLiteCursor chatCursor = null;
+                try {
+                    if (specificDialogId != 0) {
+                        chatCursor = vSqliteDb.queryFinalized(String.format(Locale.US, "SELECT uid FROM veyra_deleted_chats WHERE uid = %d OR uid = %d", specificDialogId, -specificDialogId));
+                    } else {
+                        chatCursor = vSqliteDb.queryFinalized("SELECT uid FROM veyra_deleted_chats");
+                    }
+                    while (chatCursor.next()) {
+                        clearedPeerChats.add(chatCursor.longValue(0));
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (chatCursor != null) chatCursor.dispose();
+                }
+            }
 
             if (deletedByDialog != null && deletedByDialog.size() > 0) {
                 for (int a = 0; a < deletedByDialog.size(); a++) {
@@ -415,45 +731,9 @@ public final class VeyraDatabase {
                     if (mids == null || mids.isEmpty()) continue;
 
                     String ids = TextUtils.join(",", mids);
-                    SQLiteCursor cursor = null;
-                    try {
-                        cursor = db.queryFinalized(String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did));
-                        while (cursor.next()) {
-                            NativeByteBuffer data = cursor.byteBufferValue(0);
-                            if (data != null) {
-                                try {
-                                    TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
-                                    if (message != null) {
-                                        message.readAttachPath(data, currentUser);
-                                        if (message.media != null) {
-                                            if (message.media.document != null) {
-                                                File f = FileLoader.getInstance(account).getPathToAttach(message.media.document);
-                                                if (f != null && f.exists()) filesToDelete.add(f);
-                                                File fc = FileLoader.getInstance(account).getPathToAttach(message.media.document, true);
-                                                if (fc != null && fc.exists()) filesToDelete.add(fc);
-                                            }
-                                            if (message.media.photo != null && message.media.photo.sizes != null) {
-                                                for (TLRPC.PhotoSize size : message.media.photo.sizes) {
-                                                    File f = FileLoader.getInstance(account).getPathToAttach(size);
-                                                    if (f != null && f.exists()) filesToDelete.add(f);
-                                                    File fc = FileLoader.getInstance(account).getPathToAttach(size, true);
-                                                    if (fc != null && fc.exists()) filesToDelete.add(fc);
-                                                }
-                                            }
-                                        }
-                                        if (!TextUtils.isEmpty(message.attachPath)) {
-                                            File f = new File(message.attachPath);
-                                            if (f.exists()) filesToDelete.add(f);
-                                        }
-                                    }
-                                } catch (Throwable ignored) {}
-                                data.reuse();
-                            }
-                        }
-                    } catch (Throwable t) {
-                        FileLog.e(t);
-                    } finally {
-                        if (cursor != null) cursor.dispose();
+                    vDb.collectMediaFilesFromDbQuery(db, String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did), filesToDelete);
+                    if (vSqliteDb != null) {
+                        vDb.collectMediaFilesFromDbQuery(vSqliteDb, String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did), filesToDelete);
                     }
 
                     try {
@@ -476,11 +756,7 @@ public final class VeyraDatabase {
                 }
             }
 
-            for (File f : filesToDelete) {
-                try {
-                    if (f != null && f.exists()) f.delete();
-                } catch (Throwable ignored) {}
-            }
+            deleteCollectedFiles(filesToDelete);
 
             // Resolve channel IDs on storage queue before clearing Veyra state or posting to UI thread
             final LongSparseArray<Long> resolvedChannelIds = new LongSparseArray<>();
@@ -499,16 +775,42 @@ public final class VeyraDatabase {
             if (specificDialogId != 0) {
                 vDb.deleteForDialog(specificDialogId);
                 VeyraEditHistoryManager.clearDialog(account, specificDialogId);
-                VeyraAntiDelete.removeChatDeleted(account, specificDialogId);
             } else {
                 VeyraAntiDelete.clearAll(account);
                 VeyraEditHistoryManager.clearAll(account);
+            }
+
+            // When clearing the whole Veyra database from Settings, also clean any peer-deleted dialogs
+            // whose messages were completely purged so no dead empty dialogs remain orphaned.
+            final ArrayList<Long> removedEmptyDialogs = new ArrayList<>();
+            if (specificDialogId == 0 && !clearedPeerChats.isEmpty()) {
+                for (int i = 0; i < clearedPeerChats.size(); i++) {
+                    long did = clearedPeerChats.get(i);
+                    SQLiteCursor checkCursor = null;
+                    boolean hasRemaining = false;
+                    try {
+                        checkCursor = db.queryFinalized(String.format(Locale.US, "SELECT 1 FROM messages_v2 WHERE uid = %d LIMIT 1", did));
+                        hasRemaining = checkCursor.next();
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (checkCursor != null) checkCursor.dispose();
+                    }
+                    if (!hasRemaining) {
+                        try {
+                            db.executeFast("DELETE FROM dialogs WHERE did = " + did).stepThis().dispose();
+                            removedEmptyDialogs.add(did);
+                        } catch (Throwable ignored) {}
+                    }
+                }
             }
 
             // Mark all purged messages as self-deleted AFTER clearAll so ChatActivity removes them immediately
             if (deletedByDialog != null && deletedByDialog.size() > 0) {
                 for (int a = 0; a < deletedByDialog.size(); a++) {
                     long did = deletedByDialog.keyAt(a);
+                    if (removedEmptyDialogs.contains(did)) {
+                        continue;
+                    }
                     ArrayList<Integer> mids = deletedByDialog.valueAt(a);
                     if (mids != null && !mids.isEmpty()) {
                         VeyraAntiDelete.addSelfDeletedMessages(account, did, mids);
@@ -534,9 +836,20 @@ public final class VeyraDatabase {
 
             final LongSparseArray<ArrayList<Integer>> finalDeletedByDialog = deletedByDialog;
             AndroidUtilities.runOnUIThread(() -> {
+                if (!removedEmptyDialogs.isEmpty()) {
+                    MessagesController mc = MessagesController.getInstance(account);
+                    for (int i = 0; i < removedEmptyDialogs.size(); i++) {
+                        long did = removedEmptyDialogs.get(i);
+                        mc.removeDialogFromMemory(did);
+                        NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.dialogDeleted, did, 0);
+                    }
+                }
                 if (finalDeletedByDialog != null && finalDeletedByDialog.size() > 0) {
                     for (int a = 0; a < finalDeletedByDialog.size(); a++) {
                         long did = finalDeletedByDialog.keyAt(a);
+                        if (removedEmptyDialogs.contains(did)) {
+                            continue;
+                        }
                         ArrayList<Integer> mids = finalDeletedByDialog.valueAt(a);
                         if (mids != null && !mids.isEmpty()) {
                             Long resolvedCid = resolvedChannelIds.get(did);
@@ -561,11 +874,14 @@ public final class VeyraDatabase {
     }
 
     public void clearAll() {
+        ArrayList<File> filesToDelete = new ArrayList<>();
         synchronized (lock) {
             if (database != null) {
                 try {
+                    collectMediaFilesFromDbQuery(database, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL", filesToDelete);
                     database.executeFast("DELETE FROM veyra_deleted_index").stepThis().dispose();
                     database.executeFast("DELETE FROM veyra_deleted_messages").stepThis().dispose();
+                    database.executeFast("DELETE FROM veyra_deleted_chats").stepThis().dispose();
                     database.executeFast("PRAGMA journal_size_limit = 0").stepThis().dispose();
                     database.executeFast("VACUUM").stepThis().dispose();
                     database.executeFast("PRAGMA journal_size_limit = 10485760").stepThis().dispose();
@@ -583,5 +899,6 @@ public final class VeyraDatabase {
                 }
             }
         }
+        deleteCollectedFiles(filesToDelete);
     }
 }

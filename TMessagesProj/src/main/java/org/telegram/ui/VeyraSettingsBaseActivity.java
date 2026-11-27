@@ -239,15 +239,19 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                     case 3: {
                         TextSettingsCell textCell = (TextSettingsCell) holder.itemView;
                         textCell.setText(row.title, needDivider);
-                        if (row.redText) {
-                            textCell.setTextColor(Theme.getColor(Theme.key_text_RedRegular));
-                        }
+                        boolean enabled = row.isEnabled();
+                        textCell.setTextColor(Theme.getColor(row.redText ? Theme.key_text_RedRegular : Theme.key_windowBackgroundWhiteBlackText));
+                        textCell.setEnabled(enabled, null);
+                        textCell.setAlpha(enabled ? 1.0f : 0.5f);
                         break;
                     }
                     case 4: {
                         TextDetailSettingsCell detailCell = (TextDetailSettingsCell) holder.itemView;
                         String value = row.valueSupplier != null ? row.valueSupplier.get() : row.subtitle;
                         detailCell.setTextAndValue(row.title, value, needDivider);
+                        boolean enabled = row.isEnabled();
+                        detailCell.setEnabled(enabled);
+                        detailCell.setAlpha(enabled ? 1.0f : 0.5f);
                         break;
                     }
                     case 5: {
@@ -255,6 +259,9 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                         int cTop = row.iconColorTop != 0 ? row.iconColorTop : 0xFF4F85F6;
                         int cBot = row.iconColorBottom != 0 ? row.iconColorBottom : 0xFF3568E8;
                         catCell.set(cTop, cBot, row.icon, row.title, row.subtitle, needDivider);
+                        boolean enabled = row.isEnabled();
+                        catCell.setEnabled(enabled);
+                        catCell.setAlpha(enabled ? 1.0f : 0.5f);
                         break;
                     }
                 }

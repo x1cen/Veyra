@@ -27199,7 +27199,7 @@ public class ChatActivity extends BaseFragment implements
                         }
                         veyraIds.add(mid);
                     }
-                    if (!isSelfDel && inScope && !obj.isOutOwner() && !obj.scheduled && chatMode != MODE_SCHEDULED && chatMode != MODE_QUICK_REPLIES) {
+                    if (!isSelfDel && inScope && !obj.scheduled && chatMode != MODE_SCHEDULED && chatMode != MODE_QUICK_REPLIES) {
                         obj.deleted = false;
                         if (obj.messageOwner != null) {
                             obj.messageOwner.isDeleted = true;

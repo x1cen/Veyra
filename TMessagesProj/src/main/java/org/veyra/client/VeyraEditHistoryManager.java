@@ -450,7 +450,10 @@ public final class VeyraEditHistoryManager {
     public static void deleteHistory(int account, long dialogId, int messageId) {
         try {
             SQLiteDatabase db = getHelper(account).getWritableDatabase();
-            db.delete(TABLE_NAME, "dialog_id = ? AND message_id = ?" + accountClause(account), withAccount(account, String.valueOf(dialogId), String.valueOf(messageId)));
+            String[] args = withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(messageId));
+            db.delete(TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account), args);
+            db.delete(REACTION_TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account), args);
+            unmarkReactionRemoved(account, dialogId, messageId);
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -467,14 +470,28 @@ public final class VeyraEditHistoryManager {
             db.beginTransaction();
             try {
                 for (int msgId : messageIds) {
-                    String[] args = withAccount(account, String.valueOf(dialogId), String.valueOf(msgId));
-                    db.delete(TABLE_NAME, "dialog_id = ? AND message_id = ?" + accountClause(account), args);
-                    db.delete(REACTION_TABLE_NAME, "dialog_id = ? AND message_id = ?" + accountClause(account), args);
+                    String[] args = withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(msgId));
+                    db.delete(TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account), args);
+                    db.delete(REACTION_TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account), args);
+                    unmarkReactionRemoved(account, dialogId, msgId);
                 }
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
             }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    public static void deleteHistoryUpTo(int account, long dialogId, int maxMessageId) {
+        if (maxMessageId <= 0) return;
+        try {
+            SQLiteDatabase db = getHelper(account).getWritableDatabase();
+            String[] args = withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(maxMessageId));
+            db.delete(TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id > 0 AND message_id <= ?" + accountClause(account), args);
+            db.delete(REACTION_TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id > 0 AND message_id <= ?" + accountClause(account), args);
+            unmarkReactionRemovedUpTo(account, dialogId, maxMessageId);
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -780,6 +797,52 @@ public final class VeyraEditHistoryManager {
             }
         } else {
             getRemovedReactions(account).remove(dialogId);
+        }
+    }
+
+    private static void unmarkReactionRemovedForMap(ConcurrentHashMap<Long, Set<Integer>> map, long dialogId, int messageId) {
+        if (map == null) return;
+        Set<Integer> s1 = map.get(dialogId);
+        if (s1 != null) s1.remove(messageId);
+        if (dialogId != 0) {
+            Set<Integer> s2 = map.get(-dialogId);
+            if (s2 != null) s2.remove(messageId);
+        }
+    }
+
+    private static void unmarkReactionRemoved(int account, long dialogId, int messageId) {
+        if (account == ACCOUNT_ANY) {
+            for (ConcurrentHashMap<Long, Set<Integer>> map : removedReactionMessages.values()) {
+                unmarkReactionRemovedForMap(map, dialogId, messageId);
+            }
+        } else {
+            unmarkReactionRemovedForMap(getRemovedReactions(account), dialogId, messageId);
+        }
+    }
+
+    private static void unmarkReactionRemovedUpToForSet(Set<Integer> set, int maxMessageId) {
+        if (set == null) return;
+        synchronized (set) {
+            java.util.Iterator<Integer> it = set.iterator();
+            while (it.hasNext()) {
+                Integer mid = it.next();
+                if (mid != null && mid > 0 && mid <= maxMessageId) {
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    private static void unmarkReactionRemovedUpTo(int account, long dialogId, int maxMessageId) {
+        if (account == ACCOUNT_ANY) {
+            for (ConcurrentHashMap<Long, Set<Integer>> map : removedReactionMessages.values()) {
+                unmarkReactionRemovedUpToForSet(map.get(dialogId), maxMessageId);
+                if (dialogId != 0) unmarkReactionRemovedUpToForSet(map.get(-dialogId), maxMessageId);
+            }
+        } else {
+            ConcurrentHashMap<Long, Set<Integer>> map = getRemovedReactions(account);
+            unmarkReactionRemovedUpToForSet(map.get(dialogId), maxMessageId);
+            if (dialogId != 0) unmarkReactionRemovedUpToForSet(map.get(-dialogId), maxMessageId);
         }
     }
 

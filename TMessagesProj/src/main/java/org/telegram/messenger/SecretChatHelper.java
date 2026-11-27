@@ -118,15 +118,17 @@ public class SecretChatHelper extends BaseController {
                 for (int a = 0; a < pendingEncMessagesToDeleteCopy.size(); a++) {
                     MessageObject messageObject = getMessagesController().dialogMessagesByRandomIds.get(pendingEncMessagesToDeleteCopy.get(a));
                     if (messageObject != null) {
-                        if (!messageObject.isOutOwner()) {
+                        final long deletedDialogId = messageObject.getDialogId();
+                        final int deletedMessageId = messageObject.getId();
+                        boolean isSelfDel = org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, deletedDialogId, deletedMessageId);
+                        boolean inScope = org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, deletedDialogId, messageObject.getFromChatId());
+                        if (!isSelfDel && inScope) {
                             messageObject.deleted = false;
                             if (messageObject.messageOwner != null) {
                                 messageObject.messageOwner.isDeleted = true;
                             }
                             messageObject.forceUpdate = true;
                             messageObject.resetLayout();
-                            final long deletedDialogId = messageObject.getDialogId();
-                            final int deletedMessageId = messageObject.getId();
                             org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, deletedDialogId, deletedMessageId);
                             Utilities.globalQueue.postRunnable(() -> org.veyra.client.VeyraDatabase.getInstance(currentAccount).saveDeletedIndex(deletedDialogId, deletedMessageId));
                         } else {
@@ -247,7 +249,34 @@ public class SecretChatHelper extends BaseController {
             });
         }
         if (newChat instanceof TLRPC.TL_encryptedChatDiscarded && newChat.history_deleted) {
-            AndroidUtilities.runOnUIThread(() -> getMessagesController().deleteDialog(dialog_id, 0));
+            if (org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, dialog_id)) {
+                getMessagesStorage().getStorageQueue().postRunnable(() -> {
+                    ArrayList<Integer> markedMids = org.veyra.client.VeyraDatabase.getInstance(currentAccount).markAllDialogMessagesAsDeleted(currentAccount, getMessagesStorage().getDatabase(), dialog_id);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        ArrayList<MessageObject> dialogMsgs = getMessagesController().dialogMessage.get(dialog_id);
+                        if (dialogMsgs != null) {
+                            for (int i = 0; i < dialogMsgs.size(); i++) {
+                                MessageObject msg = dialogMsgs.get(i);
+                                if (msg != null && !org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, dialog_id, msg.getId())) {
+                                    msg.deleted = false;
+                                    if (msg.messageOwner != null) {
+                                        msg.messageOwner.isDeleted = true;
+                                    }
+                                    msg.forceUpdate = true;
+                                    msg.resetLayout();
+                                }
+                            }
+                        }
+                        if (!markedMids.isEmpty()) {
+                            getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, markedMids, 0L, false);
+                        }
+                        getNotificationCenter().postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_ALL);
+                        getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+                    });
+                });
+            } else {
+                AndroidUtilities.runOnUIThread(() -> getMessagesController().deleteDialog(dialog_id, 0));
+            }
         }
         if (newChat instanceof TLRPC.TL_encryptedChatDiscarded) {
             // Veyra: the requester cancelled before we answered; drop the pending alert.
@@ -1170,22 +1199,60 @@ public class SecretChatHelper extends BaseController {
                     return newMessage;
                 } else if (serviceMessage.action instanceof TLRPC.TL_decryptedMessageActionFlushHistory) {
                     long did = DialogObject.makeEncryptedDialogId(chat.id);
-                    AndroidUtilities.runOnUIThread(() -> {
-                        TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(did);
-                        if (dialog != null) {
-                            dialog.unread_count = 0;
-                            getMessagesController().dialogMessage.remove(dialog.id);
-                        }
-                        getMessagesStorage().getStorageQueue().postRunnable(() -> AndroidUtilities.runOnUIThread(() -> {
-                            getNotificationsController().processReadMessages(null, did, 0, Integer.MAX_VALUE, false);
-                            LongSparseIntArray dialogsToUpdate = new LongSparseIntArray(1);
-                            dialogsToUpdate.put(did, 0);
-                            getNotificationsController().processDialogsUpdateRead(dialogsToUpdate);
-                        }));
-                        getMessagesStorage().deleteDialog(did, 1);
-                        getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
-                        getNotificationCenter().postNotificationName(NotificationCenter.removeAllMessagesFromDialog, did, false, null);
-                    });
+                    if (org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did)) {
+                        getMessagesStorage().getStorageQueue().postRunnable(() -> {
+                            ArrayList<Integer> markedMids = org.veyra.client.VeyraDatabase.getInstance(currentAccount).markAllDialogMessagesAsDeleted(currentAccount, getMessagesStorage().getDatabase(), did);
+                            try {
+                                getMessagesStorage().getDatabase().executeFast("UPDATE dialogs SET unread_count = 0, unread_count_i = 0 WHERE did = " + did).stepThis().dispose();
+                            } catch (Throwable ignored) {}
+                            AndroidUtilities.runOnUIThread(() -> {
+                                TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(did);
+                                if (dialog != null) {
+                                    dialog.unread_count = 0;
+                                }
+                                ArrayList<MessageObject> dialogMsgs = getMessagesController().dialogMessage.get(did);
+                                if (dialogMsgs != null) {
+                                    for (int i = 0; i < dialogMsgs.size(); i++) {
+                                        MessageObject msg = dialogMsgs.get(i);
+                                        if (msg != null && !org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, did, msg.getId())) {
+                                            msg.deleted = false;
+                                            if (msg.messageOwner != null) {
+                                                msg.messageOwner.isDeleted = true;
+                                            }
+                                            msg.forceUpdate = true;
+                                            msg.resetLayout();
+                                        }
+                                    }
+                                }
+                                getNotificationsController().processReadMessages(null, did, 0, Integer.MAX_VALUE, false);
+                                LongSparseIntArray dialogsToUpdate = new LongSparseIntArray(1);
+                                dialogsToUpdate.put(did, 0);
+                                getNotificationsController().processDialogsUpdateRead(dialogsToUpdate);
+                                if (!markedMids.isEmpty()) {
+                                    getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, markedMids, 0L, false);
+                                }
+                                getNotificationCenter().postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_ALL);
+                                getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+                            });
+                        });
+                    } else {
+                        AndroidUtilities.runOnUIThread(() -> {
+                            TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(did);
+                            if (dialog != null) {
+                                dialog.unread_count = 0;
+                                getMessagesController().dialogMessage.remove(dialog.id);
+                            }
+                            getMessagesStorage().getStorageQueue().postRunnable(() -> AndroidUtilities.runOnUIThread(() -> {
+                                getNotificationsController().processReadMessages(null, did, 0, Integer.MAX_VALUE, false);
+                                LongSparseIntArray dialogsToUpdate = new LongSparseIntArray(1);
+                                dialogsToUpdate.put(did, 0);
+                                getNotificationsController().processDialogsUpdateRead(dialogsToUpdate);
+                            }));
+                            getMessagesStorage().deleteDialog(did, 1);
+                            getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+                            getNotificationCenter().postNotificationName(NotificationCenter.removeAllMessagesFromDialog, did, false, null);
+                        });
+                    }
                     return null;
                 } else if (serviceMessage.action instanceof TLRPC.TL_decryptedMessageActionDeleteMessages) {
                     if (!serviceMessage.action.random_ids.isEmpty()) {

@@ -228,7 +228,10 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 "Message Edit History Log",
                 "Log and view previous versions of edited messages",
                 () -> VeyraUIConfig.editHistoryEnabled,
-                val -> VeyraUIConfig.toggleEditHistory(),
+                val -> {
+                    VeyraUIConfig.toggleEditHistory();
+                    reloadRows();
+                },
                 true
         ));
         r.add(VeyraSettingsRow.detail(
