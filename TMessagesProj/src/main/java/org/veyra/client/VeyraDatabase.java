@@ -429,11 +429,15 @@ public final class VeyraDatabase {
                                             if (message.media.document != null) {
                                                 File f = FileLoader.getInstance(account).getPathToAttach(message.media.document);
                                                 if (f != null && f.exists()) filesToDelete.add(f);
+                                                File fc = FileLoader.getInstance(account).getPathToAttach(message.media.document, true);
+                                                if (fc != null && fc.exists()) filesToDelete.add(fc);
                                             }
                                             if (message.media.photo != null && message.media.photo.sizes != null) {
                                                 for (TLRPC.PhotoSize size : message.media.photo.sizes) {
                                                     File f = FileLoader.getInstance(account).getPathToAttach(size);
                                                     if (f != null && f.exists()) filesToDelete.add(f);
+                                                    File fc = FileLoader.getInstance(account).getPathToAttach(size, true);
+                                                    if (fc != null && fc.exists()) filesToDelete.add(fc);
                                                 }
                                             }
                                         }
@@ -511,6 +515,9 @@ public final class VeyraDatabase {
                         if (did != 0) {
                             VeyraAntiDelete.addSelfDeletedMessages(account, -did, mids);
                         }
+                        Long resolvedCid = resolvedChannelIds.get(did);
+                        long channelId = resolvedCid != null ? resolvedCid : 0;
+                        storage.updateDialogsWithDeletedMessages(did, channelId, mids, null);
                     }
                 }
             }

@@ -473,7 +473,7 @@ public class VeyraForwarder {
             TLRPC.MessageMedia media = MessageObject.getMedia(msg.messageOwner);
             if (media instanceof TLRPC.TL_messageMediaPhoto && media.photo != null) {
                 TLRPC.PhotoSize size = FileLoader.getClosestPhotoSizeWithSize(media.photo.sizes, AndroidUtilities.getPhotoSize(true), false, null, true);
-                if (size != null) {
+                if (size != null && ImageLocation.getForPhoto(size, media.photo) != null) {
                     expectedFileNames.add(FileLoader.getAttachFileName(size));
                 }
             } else if (media instanceof TLRPC.TL_messageMediaDocument && media.document != null) {

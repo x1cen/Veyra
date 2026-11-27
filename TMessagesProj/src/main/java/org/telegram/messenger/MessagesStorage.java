@@ -14731,21 +14731,8 @@ public class MessagesStorage extends BaseController {
             ArrayList<Long> dialogsToUpdate = new ArrayList<>();
             if (dialogId != 0) {
                 if (!org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, dialogId)) {
-                    markMessagesAsDeletedInternal(dialogId, new ArrayList<>(messages), true, 0, 0);
+                    markMessagesAsDeletedInternal(dialogId, new ArrayList<>(messages), true, 0, 0, true);
                     return dialogsToUpdate;
-                }
-                for (int m = 0; m < messages.size(); m++) {
-                    int mid = messages.get(m);
-                    if (org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, dialogId, mid)) {
-                        continue;
-                    }
-                    try {
-                        org.veyra.client.VeyraDatabase.getInstance(currentAccount).saveDeletedIndex(dialogId, mid);
-                    } catch (Throwable ignored) {}
-                    org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, dialogId, mid);
-                }
-                if (!dialogsToUpdate.contains(dialogId)) {
-                    dialogsToUpdate.add(dialogId);
                 }
             }
             if (dialogId != 0) {
@@ -14754,16 +14741,18 @@ public class MessagesStorage extends BaseController {
                 cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, mid, data FROM messages_v2 WHERE mid IN(%s) AND is_channel = 0", ids));
             }
             LongSparseArray<ArrayList<Integer>> outOfScopeByDialog = null;
+            java.util.HashSet<Integer> seenInDb = new java.util.HashSet<>();
             while (cursor.next()) {
                 try {
                     long did = cursor.longValue(0);
                     int mid = cursor.intValue(1);
+                    seenInDb.add(mid);
                     if (org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, did, mid)) {
                         continue;
                     }
                     byte[] dataBytes = null;
                     int msgDate = 0;
-                    long fromId = 0;
+                    long fromId = did > 0 ? did : 0;
                     try {
                         NativeByteBuffer data = cursor.byteBufferValue(2);
                         if (data != null) {
@@ -14774,12 +14763,16 @@ public class MessagesStorage extends BaseController {
                             data.reuse();
                             if (msg != null) {
                                 msgDate = msg.date;
-                                fromId = MessageObject.getPeerId(msg.from_id);
+                                long peerFromId = MessageObject.getPeerId(msg.from_id);
+                                if (peerFromId != 0) {
+                                    fromId = peerFromId;
+                                }
                             }
                         }
                     } catch (Throwable ignore) {}
 
                     if (!org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did, fromId)) {
+                        org.veyra.client.VeyraAntiDelete.removeDeletedMessage(currentAccount, did, mid);
                         if (outOfScopeByDialog == null) {
                             outOfScopeByDialog = new LongSparseArray<>();
                         }
@@ -14802,11 +14795,26 @@ public class MessagesStorage extends BaseController {
                 } catch (Exception e) {}
             }
             cursor.dispose();
+            if (dialogId != 0) {
+                for (int m = 0; m < messages.size(); m++) {
+                    int mid = messages.get(m);
+                    if (seenInDb.contains(mid) || org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, dialogId, mid)) {
+                        continue;
+                    }
+                    try {
+                        org.veyra.client.VeyraDatabase.getInstance(currentAccount).saveDeletedIndex(dialogId, mid);
+                    } catch (Throwable ignored) {}
+                    org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, dialogId, mid);
+                    if (!dialogsToUpdate.contains(dialogId)) {
+                        dialogsToUpdate.add(dialogId);
+                    }
+                }
+            }
             if (outOfScopeByDialog != null) {
                 for (int a = 0; a < outOfScopeByDialog.size(); a++) {
                     long did = outOfScopeByDialog.keyAt(a);
                     ArrayList<Integer> mids = outOfScopeByDialog.valueAt(a);
-                    markMessagesAsDeletedInternal(did, mids, true, 0, 0);
+                    markMessagesAsDeletedInternal(did, mids, true, 0, 0, true);
                     updateDialogsWithDeletedMessagesInternal(did, did < 0 ? -did : 0, mids, null);
                 }
             }
@@ -14831,6 +14839,10 @@ public class MessagesStorage extends BaseController {
     }
 
     private ArrayList<Long> markMessagesAsDeletedInternal(long dialogId, ArrayList<Integer> messages, boolean deleteFiles, int mode, int threadMessageId) {
+        return markMessagesAsDeletedInternal(dialogId, messages, deleteFiles, mode, threadMessageId, false);
+    }
+
+    private ArrayList<Long> markMessagesAsDeletedInternal(long dialogId, ArrayList<Integer> messages, boolean deleteFiles, int mode, int threadMessageId, boolean bypassAntiDelete) {
         SQLiteCursor cursor = null;
         SQLitePreparedStatement state = null;
         try {
@@ -14913,6 +14925,7 @@ public class MessagesStorage extends BaseController {
                 ArrayList<Pair<Long, Integer>> idsToDelete = new ArrayList<>();
                 ArrayList<TopicsController.TopicUpdate> topicUpdatesInUi = null;
                 ArrayList<TLRPC.Message> deletedMessages = currentUser == dialogId || dialogId == 0 ? new ArrayList<>() : null;
+                LongSparseArray<HashMap<Integer, Long>> msgFromIds = new LongSparseArray<>();
 
                 if (dialogId != 0) {
                     cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, data, read_state, out, mention, mid FROM messages_v2 WHERE mid IN(%s) AND uid = %d", ids, dialogId));
@@ -14947,7 +14960,8 @@ public class MessagesStorage extends BaseController {
                                 }
                             }
                         }
-                        if (!DialogObject.isEncryptedDialog(did) && !deleteFiles && did != currentUser) {
+                        boolean checkScopeForKeep = !bypassAntiDelete && mid > 0 && !org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, did, mid) && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did);
+                        if (!DialogObject.isEncryptedDialog(did) && !deleteFiles && did != currentUser && !checkScopeForKeep) {
                             continue;
                         }
                         NativeByteBuffer data = cursor.byteBufferValue(1);
@@ -14958,7 +14972,18 @@ public class MessagesStorage extends BaseController {
                                 deletedMessages.add(message);
                             }
                             data.reuse();
-                            if ((DialogObject.isEncryptedDialog(did) || deleteFiles) && org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, did, mid)) {
+                            long fromId = MessageObject.getPeerId(message.from_id);
+                            if (fromId == 0 && did > 0) {
+                                fromId = did;
+                            }
+                            HashMap<Integer, Long> fromMap = msgFromIds.get(did);
+                            if (fromMap == null) {
+                                fromMap = new HashMap<>();
+                                msgFromIds.put(did, fromMap);
+                            }
+                            fromMap.put(mid, fromId);
+                            boolean keepByAntiDelete = checkScopeForKeep && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did, fromId);
+                            if ((DialogObject.isEncryptedDialog(did) || deleteFiles) && !keepByAntiDelete) {
                                 addFilesToDelete(message, filesToDelete, idsToDelete, namesToDelete, false);
                             }
 
@@ -15203,11 +15228,15 @@ public class MessagesStorage extends BaseController {
                         cursor.dispose();
                         cursor = null;
                     }
+                    HashMap<Integer, Long> dialogFromIds = msgFromIds.get(did);
                     ArrayList<Integer> toDeleteFromDb = new ArrayList<>();
                     for (int m = 0; m < mids.size(); m++) {
                         int msgId = mids.get(m);
-                        if (msgId > 0 && !org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, did, msgId)
-                                && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did)) {
+                        Long fromIdObj = dialogFromIds != null ? dialogFromIds.get(msgId) : null;
+                        boolean inScope = !bypassAntiDelete && (fromIdObj != null
+                                ? org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did, fromIdObj)
+                                : org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did));
+                        if (msgId > 0 && !org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, did, msgId) && inScope) {
                             try {
                                 org.veyra.client.VeyraDatabase.getInstance(currentAccount).saveDeletedIndex(did, msgId);
                                 org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, did, msgId);

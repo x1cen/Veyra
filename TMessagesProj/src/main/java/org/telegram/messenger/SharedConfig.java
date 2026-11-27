@@ -529,7 +529,11 @@ public class SharedConfig {
             passcodeHash = preferences.getString("passcodeHash1", "");
             appLocked = preferences.getBoolean("appLocked", false);
             passcodeType = preferences.getInt("passcodeType", 0);
-            passcodeLength = preferences.getInt("passcodeLength", 8);
+            if (preferences.contains("passcodeLength")) {
+                passcodeLength = preferences.getInt("passcodeLength", 8);
+            } else {
+                passcodeLength = (passcodeHash != null && !passcodeHash.isEmpty() && passcodeType == PASSCODE_TYPE_PIN) ? 4 : 8;
+            }
             if (passcodeLength != 4 && passcodeLength != 8) passcodeLength = 8;
             passcodeRetryInMs = preferences.getLong("passcodeRetryInMs", 0);
             lastUptimeMillis = preferences.getLong("lastUptimeMillis", 0);

@@ -314,8 +314,13 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                                 .setPositiveButton(LocaleController.getString(R.string.DisablePasscodeTurnOff), (dialog, which) -> {
                                     SharedConfig.passcodeHash = "";
+                                    SharedConfig.passcodeSalt = new byte[0];
+                                    SharedConfig.passcodeType = SharedConfig.PASSCODE_TYPE_PIN;
+                                    SharedConfig.passcodeLength = 8;
+                                    SharedConfig.allowScreenCapture = true;
                                     SharedConfig.appLocked = false;
                                     SharedConfig.saveConfig();
+                                    org.telegram.messenger.FlagSecureReason.updateAllWindows();
                                     getMediaDataController().buildShortcuts();
                                     int count = listView.getChildCount();
                                     for (int a = 0; a < count; a++) {
@@ -391,6 +396,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                         ((TextCheckCell) view).setChecked(SharedConfig.useFingerprintLock);
                     } else if (position == captureRow) {
                         SharedConfig.allowScreenCapture = !SharedConfig.allowScreenCapture;
+                        SharedConfig.saveConfig();
                         UserConfig.getInstance(currentAccount).saveConfig(false);
                         ((TextCheckCell) view).setChecked(!SharedConfig.allowScreenCapture);
                         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.didSetPasscode, false);

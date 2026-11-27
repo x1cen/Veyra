@@ -2768,6 +2768,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.fire_on, "Change Identity enabled").show();
                     } else {
                         org.veyra.client.VeyraUIConfig.clearCustomCredentials(currentAccount);
+                        resetNativeDeviceParams();
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.contacts_sync_off, "Change Identity disabled").show();
                     }
                 });
@@ -2792,6 +2793,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.info, "Custom API credentials enabled").show();
                     } else {
                         org.veyra.client.VeyraUIConfig.clearCustomCredentials(currentAccount);
+                        resetNativeDeviceParams();
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.contacts_sync_off, "Using default Telegram credentials").show();
                     }
                 });
@@ -10904,6 +10906,25 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         }
     }
 
+    private void resetNativeDeviceParams() {
+        applyNativeDeviceParams(BuildVars.APP_ID);
+    }
+
+    private void applyNativeDeviceParams(int apiId) {
+        try {
+            String sysLang = LocaleController.getSystemLocaleStringIso639();
+            String appLang = LocaleController.getLocaleStringIso639();
+            if (TextUtils.isEmpty(sysLang)) sysLang = "en";
+            if (TextUtils.isEmpty(appLang)) appLang = "en";
+            String appVer = BuildConfig.VERSION_NAME;
+            try {
+                PackageInfo pInfo = ApplicationLoader.applicationContext.getPackageManager().getPackageInfo(ApplicationLoader.applicationContext.getPackageName(), 0);
+                appVer = pInfo.versionName;
+            } catch (Throwable ignored) {}
+            ConnectionsManager.getInstance(currentAccount).setDeviceParams(apiId, Build.MANUFACTURER + " " + Build.MODEL, "SDK " + Build.VERSION.SDK_INT, appVer, appLang, sysLang);
+        } catch (Throwable ignored) {}
+    }
+
     public class LoginActivityCredentialsView extends SlideView {
 
         private TextView titleView;
@@ -11056,19 +11077,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             }
 
             org.veyra.client.VeyraUIConfig.setCustomCredentials(currentAccount, customId, hashStr);
-
-            try {
-                String sysLang = LocaleController.getSystemLocaleStringIso639();
-                String appLang = LocaleController.getLocaleStringIso639();
-                if (TextUtils.isEmpty(sysLang)) sysLang = "en";
-                if (TextUtils.isEmpty(appLang)) appLang = "en";
-                String appVer = BuildConfig.VERSION_NAME;
-                try {
-                    PackageInfo pInfo = ApplicationLoader.applicationContext.getPackageManager().getPackageInfo(ApplicationLoader.applicationContext.getPackageName(), 0);
-                    appVer = pInfo.versionName;
-                } catch (Throwable ignored) {}
-                ConnectionsManager.getInstance(currentAccount).setDeviceParams(customId, Build.MANUFACTURER + Build.MODEL, "SDK " + Build.VERSION.SDK_INT, appVer, appLang, sysLang);
-            } catch (Throwable ignored) {}
+            applyNativeDeviceParams(customId);
 
             ((PhoneView) views[VIEW_PHONE_INPUT]).proceedSendCode(currentParams);
         }
@@ -11324,9 +11333,9 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                 Toast.makeText(getParentActivity(), "Please enter a valid numeric App ID", Toast.LENGTH_SHORT).show();
                 return;
             }
-            if (hashStr.isEmpty()) {
+            if (hashStr.length() != 32) {
                 AndroidUtilities.shakeView(apiHashOutlineView);
-                Toast.makeText(getParentActivity(), "App HASH cannot be empty", Toast.LENGTH_SHORT).show();
+                Toast.makeText(getParentActivity(), "App HASH must be 32 hex characters", Toast.LENGTH_SHORT).show();
                 return;
             }
 

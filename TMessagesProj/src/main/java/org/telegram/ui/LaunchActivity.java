@@ -1286,6 +1286,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             switchToAccount(account, true);
         } else {
             SharedConfig.clearPasscode();
+            FlagSecureReason.updateAllWindows();
             if (passcodeDialog != null) {
                 try {
                     passcodeDialog.dismiss();
