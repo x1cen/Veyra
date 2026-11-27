@@ -126,6 +126,11 @@ android {
         }
     }
 
+    // IWidgetEngine: the widget engine's isolated process (WidgetEngineService).
+    buildFeatures {
+        aidl true
+    }
+
     lintOptions {
         disable 'MissingTranslation'
         disable 'ExtraTranslation'
@@ -156,7 +161,7 @@ android {
                 } else {
                     arguments '-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-23'
                 }
-                targets 'tmessages.49'
+                targets 'tmessages.49', 'twidget'
             }
         }
     }
