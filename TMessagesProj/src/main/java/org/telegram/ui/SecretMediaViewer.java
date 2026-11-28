@@ -44,6 +44,7 @@ import androidx.dynamicanimation.animation.SpringForce;
 import android.text.Layout;
 import android.text.Spannable;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.Utilities;
 import android.text.SpannableString;

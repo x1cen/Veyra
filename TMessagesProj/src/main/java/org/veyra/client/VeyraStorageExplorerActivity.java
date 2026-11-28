@@ -318,7 +318,7 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
         });
 
         ActionBarMenu menu = actionBar.createMenu();
-        ActionBarMenuItem searchItem = menu.addItem(MENU_SEARCH, R.drawable.ic_ab_search).setIsSearchField(true).setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
+        ActionBarMenuItem searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search).setIsSearchField(true).setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
             @Override
             public void onSearchExpand() {
                 searching = true;
@@ -956,18 +956,19 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
         }, 120);
     }
 
-    private void confirmDeleteFiles(ArrayList<File> targets) {
+    private void confirmDeleteFiles(java.util.List<File> targets) {
         if (getParentActivity() == null || targets == null || targets.isEmpty()) {
             return;
         }
+        final ArrayList<File> copy = new ArrayList<>(targets);
         AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
         builder.setTitle(LocaleController.getString(R.string.Delete));
-        builder.setMessage("Permanently delete " + targets.size() + (targets.size() == 1 ? " item?" : " items?"));
+        builder.setMessage("Permanently delete " + copy.size() + (copy.size() == 1 ? " item?" : " items?"));
         builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog, which) -> {
             clearSelection();
             Utilities.globalQueue.postRunnable(() -> {
                 int deleted = 0;
-                for (File f : targets) {
+                for (File f : copy) {
                     if (deleteRecursively(f)) {
                         deleted++;
                     }
