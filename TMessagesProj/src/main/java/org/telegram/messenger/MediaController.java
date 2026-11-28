@@ -6645,7 +6645,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 }
             }
             if (!TextUtils.isEmpty(filename)) {
-                filename = filename.replace('/', '_').replace('\', '_');
+                filename = filename.replace('/', '_').replace('\\', '_');
             }
             if (selectedType == 0) {
                 if (TextUtils.isEmpty(filename)) {
