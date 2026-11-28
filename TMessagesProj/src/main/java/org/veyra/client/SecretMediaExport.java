@@ -65,6 +65,41 @@ public final class SecretMediaExport implements AutoCloseable {
         }
     }
 
+    public static File stageExternalCopy(File src, String preferredExt) throws IOException {
+        if (src == null || !src.isFile() || src.length() <= 0) {
+            throw new IOException("media file is not on disk");
+        }
+        if (!org.telegram.messenger.AndroidUtilities.isInternalUri(android.net.Uri.fromFile(src))) {
+            return src;
+        }
+        File extDir = org.telegram.messenger.ApplicationLoader.applicationContext != null
+                ? org.telegram.messenger.ApplicationLoader.applicationContext.getExternalCacheDir()
+                : null;
+        if (extDir == null || (!extDir.exists() && !extDir.mkdirs())) {
+            throw new IOException("no external cache");
+        }
+        String srcName = src.getName();
+        int dot = srcName.lastIndexOf('.');
+        String ext = (dot >= 0 && dot < srcName.length() - 1) ? srcName.substring(dot + 1) : "";
+        if (TextUtils.isEmpty(ext) || "temp".equalsIgnoreCase(ext)) {
+            ext = !TextUtils.isEmpty(preferredExt) ? preferredExt : "bin";
+        }
+        File dst = File.createTempFile("veyra_ttl_", "." + ext, extDir);
+        try (FileInputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            out.getFD().sync();
+        } catch (IOException | RuntimeException e) {
+            dst.delete();
+            throw e;
+        }
+        return dst;
+    }
+
     public static SecretMediaExport open(int account, MessageObject message) throws IOException {
         if (message == null || message.messageOwner == null) {
             throw new IOException("no message");
@@ -77,7 +112,13 @@ public final class SecretMediaExport implements AutoCloseable {
             }
             File keyFile = findKeyFile(found);
             if (keyFile != null && keyFile.isFile()) {
-                File tmp = File.createTempFile("veyra_ttl_", "." + extension(message, found), FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE));
+                File tmpDir = org.telegram.messenger.ApplicationLoader.applicationContext != null
+                        ? org.telegram.messenger.ApplicationLoader.applicationContext.getExternalCacheDir()
+                        : null;
+                if (tmpDir == null || (!tmpDir.exists() && !tmpDir.mkdirs())) {
+                    tmpDir = FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE);
+                }
+                File tmp = File.createTempFile("veyra_ttl_", "." + extension(message, found), tmpDir);
                 try {
                     decryptCtrCopy(found, keyFile, tmp);
                 } catch (IOException | RuntimeException e) {
@@ -91,53 +132,49 @@ public final class SecretMediaExport implements AutoCloseable {
         throw new IOException("ttl media file is not on disk");
     }
 
+    private static File checkPlainOrEnc(File f) {
+        if (f == null) return null;
+        if (f.isFile() && f.length() > 0) return f;
+        File enc = new File(f.getAbsolutePath() + ".enc");
+        if (enc.isFile() && enc.length() > 0) return enc;
+        return null;
+    }
+
     private static File findMediaFile(int account, MessageObject message) {
         if (!TextUtils.isEmpty(message.messageOwner.attachPath)) {
-            File attach = new File(message.messageOwner.attachPath);
-            if (attach.isFile() && attach.length() > 0) return attach;
-            File enc = new File(message.messageOwner.attachPath + ".enc");
-            if (enc.isFile() && enc.length() > 0) return enc;
+            File f = checkPlainOrEnc(new File(message.messageOwner.attachPath));
+            if (f != null) return f;
         }
 
-        File plain = FileLoader.getInstance(account).getPathToMessage(message.messageOwner);
+        FileLoader fl = FileLoader.getInstance(account);
+        File plain = fl.getPathToMessage(message.messageOwner);
+        File match = checkPlainOrEnc(plain);
+        if (match != null) return match;
         if (plain != null) {
-            if (plain.isFile() && plain.length() > 0) return plain;
-            File enc = new File(plain.getAbsolutePath() + ".enc");
-            if (enc.isFile() && enc.length() > 0) return enc;
-
-            File cacheEnc = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), plain.getName() + ".enc");
-            if (cacheEnc.isFile() && cacheEnc.length() > 0) return cacheEnc;
-
-            File cachePlain = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), plain.getName());
-            if (cachePlain.isFile() && cachePlain.length() > 0) return cachePlain;
+            match = checkPlainOrEnc(new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), plain.getName()));
+            if (match != null) return match;
         }
 
-        File cachePath = FileLoader.getInstance(account).getPathToMessage(message.messageOwner, true, false);
-        if (cachePath != null) {
-            if (cachePath.isFile() && cachePath.length() > 0) return cachePath;
-            File enc = new File(cachePath.getAbsolutePath() + ".enc");
-            if (enc.isFile() && enc.length() > 0) return enc;
-        }
+        match = checkPlainOrEnc(fl.getPathToMessage(message.messageOwner, true, true));
+        if (match != null) return match;
+        match = checkPlainOrEnc(fl.getPathToMessage(message.messageOwner, false, true));
+        if (match != null) return match;
 
         if (message.isPhoto() && message.photoThumbs != null) {
             for (int i = 0; i < message.photoThumbs.size(); i++) {
                 TLRPC.PhotoSize size = message.photoThumbs.get(i);
-                File f = FileLoader.getInstance(account).getPathToAttach(size, null, true, false);
-                if (f != null) {
-                    if (f.isFile() && f.length() > 0) return f;
-                    File enc = new File(f.getAbsolutePath() + ".enc");
-                    if (enc.isFile() && enc.length() > 0) return enc;
-                }
+                match = checkPlainOrEnc(fl.getPathToAttach(size, null, true, true));
+                if (match != null) return match;
+                match = checkPlainOrEnc(fl.getPathToAttach(size, null, false, true));
+                if (match != null) return match;
             }
         }
 
         if (message.getDocument() != null) {
-            File f = FileLoader.getInstance(account).getPathToAttach(message.getDocument(), null, true, false);
-            if (f != null) {
-                if (f.isFile() && f.length() > 0) return f;
-                File enc = new File(f.getAbsolutePath() + ".enc");
-                if (enc.isFile() && enc.length() > 0) return enc;
-            }
+            match = checkPlainOrEnc(fl.getPathToAttach(message.getDocument(), null, true, true));
+            if (match != null) return match;
+            match = checkPlainOrEnc(fl.getPathToAttach(message.getDocument(), null, false, true));
+            if (match != null) return match;
         }
         return null;
     }

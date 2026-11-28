@@ -10843,6 +10843,7 @@ public class ChatActivity extends BaseFragment implements
             actionModeViews.add(actionMode.addItemWithWidth(share, R.drawable.msg_shareout, dp(48), LocaleController.getString(R.string.ShareFile)));
             actionModeViews.add(actionMode.addItemWithWidth(delete, R.drawable.msg_delete, dp(48), LocaleController.getString(R.string.Delete)));
         } else {
+            actionModeViews.add(actionMode.addItemWithWidth(save_to, R.drawable.msg_download, dp(48), LocaleController.getString(R.string.SaveToMusic)));
             actionModeViews.add(actionMode.addItemWithWidth(edit, R.drawable.msg_edit, dp(48), LocaleController.getString(R.string.Edit)));
             actionModeViews.add(actionMode.addItemWithWidth(star, R.drawable.msg_fave, dp(48), LocaleController.getString(R.string.AddToFavorites)));
             actionModeViews.add(actionMode.addItemWithWidth(copy, R.drawable.msg_copy, dp(48), LocaleController.getString(R.string.Copy)));
@@ -19757,20 +19758,10 @@ public class ChatActivity extends BaseFragment implements
                             }
                         }
                         return 9;
+                    } else if (hasPurchasedPaidMedia(messageObject)) {
+                        return 4;
                     } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaPhoto || messageObject.getDocument() != null || messageObject.isMusic() || messageObject.isVideo() || messageObject.isRoundVideo() || messageObject.isRoundOnce()) {
-                        boolean canSave = false;
-                        if (!TextUtils.isEmpty(messageObject.messageOwner.attachPath)) {
-                            File f = new File(messageObject.messageOwner.attachPath);
-                            if (f.exists()) {
-                                canSave = true;
-                            }
-                        }
-                        if (!canSave) {
-                            if (messageObject.mediaExists() || messageObject.isSecretMedia() || messageObject.isVoiceOnce() || messageObject.isRoundOnce() || messageObject.isSecret()) {
-                                canSave = true;
-                            }
-                        }
-                        if (canSave) {
+                        if (hasLocalOrExportableMedia(messageObject)) {
                             if (messageObject.getDocument() != null && !messageObject.isMusic()) {
                                 String mime = messageObject.getDocument().mime_type;
                                 if (mime != null) {
@@ -19814,7 +19805,7 @@ public class ChatActivity extends BaseFragment implements
                     return 1;
                 }
             } else {
-                if (messageObject.isVoice()) {
+                if (messageObject.isVoice() || messageObject.isVoiceOnce()) {
                     return 2;
                 } else if (!messageObject.isAnimatedEmoji() && (messageObject.isSticker() || messageObject.isAnimatedSticker())) {
                     TLRPC.InputStickerSet inputStickerSet = messageObject.getInputStickerSet();
@@ -19823,30 +19814,21 @@ public class ChatActivity extends BaseFragment implements
                             return 7;
                         }
                     }
-                } else if (!messageObject.isRoundVideo() && (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaPhoto || messageObject.getDocument() != null || messageObject.isMusic() || messageObject.isVideo())) {
-                    boolean canSave = false;
-                    if (!TextUtils.isEmpty(messageObject.messageOwner.attachPath)) {
-                        File f = new File(messageObject.messageOwner.attachPath);
-                        if (f.exists()) {
-                            canSave = true;
-                        }
-                    }
-                    if (!canSave) {
-                        File f = FileLoader.getInstance(currentAccount).getPathToMessage(messageObject.messageOwner);
-                        if (f.exists()) {
-                            canSave = true;
-                        }
-                    }
-                    if (canSave) {
-                        if (messageObject.getDocument() != null) {
+                } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaPhoto || messageObject.getDocument() != null || messageObject.isMusic() || messageObject.isVideo() || messageObject.isRoundVideo() || messageObject.isRoundOnce()) {
+                    if (hasLocalOrExportableMedia(messageObject)) {
+                        if (messageObject.getDocument() != null && !messageObject.isMusic()) {
                             String mime = messageObject.getDocument().mime_type;
-                            if (mime != null && mime.endsWith("text/xml")) {
-                                return 5;
+                            if (mime != null) {
+                                if (messageObject.getDocumentName().toLowerCase().endsWith("attheme")) {
+                                    return 10;
+                                } else if (mime.endsWith("/xml")) {
+                                    return 5;
+                                } else if (!messageObject.isNewGif() && mime.endsWith("/mp4") || mime.endsWith("/png") || mime.endsWith("/jpg") || mime.endsWith("/jpeg")) {
+                                    return 6;
+                                }
                             }
                         }
-                        if (messageObject.messageOwner.ttl <= 0) {
-                            return 4;
-                        }
+                        return 4;
                     }
                 } else if (messageObject.type == MessageObject.TYPE_CONTACT) {
                     return 8;
@@ -19856,6 +19838,24 @@ public class ChatActivity extends BaseFragment implements
                 return 2;
             }
         }
+    }
+
+    private boolean hasLocalOrExportableMedia(MessageObject messageObject) {
+        if (messageObject == null || messageObject.messageOwner == null) {
+            return false;
+        }
+        if (!TextUtils.isEmpty(messageObject.messageOwner.attachPath) && new File(messageObject.messageOwner.attachPath).exists()) {
+            return true;
+        }
+        if (messageObject.mediaExists() || messageObject.isSecretMedia() || messageObject.isVoiceOnce() || messageObject.isRoundOnce() || messageObject.isSecret()) {
+            return true;
+        }
+        File f = FileLoader.getInstance(currentAccount).getPathToMessage(messageObject.messageOwner);
+        if (f != null && (f.exists() || new File(f.getAbsolutePath() + ".enc").exists())) {
+            return true;
+        }
+        File cache = FileLoader.getInstance(currentAccount).getPathToMessage(messageObject.messageOwner, true, true);
+        return cache != null && (cache.exists() || new File(cache.getAbsolutePath() + ".enc").exists());
     }
 
     private void addToSelectedMessages(MessageObject messageObject, boolean outside) {
@@ -34384,8 +34384,15 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void saveMessageToGallery(MessageObject messageObject) {
-        if (messageObject == null) return;
-        boolean isVideo = messageObject.isVideo() || messageObject.isRoundVideo() || messageObject.isRoundOnce();
+        saveMessageToGallery(messageObject, null, null);
+    }
+
+    private void saveMessageToGallery(MessageObject messageObject, Runnable onSuccess, Runnable onError) {
+        if (messageObject == null) {
+            if (onError != null) AndroidUtilities.runOnUIThread(onError);
+            return;
+        }
+        boolean isVideo = messageObject.isVideo() || messageObject.isRoundVideo() || messageObject.isRoundOnce() || messageObject.isGif();
         Utilities.globalQueue.postRunnable(() -> {
             org.veyra.client.SecretMediaExport export = null;
             String path = null;
@@ -34404,39 +34411,39 @@ public class ChatActivity extends BaseFragment implements
                 try {
                     File src = new File(path);
                     if (src.exists() && AndroidUtilities.isInternalUri(Uri.fromFile(src))) {
-                        File extDir = ApplicationLoader.applicationContext.getExternalCacheDir();
-                        if (extDir != null) {
-                            String ext = isVideo ? "mp4" : "jpg";
-                            File staged = File.createTempFile("veyra_save_", "." + ext, extDir);
-                            FileInputStream in = new FileInputStream(src);
-                            FileOutputStream out = new FileOutputStream(staged);
-                            byte[] buf = new byte[64 * 1024];
-                            int len;
-                            while ((len = in.read(buf)) > 0) {
-                                out.write(buf, 0, len);
-                            }
-                            in.close();
-                            out.close();
-                            path = staged.getAbsolutePath();
-                        }
+                        File staged = org.veyra.client.SecretMediaExport.stageExternalCopy(src, isVideo ? "mp4" : "jpg");
+                        path = staged.getAbsolutePath();
                     }
                 } catch (Throwable t) {
                     FileLog.e(t);
+                    path = null;
                 }
             }
             final String finalPath = path;
             final org.veyra.client.SecretMediaExport finalExport = export;
             AndroidUtilities.runOnUIThread(() -> {
                 if (TextUtils.isEmpty(finalPath)) {
+                    if (finalExport != null) {
+                        Utilities.globalQueue.postRunnable(finalExport::close);
+                    }
                     final TLRPC.Document doc = messageObject.getDocument();
-                    if (doc != null && getParentActivity() != null) {
-                        final String fileName = FileLoader.getAttachFileName(doc);
+                    TLRPC.PhotoSize photoSize = null;
+                    TLRPC.Photo photoObj = null;
+                    if (doc == null && messageObject.isPhoto() && messageObject.photoThumbs != null) {
+                        TLRPC.MessageMedia media = MessageObject.getMedia(messageObject.messageOwner);
+                        photoSize = FileLoader.getClosestPhotoSizeWithSize(messageObject.photoThumbs, AndroidUtilities.getPhotoSize(true), false, null, true);
+                        photoObj = media != null ? media.photo : null;
+                    }
+                    if ((doc != null || (photoSize != null && photoObj != null)) && getParentActivity() != null) {
+                        final String fileName = doc != null ? FileLoader.getAttachFileName(doc) : FileLoader.getAttachFileName(photoSize);
                         final AlertDialog progressDialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_LOADING);
                         progressDialog.setMessage(LocaleController.getString(R.string.Loading));
                         progressDialog.setCanceledOnTouchOutside(false);
                         progressDialog.setCancelable(true);
                         showDialog(progressDialog);
 
+                        final TLRPC.Document docToCancel = doc;
+                        final TLRPC.PhotoSize photoSizeToCancel = photoSize;
                         final NotificationCenter.NotificationCenterDelegate delegate = new NotificationCenter.NotificationCenterDelegate() {
                             @Override
                             public void didReceivedNotification(int id, int account, Object... args) {
@@ -34446,7 +34453,7 @@ public class ChatActivity extends BaseFragment implements
                                         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileLoaded);
                                         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileLoadFailed);
                                         try { progressDialog.dismiss(); } catch (Throwable ignored) {}
-                                        saveMessageToGallery(messageObject);
+                                        saveMessageToGallery(messageObject, onSuccess, onError);
                                     }
                                 } else if (id == NotificationCenter.fileLoadFailed) {
                                     String name = (String) args[0];
@@ -34454,6 +34461,7 @@ public class ChatActivity extends BaseFragment implements
                                         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileLoaded);
                                         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileLoadFailed);
                                         try { progressDialog.dismiss(); } catch (Throwable ignored) {}
+                                        if (onError != null) onError.run();
                                     }
                                 }
                             }
@@ -34463,19 +34471,32 @@ public class ChatActivity extends BaseFragment implements
                         progressDialog.setOnCancelListener(dialog -> {
                             NotificationCenter.getInstance(currentAccount).removeObserver(delegate, NotificationCenter.fileLoaded);
                             NotificationCenter.getInstance(currentAccount).removeObserver(delegate, NotificationCenter.fileLoadFailed);
-                            FileLoader.getInstance(currentAccount).cancelLoadFile(doc);
+                            if (docToCancel != null) {
+                                FileLoader.getInstance(currentAccount).cancelLoadFile(docToCancel);
+                            } else if (photoSizeToCancel != null) {
+                                FileLoader.getInstance(currentAccount).cancelLoadFile(photoSizeToCancel);
+                            }
                         });
-                        FileLoader.getInstance(currentAccount).loadFile(doc, messageObject, FileLoader.PRIORITY_HIGH, 0);
-                        if (finalExport != null) {
-                            try { finalExport.close(); } catch (Throwable ignore) {}
+                        if (doc != null) {
+                            FileLoader.getInstance(currentAccount).loadFile(doc, messageObject, FileLoader.PRIORITY_HIGH, messageObject.shouldEncryptPhotoOrVideo() ? 2 : 0);
+                        } else {
+                            FileLoader.getInstance(currentAccount).loadFile(ImageLocation.getForPhoto(photoSize, photoObj), messageObject, "jpg", FileLoader.PRIORITY_HIGH, messageObject.shouldEncryptPhotoOrVideo() ? 2 : 0);
                         }
                         return;
                     }
-                    if (finalExport != null) {
-                        try { finalExport.close(); } catch (Throwable ignore) {}
+                    if (onError != null) {
+                        onError.run();
                     }
                     return;
                 }
+                final Runnable cleanup = () -> Utilities.globalQueue.postRunnable(() -> {
+                    if (finalExport != null) {
+                        try { finalExport.close(); } catch (Throwable ignore) {}
+                    }
+                    if (finalPath != null && finalPath.contains("veyra_ttl_")) {
+                        try { new File(finalPath).delete(); } catch (Throwable ignore) {}
+                    }
+                });
                 if (messageObject.isLivePhoto()) {
                     final TLRPC.Document videoDoc = MessageObject.getMedia(messageObject.messageOwner) != null
                             ? MessageObject.getMedia(messageObject.messageOwner).document
@@ -34492,26 +34513,19 @@ public class ChatActivity extends BaseFragment implements
                     }
                     if (!TextUtils.isEmpty(videoPath)) {
                         MediaController.saveFile(finalPath, videoPath, getParentActivity(), uri -> {
-                            if (finalExport != null) {
-                                try { finalExport.close(); } catch (Throwable ignore) {}
-                            }
-                            if (finalPath != null && finalPath.contains("veyra_save_")) {
-                                try { new File(finalPath).delete(); } catch (Throwable ignore) {}
-                            }
+                            cleanup.run();
+                            if (onSuccess != null) onSuccess.run();
                         });
-                        BulletinFactory.createSaveToGalleryBulletin(this, false, true, themeDelegate).show();
                         return;
                     }
                 }
-                MediaController.saveFile(finalPath, getParentActivity(), isVideo ? 1 : 0, null, null, uri -> {
-                    if (finalExport != null) {
-                        try { finalExport.close(); } catch (Throwable ignore) {}
-                    }
-                    if (finalPath != null && finalPath.contains("veyra_save_")) {
-                        try { new File(finalPath).delete(); } catch (Throwable ignore) {}
-                    }
+                MediaController.saveFile(finalPath, getParentActivity(), isVideo ? 1 : 0, null, messageObject.getMimeType(), uri -> {
+                    cleanup.run();
+                    if (onSuccess != null) onSuccess.run();
+                }, false, () -> {
+                    cleanup.run();
+                    if (onError != null) onError.run();
                 });
-                BulletinFactory.createSaveToGalleryBulletin(this, isVideo, false, themeDelegate).show();
             });
         });
     }
@@ -34656,29 +34670,22 @@ public class ChatActivity extends BaseFragment implements
                     selectedObjectToEditCaption = null;
                     return;
                 }
-                if (selectedObjectGroup != null) {
-                    int filesAmount = selectedObjectGroup.messages.size();
-                    boolean allPhotos = true, allVideos = true;
-                    for (int a = 0; a < filesAmount; a++) {
-                        MessageObject messageObject = selectedObjectGroup.messages.get(a);
-                        saveMessageToGallery(messageObject);
-                        allPhotos &= messageObject.isPhoto();
-                        allVideos &= messageObject.isVideo();
-                    }
-                    final BulletinFactory.FileType fileType;
-                    if (allPhotos) {
-                        fileType = BulletinFactory.FileType.PHOTOS;
-                    } else if (allVideos) {
-                        fileType = BulletinFactory.FileType.VIDEOS;
-                    } else {
-                        fileType = BulletinFactory.FileType.MEDIA;
-                    }
-                    BulletinFactory.of(this).createDownloadBulletin(fileType, filesAmount, themeDelegate).show();
+                if (hasPurchasedPaidMedia(selectedObject)) {
+                    saveGalleryMessagesBatch(unpackPaidMediaMessages(selectedObject));
+                } else if (selectedObjectGroup != null) {
+                    saveGalleryMessagesBatch(selectedObjectGroup.messages);
                 } else {
-                    saveMessageToGallery(selectedObject);
-                    if (getParentActivity() != null) {
-                        BulletinFactory.of(this).createDownloadBulletin(selectedObject.isLivePhoto() ? BulletinFactory.FileType.LIVEPHOTO : (selectedObject.isVideo() ? BulletinFactory.FileType.VIDEO : BulletinFactory.FileType.PHOTO), themeDelegate).show();
-                    }
+                    final MessageObject obj = selectedObject;
+                    final BulletinFactory.FileType singleType = obj.isLivePhoto() ? BulletinFactory.FileType.LIVEPHOTO : ((obj.isVideo() || obj.isRoundVideo() || obj.isRoundOnce() || obj.isGif()) ? BulletinFactory.FileType.VIDEO : BulletinFactory.FileType.PHOTO);
+                    saveMessageToGallery(obj, () -> {
+                        if (getParentActivity() != null && fragmentView != null) {
+                            BulletinFactory.of(this).createDownloadBulletin(singleType, themeDelegate).show();
+                        }
+                    }, () -> {
+                        if (getParentActivity() != null && fragmentView != null) {
+                            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred), themeDelegate).show();
+                        }
+                    });
                 }
                 break;
             }
@@ -34780,7 +34787,17 @@ public class ChatActivity extends BaseFragment implements
                     selectedObjectToEditCaption = null;
                     return;
                 }
-                saveMessageToGallery(selectedObject);
+                final MessageObject obj = selectedObject;
+                final boolean isVid = obj != null && (obj.isVideo() || obj.isRoundVideo() || obj.isRoundOnce() || obj.isGif());
+                saveMessageToGallery(obj, () -> {
+                    if (getParentActivity() != null && fragmentView != null) {
+                        BulletinFactory.createSaveToGalleryBulletin(this, isVid, false, themeDelegate).show();
+                    }
+                }, () -> {
+                    if (getParentActivity() != null && fragmentView != null) {
+                        BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred), themeDelegate).show();
+                    }
+                });
                 break;
             }
             case OPTION_REPLY: {
@@ -34864,7 +34881,36 @@ public class ChatActivity extends BaseFragment implements
                             BulletinFactory.of(this).createDownloadBulletin(isMusicFinal ? BulletinFactory.FileType.AUDIOS : BulletinFactory.FileType.UNKNOWNS, count, themeDelegate).show();
                         }
                     });
-                } else if (isMusic || isDocument) {
+                } else if (hasPurchasedPaidMedia(selectedObject)) {
+                    final ArrayList<MessageObject> paidItems = unpackPaidMediaMessages(selectedObject);
+                    MediaController.saveFilesFromMessages(getParentActivity(), getAccountInstance(), paidItems, (count) -> {
+                        if (getParentActivity() == null || fragmentView == null) {
+                            return;
+                        }
+                        if (count > 0) {
+                            final BulletinFactory.FileType fileType;
+                            if (count == 1 && paidItems.size() == 1) {
+                                MessageObject item = paidItems.get(0);
+                                if (item.isLivePhoto()) {
+                                    fileType = BulletinFactory.FileType.LIVEPHOTO;
+                                } else if (item.isVideo()) {
+                                    fileType = BulletinFactory.FileType.VIDEO_TO_DOWNLOADS;
+                                } else if (item.isGif()) {
+                                    fileType = BulletinFactory.FileType.GIF_TO_DOWNLOADS;
+                                } else if (item.isPhoto()) {
+                                    fileType = BulletinFactory.FileType.PHOTO_TO_DOWNLOADS;
+                                } else {
+                                    fileType = BulletinFactory.FileType.UNKNOWN;
+                                }
+                            } else {
+                                fileType = BulletinFactory.FileType.UNKNOWNS;
+                            }
+                            BulletinFactory.of(this).createDownloadBulletin(fileType, count, themeDelegate).show();
+                        } else {
+                            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred), themeDelegate).show();
+                        }
+                    });
+                } else if (isMusic || isDocument || selectedObjectGroup != null) {
                     ArrayList<MessageObject> messageObjects;
                     if (selectedObjectGroup != null) {
                         messageObjects = new ArrayList<>(selectedObjectGroup.messages);
@@ -34879,6 +34925,8 @@ public class ChatActivity extends BaseFragment implements
                         }
                         if (count > 0) {
                             BulletinFactory.of(this).createDownloadBulletin(isMusicFinal ? BulletinFactory.FileType.AUDIOS : BulletinFactory.FileType.UNKNOWNS, count, themeDelegate).show();
+                        } else {
+                            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred), themeDelegate).show();
                         }
                     });
                 } else if (selectedObject.isLivePhoto()) {
@@ -34890,6 +34938,8 @@ public class ChatActivity extends BaseFragment implements
                         }
                         if (count > 0) {
                             BulletinFactory.of(this).createDownloadBulletin(BulletinFactory.FileType.LIVEPHOTO, count, themeDelegate).show();
+                        } else {
+                            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred), themeDelegate).show();
                         }
                     });
                 } else {
@@ -34901,10 +34951,16 @@ public class ChatActivity extends BaseFragment implements
                     if (TextUtils.isEmpty(fileName)) {
                         fileName = saveObject.getFileName();
                     }
-                    if (TextUtils.isEmpty(fileName) && (saveObject.isVoice() || saveObject.isVoiceOnce())) {
-                        fileName = "voice_" + saveObject.getId() + ".ogg";
-                    } else if (TextUtils.isEmpty(fileName) && (saveObject.isRoundVideo() || saveObject.isRoundOnce())) {
-                        fileName = "round_" + saveObject.getId() + ".mp4";
+                    if (TextUtils.isEmpty(fileName)) {
+                        if (saveObject.isVoice() || saveObject.isVoiceOnce()) {
+                            fileName = "voice_" + saveObject.getId() + ".ogg";
+                        } else if (saveObject.isRoundVideo() || saveObject.isRoundOnce()) {
+                            fileName = "round_" + saveObject.getId() + ".mp4";
+                        } else if (video || gif) {
+                            fileName = AndroidUtilities.generateFileName(1, "mp4");
+                        } else if (photo) {
+                            fileName = AndroidUtilities.generateFileName(0, "jpg");
+                        }
                     }
                     final String saveFileName = fileName;
                     final boolean saveIsVoice = saveObject.isVoice() || saveObject.isVoiceOnce();
@@ -34913,13 +34969,25 @@ public class ChatActivity extends BaseFragment implements
                     Utilities.globalQueue.postRunnable(() -> {
                         String path = getMessageSavePath(saveObject);
                         org.veyra.client.SecretMediaExport export = null;
-                        if (TextUtils.isEmpty(path) && saveIsSecret) {
+                        if (TextUtils.isEmpty(path) || saveIsSecret || path.endsWith(".enc")) {
                             try {
                                 export = org.veyra.client.SecretMediaExport.open(currentAccount, saveObject);
                                 if (export != null && export.getFile() != null && export.getFile().exists() && export.getFile().length() > 0) {
                                     path = export.getFile().getAbsolutePath();
                                 }
                             } catch (Throwable ignored) {}
+                        }
+                        if (!TextUtils.isEmpty(path)) {
+                            try {
+                                File src = new File(path);
+                                if (src.exists() && AndroidUtilities.isInternalUri(Uri.fromFile(src))) {
+                                    File staged = org.veyra.client.SecretMediaExport.stageExternalCopy(src, (video || gif) ? "mp4" : (saveIsVoice ? "ogg" : "jpg"));
+                                    path = staged.getAbsolutePath();
+                                }
+                            } catch (Throwable t) {
+                                FileLog.e(t);
+                                path = null;
+                            }
                         }
                         if (TextUtils.isEmpty(path) && export != null) {
                             try { export.close(); } catch (Throwable ignore) {}
@@ -34947,25 +35015,31 @@ public class ChatActivity extends BaseFragment implements
                                             fileType = BulletinFactory.FileType.PHOTO_TO_DOWNLOADS;
                                         } else if (video) {
                                             fileType = BulletinFactory.FileType.VIDEO_TO_DOWNLOADS;
+                                        } else if (gif) {
+                                            fileType = BulletinFactory.FileType.GIF_TO_DOWNLOADS;
                                         } else if (saveIsVoice) {
                                             fileType = BulletinFactory.FileType.AUDIO;
                                         } else {
                                             fileType = BulletinFactory.FileType.UNKNOWN;
                                         }
                                         BulletinFactory.of(ChatActivity.this).createDownloadBulletin(fileType, themeDelegate).show();
+                                    } else {
+                                        BulletinFactory.of(ChatActivity.this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred), themeDelegate).show();
                                     }
                                 });
                                 return;
                             }
-                            if (finalExport != null) {
-                                // saveFile only reports success; fall back to a delayed close (stale veyra_ttl_* exports are also purged on start)
-                                Utilities.globalQueue.postRunnable(finalExport::close, 10 * 60 * 1000);
-                            }
-                            MediaController.saveFile(finalPath, getParentActivity(), 2, saveFileName, saveMime, uri -> {
+                            final Runnable cleanup = () -> Utilities.globalQueue.postRunnable(() -> {
                                 if (finalExport != null) {
-                                    Utilities.globalQueue.postRunnable(finalExport::close);
+                                    try { finalExport.close(); } catch (Throwable ignore) {}
                                 }
-                                if (getParentActivity() == null) {
+                                if (finalPath != null && finalPath.contains("veyra_ttl_")) {
+                                    try { new File(finalPath).delete(); } catch (Throwable ignore) {}
+                                }
+                            });
+                            MediaController.saveFile(finalPath, getParentActivity(), 2, saveFileName, saveMime, uri -> {
+                                cleanup.run();
+                                if (getParentActivity() == null || fragmentView == null) {
                                     return;
                                 }
                                 final BulletinFactory.FileType fileType;
@@ -34981,6 +35055,11 @@ public class ChatActivity extends BaseFragment implements
                                     fileType = BulletinFactory.FileType.UNKNOWN;
                                 }
                                 BulletinFactory.of(ChatActivity.this).createDownloadBulletin(fileType, themeDelegate).show();
+                            }, true, () -> {
+                                cleanup.run();
+                                if (getParentActivity() != null && fragmentView != null) {
+                                    BulletinFactory.of(ChatActivity.this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred), themeDelegate).show();
+                                }
                             });
                         });
                     });
@@ -46783,6 +46862,253 @@ public class ChatActivity extends BaseFragment implements
         return -1;
     }
 
+    private boolean hasPurchasedPaidMedia(MessageObject messageObject) {
+        if (messageObject == null || messageObject.messageOwner == null
+                || !(messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaPaidMedia)) {
+            return false;
+        }
+        TLRPC.TL_messageMediaPaidMedia paidMedia = (TLRPC.TL_messageMediaPaidMedia) messageObject.messageOwner.media;
+        for (int i = 0; i < paidMedia.extended_media.size(); i++) {
+            TLRPC.MessageExtendedMedia extMedia = paidMedia.extended_media.get(i);
+            if (extMedia instanceof TLRPC.TL_messageExtendedMedia && ((TLRPC.TL_messageExtendedMedia) extMedia).media != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private ArrayList<MessageObject> unpackPaidMediaMessages(MessageObject messageObject) {
+        ArrayList<MessageObject> result = new ArrayList<>();
+        if (messageObject == null || messageObject.messageOwner == null
+                || !(messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaPaidMedia)) {
+            return result;
+        }
+        TLRPC.TL_messageMediaPaidMedia paidMedia = (TLRPC.TL_messageMediaPaidMedia) messageObject.messageOwner.media;
+        for (int i = 0; i < paidMedia.extended_media.size(); i++) {
+            TLRPC.MessageExtendedMedia extMedia = paidMedia.extended_media.get(i);
+            if (extMedia instanceof TLRPC.TL_messageExtendedMedia) {
+                TLRPC.TL_messageExtendedMedia emedia = (TLRPC.TL_messageExtendedMedia) extMedia;
+                if (emedia.media == null) {
+                    continue;
+                }
+                TLRPC.TL_message msg = copy(messageObject.messageOwner);
+                if (!TextUtils.isEmpty(emedia.attachPath)) {
+                    msg.attachPath = emedia.attachPath;
+                } else if (paidMedia.extended_media.size() == 1) {
+                    msg.attachPath = messageObject.messageOwner.attachPath;
+                } else {
+                    msg.attachPath = null;
+                }
+                msg.media = emedia.media;
+                result.add(new MessageObject(currentAccount, msg, false, true));
+            }
+        }
+        return result;
+    }
+
+    private void saveGalleryMessagesBatch(ArrayList<MessageObject> messagesToSave) {
+        if (messagesToSave == null || messagesToSave.isEmpty()) {
+            if (getParentActivity() != null && fragmentView != null) {
+                BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred), themeDelegate).show();
+            }
+            return;
+        }
+        final int filesAmount = messagesToSave.size();
+        boolean allPhotos = true, allVideos = true;
+        for (int a = 0; a < filesAmount; a++) {
+            MessageObject m = messagesToSave.get(a);
+            allPhotos &= m.isPhoto();
+            allVideos &= m.isVideo() || m.isRoundVideo() || m.isRoundOnce();
+        }
+        final BulletinFactory.FileType fileType;
+        if (filesAmount == 1) {
+            MessageObject m = messagesToSave.get(0);
+            fileType = m.isLivePhoto() ? BulletinFactory.FileType.LIVEPHOTO : ((m.isVideo() || m.isRoundVideo() || m.isRoundOnce() || m.isGif()) ? BulletinFactory.FileType.VIDEO : BulletinFactory.FileType.PHOTO);
+        } else {
+            fileType = allPhotos ? BulletinFactory.FileType.PHOTOS : (allVideos ? BulletinFactory.FileType.VIDEOS : BulletinFactory.FileType.MEDIA);
+        }
+        final int[] done = new int[1];
+        final int[] succeeded = new int[1];
+        for (int a = 0; a < filesAmount; a++) {
+            MessageObject messageObject = messagesToSave.get(a);
+            saveMessageToGallery(messageObject, () -> {
+                done[0]++;
+                succeeded[0]++;
+                if (done[0] == filesAmount && getParentActivity() != null && fragmentView != null) {
+                    BulletinFactory.of(this).createDownloadBulletin(fileType, succeeded[0], themeDelegate).show();
+                }
+            }, () -> {
+                done[0]++;
+                if (done[0] == filesAmount && getParentActivity() != null && fragmentView != null) {
+                    if (succeeded[0] > 0) {
+                        BulletinFactory.of(this).createDownloadBulletin(fileType, succeeded[0], themeDelegate).show();
+                    } else {
+                        BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred), themeDelegate).show();
+                    }
+                }
+            });
+        }
+    }
+
+    private static boolean isGalleryEligibleDocument(MessageObject messageObject) {
+        if (messageObject == null || messageObject.isSticker() || messageObject.isAnimatedSticker() || messageObject.isAnimatedEmoji()) {
+            return false;
+        }
+        if (messageObject.isGif() || messageObject.isVideo() || messageObject.isRoundVideo() || messageObject.isRoundOnce()) {
+            return true;
+        }
+        TLRPC.Document doc = messageObject.getDocument();
+        if (doc == null) {
+            return false;
+        }
+        if (MessageObject.isNewGifDocument(doc) || MessageObject.isVideoDocument(doc)) {
+            return true;
+        }
+        String mime = doc.mime_type != null ? doc.mime_type.toLowerCase(Locale.US) : "";
+        return "image/jpeg".equals(mime)
+                || "image/jpg".equals(mime)
+                || "image/png".equals(mime)
+                || "image/gif".equals(mime)
+                || "image/webp".equals(mime)
+                || "image/heic".equals(mime)
+                || "image/heif".equals(mime)
+                || "image/bmp".equals(mime)
+                || "video/mp4".equals(mime)
+                || "video/webm".equals(mime)
+                || "video/3gpp".equals(mime)
+                || "video/quicktime".equals(mime)
+                || "video/x-matroska".equals(mime);
+    }
+
+    private void addMediaSaveMenuItems(
+        MessageObject obj,
+        int type,
+        boolean isSecretChat,
+        boolean noforwardsOrPaidMedia,
+        ArrayList<Integer> icons,
+        ArrayList<CharSequence> items,
+        ArrayList<Integer> options
+    ) {
+        final boolean purchasedPaidMedia = hasPurchasedPaidMedia(obj);
+        if (obj == null || (noforwardsOrPaidMedia && !purchasedPaidMedia) || obj.hasRevealedExtendedMedia() || obj.hasExtendedMediaPreview()) {
+            return;
+        }
+        if (purchasedPaidMedia) {
+            ArrayList<MessageObject> paidItems = unpackPaidMediaMessages(obj);
+            boolean hasGalleryMedia = false;
+            for (int i = 0; i < paidItems.size(); i++) {
+                MessageObject item = paidItems.get(i);
+                if (item.isPhoto() || isGalleryEligibleDocument(item)) {
+                    hasGalleryMedia = true;
+                    break;
+                }
+            }
+            if (hasGalleryMedia) {
+                items.add(LocaleController.getString(R.string.SaveToGallery));
+                options.add(OPTION_SAVE_TO_GALLERY);
+                icons.add(R.drawable.msg_gallery);
+            }
+            items.add(LocaleController.getString(R.string.SaveToDownloads));
+            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+            icons.add(R.drawable.msg_download);
+            return;
+        }
+        final int galleryOption = (type == 6) ? OPTION_SAVE_TO_GALLERY2 : OPTION_SAVE_TO_GALLERY;
+        if (type == 2) {
+            if (obj.isMusic()) {
+                items.add(LocaleController.getString(R.string.SaveToMusic));
+                options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+                icons.add(R.drawable.msg_download);
+                if (isSecretChat) {
+                    items.add(LocaleController.getString(R.string.ShareFile));
+                    options.add(OPTION_SHARE);
+                    icons.add(R.drawable.msg_shareout);
+                }
+            } else if (obj.isVoice() || obj.isVoiceOnce()) {
+                items.add(LocaleController.getString(R.string.SaveToDownloads));
+                options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+                icons.add(R.drawable.msg_download);
+                items.add(LocaleController.getString(R.string.ShareFile));
+                options.add(OPTION_SHARE);
+                icons.add(R.drawable.msg_shareout);
+            } else if (obj.isPhoto() || isGalleryEligibleDocument(obj)) {
+                items.add(LocaleController.getString(R.string.SaveToGallery));
+                options.add(galleryOption);
+                icons.add(R.drawable.msg_gallery);
+                items.add(LocaleController.getString(R.string.SaveToDownloads));
+                options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+                icons.add(R.drawable.msg_download);
+                if (obj.getDocument() != null) {
+                    items.add(LocaleController.getString(R.string.ShareFile));
+                    options.add(OPTION_SHARE);
+                    icons.add(R.drawable.msg_shareout);
+                }
+            } else if (obj.isDocument()) {
+                items.add(LocaleController.getString(R.string.SaveToDownloads));
+                options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+                icons.add(R.drawable.msg_download);
+                if (isSecretChat) {
+                    items.add(LocaleController.getString(R.string.ShareFile));
+                    options.add(OPTION_SHARE);
+                    icons.add(R.drawable.msg_shareout);
+                }
+            }
+            return;
+        }
+        if (type != 4 && type != 6) {
+            return;
+        }
+        if (obj.isVideo() || obj.isRoundVideo() || obj.isRoundOnce()) {
+            items.add(LocaleController.getString(R.string.SaveToGallery));
+            options.add(galleryOption);
+            icons.add(R.drawable.msg_gallery);
+            items.add(LocaleController.getString(R.string.SaveToDownloads));
+            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+            icons.add(R.drawable.msg_download);
+            items.add(LocaleController.getString(R.string.ShareFile));
+            options.add(OPTION_SHARE);
+            icons.add(R.drawable.msg_shareout);
+        } else if (obj.isMusic()) {
+            items.add(LocaleController.getString(R.string.SaveToMusic));
+            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+            icons.add(R.drawable.msg_download);
+            items.add(LocaleController.getString(R.string.ShareFile));
+            options.add(OPTION_SHARE);
+            icons.add(R.drawable.msg_shareout);
+        } else if (obj.isVoice() || obj.isVoiceOnce()) {
+            items.add(LocaleController.getString(R.string.SaveToDownloads));
+            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+            icons.add(R.drawable.msg_download);
+            items.add(LocaleController.getString(R.string.ShareFile));
+            options.add(OPTION_SHARE);
+            icons.add(R.drawable.msg_shareout);
+        } else if (obj.getDocument() != null) {
+            if (!isSecretChat && MessageObject.isNewGifDocument(obj.getDocument())) {
+                items.add(LocaleController.getString(R.string.SaveToGIFs));
+                options.add(OPTION_ADD_TO_GIFS);
+                icons.add(R.drawable.msg_gif);
+            }
+            if (type == 6 || isGalleryEligibleDocument(obj)) {
+                items.add(LocaleController.getString(R.string.SaveToGallery));
+                options.add(galleryOption);
+                icons.add(R.drawable.msg_gallery);
+            }
+            items.add(LocaleController.getString(R.string.SaveToDownloads));
+            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+            icons.add(R.drawable.msg_download);
+            items.add(LocaleController.getString(R.string.ShareFile));
+            options.add(OPTION_SHARE);
+            icons.add(R.drawable.msg_shareout);
+        } else if (obj.isPhoto()) {
+            items.add(LocaleController.getString(R.string.SaveToGallery));
+            options.add(galleryOption);
+            icons.add(R.drawable.msg_gallery);
+            items.add(LocaleController.getString(R.string.SaveToDownloads));
+            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+            icons.add(R.drawable.msg_download);
+        }
+    }
+
     public void fillMessageMenu(
         MessageObject primaryMessage,
 
@@ -47110,21 +47436,8 @@ public class ChatActivity extends BaseFragment implements
                                     icons.add(R.drawable.msg_addbot);
                                 }
                             }
-                        } else if (selectedObject.isMusic() && !noforwardsOrPaidMedia) {
-                            items.add(LocaleController.getString(R.string.SaveToMusic));
-                            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                            icons.add(R.drawable.msg_download);
-                        } else if ((selectedObject.isVoice() || selectedObject.isVoiceOnce()) && !noforwardsOrPaidMedia) {
-                            items.add(LocaleController.getString(R.string.SaveToDownloads));
-                            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                            icons.add(R.drawable.msg_download);
-                            items.add(LocaleController.getString(R.string.ShareFile));
-                            options.add(OPTION_SHARE);
-                            icons.add(R.drawable.msg_shareout);
-                        } else if (selectedObject.isDocument() && !noforwardsOrPaidMedia) {
-                            items.add(LocaleController.getString(R.string.SaveToDownloads));
-                            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                            icons.add(R.drawable.msg_download);
+                        } else {
+                            addMediaSaveMenuItems(selectedObject, type, false, noforwardsOrPaidMedia, icons, items, options);
                         }
                     }
                 } else if (type == 3 && !noforwardsOrPaidMedia) {
@@ -47133,54 +47446,8 @@ public class ChatActivity extends BaseFragment implements
                         options.add(OPTION_ADD_TO_GIFS);
                         icons.add(R.drawable.msg_gif);
                     }
-                } else if (type == 4) {
-                    if (!noforwardsOrPaidMedia && !selectedObject.hasRevealedExtendedMedia()) {
-                        if (selectedObject.isVideo() || selectedObject.isRoundVideo() || selectedObject.isRoundOnce()) {
-                            if (!selectedObject.needDrawBluredPreview() || selectedObject.isRoundVideo() || selectedObject.isRoundOnce() || selectedObject.isVoice() || selectedObject.isVoiceOnce()) {
-                                items.add(LocaleController.getString(R.string.SaveToGallery));
-                                options.add(OPTION_SAVE_TO_GALLERY);
-                                icons.add(R.drawable.msg_gallery);
-                                items.add(LocaleController.getString(R.string.SaveToDownloads));
-                                options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                                icons.add(R.drawable.msg_download);
-                                items.add(LocaleController.getString(R.string.ShareFile));
-                                options.add(OPTION_SHARE);
-                                icons.add(R.drawable.msg_shareout);
-                            }
-                        } else if (selectedObject.isMusic()) {
-                            items.add(LocaleController.getString(R.string.SaveToMusic));
-                            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                            icons.add(R.drawable.msg_download);
-                            items.add(LocaleController.getString(R.string.ShareFile));
-                            options.add(OPTION_SHARE);
-                            icons.add(R.drawable.msg_shareout);
-                        } else if (selectedObject.isVoice() || selectedObject.isVoiceOnce()) {
-                            items.add(LocaleController.getString(R.string.SaveToDownloads));
-                            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                            icons.add(R.drawable.msg_download);
-                            items.add(LocaleController.getString(R.string.ShareFile));
-                            options.add(OPTION_SHARE);
-                            icons.add(R.drawable.msg_shareout);
-                        } else if (selectedObject.getDocument() != null) {
-                            if (MessageObject.isNewGifDocument(selectedObject.getDocument())) {
-                                items.add(LocaleController.getString(R.string.SaveToGIFs));
-                                options.add(OPTION_ADD_TO_GIFS);
-                                icons.add(R.drawable.msg_gif);
-                            }
-                            items.add(LocaleController.getString(R.string.SaveToDownloads));
-                            options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                            icons.add(R.drawable.msg_download);
-                            items.add(LocaleController.getString(R.string.ShareFile));
-                            options.add(OPTION_SHARE);
-                            icons.add(R.drawable.msg_shareout);
-                        } else {
-                            if (!selectedObject.needDrawBluredPreview()) {
-                                items.add(LocaleController.getString(R.string.SaveToGallery));
-                                options.add(OPTION_SAVE_TO_GALLERY);
-                                icons.add(R.drawable.msg_gallery);
-                            }
-                        }
-                    }
+                } else if (type == 4 || type == 6) {
+                    addMediaSaveMenuItems(selectedObject, type, false, noforwardsOrPaidMedia, icons, items, options);
                 } else if (type == 5) {
                     items.add(LocaleController.getString(R.string.ApplyLocalizationFile));
                     options.add(OPTION_APPLY_LOCALIZATION_OR_THEME);
@@ -47198,18 +47465,6 @@ public class ChatActivity extends BaseFragment implements
                     options.add(OPTION_APPLY_LOCALIZATION_OR_THEME);
                     icons.add(R.drawable.msg_theme);
                     if (!noforwardsOrPaidMedia && !selectedObject.isVoiceOnce() && !selectedObject.isRoundOnce()) {
-                        items.add(LocaleController.getString(R.string.SaveToDownloads));
-                        options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                        icons.add(R.drawable.msg_download);
-                        items.add(LocaleController.getString(R.string.ShareFile));
-                        options.add(OPTION_SHARE);
-                        icons.add(R.drawable.msg_shareout);
-                    }
-                } else if (type == 6 && !noforwardsOrPaidMedia && !selectedObject.hasRevealedExtendedMedia()) {
-                    if (!selectedObject.needDrawBluredPreview() || selectedObject.isRoundVideo() || selectedObject.isRoundOnce() || selectedObject.isVoice() || selectedObject.isVoiceOnce()) {
-                        items.add(LocaleController.getString(R.string.SaveToGallery));
-                        options.add(OPTION_SAVE_TO_GALLERY2);
-                        icons.add(R.drawable.msg_gallery);
                         items.add(LocaleController.getString(R.string.SaveToDownloads));
                         options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
                         icons.add(R.drawable.msg_download);
@@ -47385,58 +47640,32 @@ public class ChatActivity extends BaseFragment implements
                     options.add(OPTION_VIEW_IN_TOPIC);
                     icons.add(R.drawable.msg_viewintopic);
                 }
-                if (type == 4 && !noforwardsOrPaidMedia && !selectedObject.hasRevealedExtendedMedia() && (!selectedObject.needDrawBluredPreview() || selectedObject.isRoundVideo() || selectedObject.isRoundOnce() || selectedObject.isVoice() || selectedObject.isVoiceOnce())) {
-                    if (selectedObject.isVideo() || selectedObject.isRoundVideo() || selectedObject.isRoundOnce()) {
-                        items.add(LocaleController.getString(R.string.SaveToGallery));
-                        options.add(OPTION_SAVE_TO_GALLERY);
-                        icons.add(R.drawable.msg_gallery);
-                        items.add(LocaleController.getString(R.string.SaveToDownloads));
-                        options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                        icons.add(R.drawable.msg_download);
-                        items.add(LocaleController.getString(R.string.ShareFile));
-                        options.add(OPTION_SHARE);
-                        icons.add(R.drawable.msg_shareout);
-                    } else if (selectedObject.isMusic()) {
-                        items.add(LocaleController.getString(R.string.SaveToMusic));
-                        options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                        icons.add(R.drawable.msg_download);
-                        items.add(LocaleController.getString(R.string.ShareFile));
-                        options.add(OPTION_SHARE);
-                        icons.add(R.drawable.msg_shareout);
-                    } else if (selectedObject.isVoice() || selectedObject.isVoiceOnce()) {
-                        items.add(LocaleController.getString(R.string.SaveToDownloads));
-                        options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                        icons.add(R.drawable.msg_download);
-                        items.add(LocaleController.getString(R.string.ShareFile));
-                        options.add(OPTION_SHARE);
-                        icons.add(R.drawable.msg_shareout);
-                    } else if (!selectedObject.isVideo() && selectedObject.getDocument() != null) {
-                        items.add(LocaleController.getString(R.string.SaveToDownloads));
-                        options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                        icons.add(R.drawable.msg_download);
-                        items.add(LocaleController.getString(R.string.ShareFile));
-                        options.add(OPTION_SHARE);
-                        icons.add(R.drawable.msg_shareout);
-                    } else {
-                        items.add(LocaleController.getString(R.string.SaveToGallery));
-                        options.add(OPTION_SAVE_TO_GALLERY);
-                        icons.add(R.drawable.msg_gallery);
-                    }
-                } else if (type == 2 && !noforwardsOrPaidMedia) {
-                    items.add(LocaleController.getString(R.string.SaveToDownloads));
-                    options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
-                    icons.add(R.drawable.msg_download);
-                    items.add(LocaleController.getString(R.string.ShareFile));
-                    options.add(OPTION_SHARE);
-                    icons.add(R.drawable.msg_shareout);
+                if (type == 2 || type == 4 || type == 6) {
+                    addMediaSaveMenuItems(selectedObject, type, true, noforwardsOrPaidMedia, icons, items, options);
                 } else if (type == 5) {
                     items.add(LocaleController.getString(R.string.ApplyLocalizationFile));
                     options.add(OPTION_APPLY_LOCALIZATION_OR_THEME);
                     icons.add(R.drawable.msg_language);
+                    if (!noforwardsOrPaidMedia && !selectedObject.isVoiceOnce() && !selectedObject.isRoundOnce()) {
+                        items.add(LocaleController.getString(R.string.SaveToDownloads));
+                        options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+                        icons.add(R.drawable.msg_download);
+                        items.add(LocaleController.getString(R.string.ShareFile));
+                        options.add(OPTION_SHARE);
+                        icons.add(R.drawable.msg_shareout);
+                    }
                 } else if (type == 10) {
                     items.add(LocaleController.getString(R.string.ApplyThemeFile));
                     options.add(OPTION_APPLY_LOCALIZATION_OR_THEME);
                     icons.add(R.drawable.msg_theme);
+                    if (!noforwardsOrPaidMedia && !selectedObject.isVoiceOnce() && !selectedObject.isRoundOnce()) {
+                        items.add(LocaleController.getString(R.string.SaveToDownloads));
+                        options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+                        icons.add(R.drawable.msg_download);
+                        items.add(LocaleController.getString(R.string.ShareFile));
+                        options.add(OPTION_SHARE);
+                        icons.add(R.drawable.msg_shareout);
+                    }
                 } else if (type == 7) {
                     items.add(LocaleController.getString(R.string.AddToStickers));
                     options.add(OPTION_ADD_TO_STICKERS_OR_MASKS);

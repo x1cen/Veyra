@@ -766,6 +766,16 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                 }
             }
         }
+        if (activityMode == MODE_LOGIN && currentViewNum == VIEW_PHONE_INPUT) {
+            syncContacts = false;
+            fakeIdentity = false;
+            useMyOwnCredentials = false;
+            if (org.veyra.client.VeyraFakeIdentity.isEnabled(currentAccount)) {
+                org.veyra.client.VeyraFakeIdentity.setEnabled(currentAccount, false);
+                resetNativeDeviceParams();
+            }
+            org.veyra.client.VeyraUIConfig.clearCustomCredentials(currentAccount);
+        }
 
         floatingButton = new FragmentFloatingButton(context, resourceProvider);
         floatingButton.setButtonVisible(doneButtonVisible[DONE_TYPE_FLOATING], false);
@@ -2728,10 +2738,10 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             });
 
             int bottomMargin = 72;
-            if (newAccount && activityMode == MODE_LOGIN) {
+            if (activityMode == MODE_LOGIN) {
                 syncContactsBox = new CheckBoxCell(context, 2);
                 syncContactsBox.setText(getString("SyncContacts", R.string.SyncContacts), "", syncContacts, false);
-                addView(syncContactsBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP, 16, 4, 16 + (LocaleController.isRTL && AndroidUtilities.isSmallScreen() ? 56 : 0), 0));
+                addView(syncContactsBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP, 16, 0, 16 + (LocaleController.isRTL && AndroidUtilities.isSmallScreen() ? 56 : 0), 0));
                 bottomMargin -= 24;
                 syncContactsBox.setOnClickListener(v -> {
                     if (getParentActivity() == null) {
@@ -2749,10 +2759,10 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
 
                 fakeIdentityBox = new CheckBoxCell(context, 2);
                 fakeIdentityBox.setText("Change Identity", "", fakeIdentity, false);
-                addView(fakeIdentityBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP, 16, -16, 16 + (LocaleController.isRTL && AndroidUtilities.isSmallScreen() ? 56 : 0), 0));
+                addView(fakeIdentityBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP, 16, -8, 16 + (LocaleController.isRTL && AndroidUtilities.isSmallScreen() ? 56 : 0), 0));
                 bottomMargin -= 24;
                 fakeIdentityBox.setOnClickListener(v -> {
-                    if (getParentActivity() == null) {
+                    if (getParentActivity() == null || !v.isEnabled() || useMyOwnCredentials) {
                         return;
                     }
                     CheckBoxCell cell = (CheckBoxCell) v;
@@ -2771,14 +2781,15 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                         resetNativeDeviceParams();
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.contacts_sync_off, "Change Identity disabled").show();
                     }
+                    updateIdentityOptionStates();
                 });
 
                 credentialsBox = new CheckBoxCell(context, 2);
                 credentialsBox.setText("Use My Own Credentials", "", useMyOwnCredentials, false);
-                addView(credentialsBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP, 16, -16, 16 + (LocaleController.isRTL && AndroidUtilities.isSmallScreen() ? 56 : 0), 0));
+                addView(credentialsBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP, 16, -8, 16 + (LocaleController.isRTL && AndroidUtilities.isSmallScreen() ? 56 : 0), 0));
                 bottomMargin -= 24;
                 credentialsBox.setOnClickListener(v -> {
-                    if (getParentActivity() == null) {
+                    if (getParentActivity() == null || !v.isEnabled() || fakeIdentity) {
                         return;
                     }
                     CheckBoxCell cell = (CheckBoxCell) v;
@@ -2796,14 +2807,17 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                         resetNativeDeviceParams();
                         BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.contacts_sync_off, "Using default Telegram credentials").show();
                     }
+                    updateIdentityOptionStates();
                 });
+
+                updateIdentityOptionStates();
             }
 
             final boolean allowTestBackend = (BuildVars.DEBUG_VERSION || TEST_BACKEND_IN_STORE && !BuildConfig.BUNDLE) || getConnectionsManager().isTestBackend();
             if (allowTestBackend && activityMode == MODE_LOGIN) {
                 testBackendCheckBox = new CheckBoxCell(context, 2);
                 testBackendCheckBox.setText(getString(R.string.DebugTestBackend), "", testBackend = getConnectionsManager().isTestBackend(), false);
-                addView(testBackendCheckBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.LEFT | Gravity.TOP, 16, 0, 16 + (LocaleController.isRTL && AndroidUtilities.isSmallScreen() ? 56 : 0), 0));
+                addView(testBackendCheckBox, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.LEFT | Gravity.TOP, 16, syncContactsBox != null ? -8 : 0, 16 + (LocaleController.isRTL && AndroidUtilities.isSmallScreen() ? 56 : 0), 0));
                 bottomMargin -= 24;
                 testBackendCheckBox.setOnClickListener(v -> {
                     if (getParentActivity() == null) {
@@ -3036,6 +3050,20 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
 
             phoneOutlineView.updateColor();
             countryOutlineView.updateColor();
+            updateIdentityOptionStates();
+        }
+
+        private void updateIdentityOptionStates() {
+            if (fakeIdentityBox != null) {
+                boolean enableFake = !useMyOwnCredentials;
+                fakeIdentityBox.setEnabled(enableFake);
+                fakeIdentityBox.setClickable(enableFake);
+            }
+            if (credentialsBox != null) {
+                boolean enableCreds = !fakeIdentity;
+                credentialsBox.setEnabled(enableCreds);
+                credentialsBox.setClickable(enableCreds);
+            }
         }
 
         @Override
@@ -3646,11 +3674,12 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                 syncContactsBox.setChecked(syncContacts, false);
             }
             if (fakeIdentityBox != null) {
-                fakeIdentityBox.setChecked(fakeIdentity = org.veyra.client.VeyraFakeIdentity.isEnabled(currentAccount), false);
+                fakeIdentityBox.setChecked(fakeIdentity, false);
             }
             if (credentialsBox != null) {
                 credentialsBox.setChecked(useMyOwnCredentials, false);
             }
+            updateIdentityOptionStates();
             AndroidUtilities.runOnUIThread(() -> {
                 if (phoneField != null) {
                     if (needRequestPermissions) {

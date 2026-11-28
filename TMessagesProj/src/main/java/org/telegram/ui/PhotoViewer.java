@@ -905,6 +905,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private ActionBarMenuSlider.SpeedSlider speedItem;
     private ActionBarMenuSubItem loopItem;
     private ActionBarMenuSubItem galleryButton;
+    private ActionBarMenuSubItem downloadsButton;
     private ActionBarPopupWindow.GapView galleryGap;
     private ActionBarMenuSubItem pipItem;
     private ChooseQualityLayout.QualityIcon videoItemIcon;
@@ -2189,6 +2190,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private final static int gallery_menu_create_sticker = 25;
     private final static int gallery_menu_delete2 = 26;
     private final static int gallery_menu_qr = 35;
+    private final static int gallery_menu_save_downloads = 36;
 
     private ActionBarMenuSubItem qrItem;
     private ArrayList<String> qrResults;
@@ -4629,6 +4631,218 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         }
     }
 
+    private interface SaveMediaResultCallback {
+        void onSaved(boolean isVideo, boolean isLivePhoto, boolean isGif);
+    }
+
+    private void savePhotoViewerItem(MessageObject msg, int index, boolean toGallery, SaveMediaResultCallback onSuccess) {
+        savePhotoViewerItem(msg, index, toGallery, onSuccess, () -> {
+            if (containerView != null) {
+                BulletinFactory.of(containerView, resourcesProvider).createErrorBulletin(getString(R.string.ErrorOccurred)).show();
+            }
+        });
+    }
+
+    private File resolvePhotoViewerMediaFile(MessageObject msg, int index) {
+        File f = null;
+        if (msg != null) {
+            TLRPC.MessageMedia media = MessageObject.getMedia(msg.messageOwner);
+            if (media instanceof TLRPC.TL_messageMediaWebPage && media.webpage != null && media.webpage.document == null) {
+                TLObject fileLocation = getFileLocation(index, null);
+                f = FileLoader.getInstance(currentAccount).getPathToAttach(fileLocation, true);
+                if (f != null && !f.exists()) {
+                    f = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), f.getName());
+                }
+            } else {
+                if (!TextUtils.isEmpty(msg.messageOwner.attachPath)) {
+                    File attach = new File(msg.messageOwner.attachPath);
+                    if (attach.exists() && attach.length() > 0) {
+                        f = attach;
+                    }
+                }
+                if (f == null) {
+                    f = FileLoader.getInstance(currentAccount).getPathToMessage(msg.messageOwner);
+                }
+                if (f == null || !f.exists()) {
+                    f = FileLoader.getInstance(currentAccount).getPathToMessage(msg.messageOwner, true, true);
+                }
+            }
+        } else if (currentFileLocationVideo != null) {
+            String ext = getFileLocationExt(currentFileLocationVideo);
+            f = FileLoader.getInstance(currentAccount).getPathToAttach(getFileLocation(currentFileLocationVideo), ext, avatarsDialogId != 0 || isEvent);
+            if (f != null && !f.exists()) {
+                f = FileLoader.getInstance(currentAccount).getPathToAttach(getFileLocation(currentFileLocationVideo), ext, false);
+            }
+        } else if (pageBlocksAdapter != null) {
+            f = pageBlocksAdapter.getFile(index);
+        }
+        if (f != null && !f.exists()) {
+            File cached = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), f.getName());
+            if (cached.exists() && cached.length() > 0) {
+                f = cached;
+            }
+        }
+        return f;
+    }
+
+    private void savePhotoViewerItem(MessageObject msg, int index, boolean toGallery, SaveMediaResultCallback onSuccess, Runnable onFail) {
+        if (parentActivity == null) {
+            if (onFail != null) onFail.run();
+            return;
+        }
+        final boolean isVideo;
+        final boolean isGif;
+        final boolean isLivePhoto = msg != null && msg.isLivePhoto();
+        if (msg != null) {
+            isGif = msg.isGif();
+            isVideo = msg.isVideo() || msg.isRoundVideo() || msg.isRoundOnce();
+        } else if (currentFileLocationVideo != null) {
+            String ext = getFileLocationExt(currentFileLocationVideo);
+            if (ext != null) ext = ext.toLowerCase();
+            isGif = "gif".equals(ext);
+            isVideo = "webm".equals(ext) || "mp4".equals(ext);
+        } else if (pageBlocksAdapter != null) {
+            isGif = currentAnimation != null;
+            isVideo = pageBlocksAdapter.isVideo(index);
+        } else {
+            isGif = false;
+            isVideo = false;
+        }
+
+        Utilities.globalQueue.postRunnable(() -> {
+            org.veyra.client.SecretMediaExport export = null;
+            File sourceFile = resolvePhotoViewerMediaFile(msg, index);
+            File stagedFile = null;
+            File videoFileForLivePhoto = null;
+            File stagedLiveVideo = null;
+            try {
+                if ((sourceFile == null || !sourceFile.exists() || sourceFile.getName().endsWith(".enc")) && msg != null) {
+                    try {
+                        export = org.veyra.client.SecretMediaExport.open(currentAccount, msg);
+                        if (export.getFile() != null && export.getFile().exists() && export.getFile().length() > 0) {
+                            sourceFile = export.getFile();
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                if (isLivePhoto && msg != null) {
+                    final TLRPC.Document videoDoc = MessageObject.getMedia(msg.messageOwner) != null
+                            ? MessageObject.getMedia(msg.messageOwner).document
+                            : null;
+                    if (videoDoc != null) {
+                        videoFileForLivePhoto = FileLoader.getInstance(currentAccount).getPathToAttach(videoDoc, false);
+                        if (videoFileForLivePhoto == null || !videoFileForLivePhoto.exists()) {
+                            videoFileForLivePhoto = FileLoader.getInstance(currentAccount).getPathToAttach(videoDoc, true);
+                        }
+                    }
+                }
+
+                if (sourceFile == null || !sourceFile.exists() || sourceFile.length() <= 0 || (isLivePhoto && toGallery && (videoFileForLivePhoto == null || !videoFileForLivePhoto.exists()))) {
+                    final org.veyra.client.SecretMediaExport exportToClose = export;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (exportToClose != null) {
+                            Utilities.globalQueue.postRunnable(exportToClose::close);
+                        }
+                        if (!toGallery && msg != null) {
+                            ArrayList<MessageObject> list = new ArrayList<>(1);
+                            list.add(msg);
+                            MediaController.saveFilesFromMessages(parentActivity, AccountInstance.getInstance(currentAccount), list, count -> {
+                                if (count > 0) {
+                                    if (onSuccess != null) onSuccess.onSaved(isVideo || isGif, isLivePhoto, isGif);
+                                } else if (onFail != null) {
+                                    onFail.run();
+                                }
+                            });
+                        } else {
+                            if (msg == currentMessageObject) {
+                                showDownloadAlert();
+                            } else if (onFail != null) {
+                                onFail.run();
+                            }
+                        }
+                    });
+                    return;
+                }
+
+                if (AndroidUtilities.isInternalUri(Uri.fromFile(sourceFile))) {
+                    stagedFile = org.veyra.client.SecretMediaExport.stageExternalCopy(sourceFile, (isVideo || isGif) ? "mp4" : "jpg");
+                } else {
+                    stagedFile = sourceFile;
+                }
+                if (videoFileForLivePhoto != null && videoFileForLivePhoto.exists() && AndroidUtilities.isInternalUri(Uri.fromFile(videoFileForLivePhoto))) {
+                    stagedLiveVideo = org.veyra.client.SecretMediaExport.stageExternalCopy(videoFileForLivePhoto, "mp4");
+                } else {
+                    stagedLiveVideo = videoFileForLivePhoto;
+                }
+            } catch (Throwable e) {
+                FileLog.e(e);
+                if (stagedFile != null && !stagedFile.equals(sourceFile)) stagedFile.delete();
+                if (stagedLiveVideo != null && !stagedLiveVideo.equals(videoFileForLivePhoto)) stagedLiveVideo.delete();
+                if (export != null) {
+                    try { export.close(); } catch (Throwable ignored) {}
+                }
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (onFail != null) onFail.run();
+                });
+                return;
+            }
+
+            final File finalStaged = stagedFile;
+            final boolean stagedIsCopy = !finalStaged.equals(sourceFile);
+            final File finalLiveVideo = stagedLiveVideo;
+            final boolean liveVideoIsCopy = finalLiveVideo != null && !finalLiveVideo.equals(videoFileForLivePhoto);
+            final org.veyra.client.SecretMediaExport finalExport = export;
+            final Runnable cleanup = () -> Utilities.globalQueue.postRunnable(() -> {
+                if (stagedIsCopy && finalStaged.exists()) finalStaged.delete();
+                if (liveVideoIsCopy && finalLiveVideo.exists()) finalLiveVideo.delete();
+                if (finalExport != null) {
+                    try { finalExport.close(); } catch (Throwable ignored) {}
+                }
+            });
+
+            AndroidUtilities.runOnUIThread(() -> {
+                if (isLivePhoto && !toGallery && msg != null) {
+                    cleanup.run();
+                    ArrayList<MessageObject> list = new ArrayList<>(1);
+                    list.add(msg);
+                    MediaController.saveFilesFromMessages(parentActivity, AccountInstance.getInstance(currentAccount), list, count -> {
+                        if (count > 0) {
+                            if (onSuccess != null) onSuccess.onSaved(false, true, false);
+                        } else if (onFail != null) {
+                            onFail.run();
+                        }
+                    });
+                    return;
+                }
+                if (isLivePhoto && finalLiveVideo != null && finalLiveVideo.exists()) {
+                    MediaController.saveFile(finalStaged.getAbsolutePath(), finalLiveVideo.getAbsolutePath(), parentActivity, uri -> {
+                        cleanup.run();
+                        if (onSuccess != null) onSuccess.onSaved(false, true, false);
+                    });
+                    return;
+                }
+                final int saveType = toGallery ? ((isVideo || isGif) ? 1 : 0) : 2;
+                String saveName = null;
+                if (!toGallery) {
+                    if (msg != null && !TextUtils.isEmpty(msg.getFileName())) {
+                        saveName = msg.getFileName();
+                    } else if (isVideo || isGif) {
+                        saveName = AndroidUtilities.generateFileName(1, "mp4");
+                    } else {
+                        saveName = AndroidUtilities.generateFileName(0, "jpg");
+                    }
+                }
+                String saveMime = msg != null ? msg.getMimeType() : null;
+                MediaController.saveFile(finalStaged.getAbsolutePath(), parentActivity, saveType, saveName, saveMime, uri -> {
+                    cleanup.run();
+                    if (onSuccess != null) onSuccess.onSaved(isVideo || isGif, false, isGif);
+                }, true, () -> {
+                    cleanup.run();
+                    if (onFail != null) onFail.run();
+                });
+            });
+        });
+    }
+
     private void showDownloadAlert() {
         AlertDialog.Builder builder = new AlertDialog.Builder(parentActivity, resourcesProvider);
         builder.setTitle(getString(R.string.AppName));
@@ -4947,81 +5161,49 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         return;
                     }
                     closePhoto(true, false);
-                } else if (id == gallery_menu_save) {
+                } else if (id == gallery_menu_save || id == gallery_menu_save_downloads) {
                     if (pageBlocksAdapter != null && !allowShare) {
                         return;
                     }
+                    final boolean toGallery = (id == gallery_menu_save);
                     if (Build.VERSION.SDK_INT >= 23 && (Build.VERSION.SDK_INT <= 28 || BuildVars.NO_SCOPED_STORAGE) && parentActivity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                         parentActivity.requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 4);
                         return;
                     }
 
                     ArrayList<MessageObject> msgs = new ArrayList<>(1);
-                    MessageObject.GroupedMessages group = parentChatActivity != null ? parentChatActivity.getGroup(currentMessageObject.getGroupId()) : null;
-                    if (group != null) {
-                        msgs.addAll(group.messages);
-                    } else {
-                        msgs.add(currentMessageObject);
+                    if (currentMessageObject != null) {
+                        MessageObject.GroupedMessages group = parentChatActivity != null ? parentChatActivity.getGroup(currentMessageObject.getGroupId()) : null;
+                        if (group != null) {
+                            msgs.addAll(group.messages);
+                        } else {
+                            msgs.add(currentMessageObject);
+                        }
                     }
 
                     if (msgs.size() <= 1) {
-                        File f = null;
-                        final boolean isVideo;
-                        if (currentMessageObject != null) {
-                            if (MessageObject.getMedia(currentMessageObject.messageOwner) instanceof TLRPC.TL_messageMediaWebPage && MessageObject.getMedia(currentMessageObject.messageOwner).webpage != null && MessageObject.getMedia(currentMessageObject.messageOwner).webpage.document == null) {
-                                TLObject fileLocation = getFileLocation(currentIndex, null);
-                                f = FileLoader.getInstance(currentAccount).getPathToAttach(fileLocation, true);
-                                if (!f.exists()) {
-                                    f = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), f.getName());
-                                }
+                        savePhotoViewerItem(currentMessageObject, currentIndex, toGallery, (isThisVideo, isThisLivePhoto, isThisGif) -> {
+                            if (containerView == null) {
+                                return;
+                            }
+                            if (toGallery) {
+                                BulletinFactory.createSaveToGalleryBulletin(containerView, isThisVideo, isThisLivePhoto, 0xf9222222, 0xffffffff).show();
                             } else {
-                                f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
-                            }
-                            isVideo = currentMessageObject.isVideo();
-                        } else if (currentFileLocationVideo != null) {
-                            String ext = getFileLocationExt(currentFileLocationVideo);
-                            f = FileLoader.getInstance(currentAccount).getPathToAttach(getFileLocation(currentFileLocationVideo), ext, avatarsDialogId != 0 || isEvent);
-                            if (f != null && !f.exists()) {
-                                f = FileLoader.getInstance(currentAccount).getPathToAttach(getFileLocation(currentFileLocationVideo), ext, false);
-                            }
-                            if (ext != null) {
-                                ext = ext.toLowerCase();
-                            }
-                            isVideo = ext != null && (ext.equals("webm") || ext.equals("mp4") || ext.equals("gif"));
-                        } else if (pageBlocksAdapter != null) {
-                            f = pageBlocksAdapter.getFile(currentIndex);
-                            isVideo = pageBlocksAdapter.isVideo(currentIndex);
-                        } else {
-                            isVideo = false;
-                        }
-                        if (f != null && !f.exists()) {
-                            f = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), f.getName());
-                        }
-
-                        final boolean isLivePhoto = currentMessageObject != null && currentMessageObject.isLivePhoto();
-                        File videoFileForLivePhoto = null;
-                        if (isLivePhoto) {
-                            final TLRPC.Document videoDoc = MessageObject.getMedia(currentMessageObject.messageOwner) != null
-                                    ? MessageObject.getMedia(currentMessageObject.messageOwner).document
-                                    : null;
-                            if (videoDoc != null) {
-                                videoFileForLivePhoto = FileLoader.getInstance(currentAccount).getPathToAttach(videoDoc, false);
-                                if (videoFileForLivePhoto == null || !videoFileForLivePhoto.exists()) {
-                                    videoFileForLivePhoto = FileLoader.getInstance(currentAccount).getPathToAttach(videoDoc, true);
+                                final BulletinFactory.FileType fileType;
+                                if (isThisLivePhoto) {
+                                    fileType = BulletinFactory.FileType.LIVEPHOTO;
+                                } else if (isThisGif) {
+                                    fileType = BulletinFactory.FileType.GIF_TO_DOWNLOADS;
+                                } else if (isThisVideo) {
+                                    fileType = BulletinFactory.FileType.VIDEO_TO_DOWNLOADS;
+                                } else if (currentMessageObject == null || currentMessageObject.isPhoto()) {
+                                    fileType = BulletinFactory.FileType.PHOTO_TO_DOWNLOADS;
+                                } else {
+                                    fileType = BulletinFactory.FileType.UNKNOWN;
                                 }
+                                BulletinFactory.of(containerView, resourcesProvider).createDownloadBulletin(fileType).show();
                             }
-                        }
-                        if (isLivePhoto) {
-                            if (f != null && f.exists() && videoFileForLivePhoto != null && videoFileForLivePhoto.exists()) {
-                                MediaController.saveFile(f.toString(), videoFileForLivePhoto.toString(), parentActivity, uri -> BulletinFactory.createSaveToGalleryBulletin(containerView, false, true, 0xf9222222, 0xffffffff).show());
-                            } else {
-                                showDownloadAlert();
-                            }
-                        } else if (f != null && f.exists()) {
-                            MediaController.saveFile(f.toString(), parentActivity, isVideo ? 1 : 0, null, null, uri -> BulletinFactory.createSaveToGalleryBulletin(containerView, isVideo, 0xf9222222, 0xffffffff).show());
-                        } else {
-                            showDownloadAlert();
-                        }
+                        });
                     } else {
                         boolean hasVideo_ = false, hasPhoto_ = false, hasLivePhoto_ = false;
                         for (int i = 0; i < msgs.size(); ++i) {
@@ -5037,7 +5219,6 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         final boolean hasVideo = hasVideo_;
                         final boolean hasPhoto = hasPhoto_;
                         final boolean hasLivePhoto = hasLivePhoto_;
-                        final boolean isVideo = hasVideo && !hasPhoto && !hasLivePhoto;
                         AlertDialog dialog = new AlertDialog.Builder(parentActivity, resourcesProvider)
                                 .setTitle(getString("SaveGroupMedia", R.string.SaveGroupMedia))
                                 .setMessage(getString("SaveGroupMediaMessage", R.string.SaveGroupMediaMessage))
@@ -5046,88 +5227,73 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                                     if (currentMessageObject == null) {
                                         return;
                                     }
-
-                                    File f;
-                                    if (MessageObject.getMedia(currentMessageObject.messageOwner) instanceof TLRPC.TL_messageMediaWebPage && MessageObject.getMedia(currentMessageObject.messageOwner).webpage != null && MessageObject.getMedia(currentMessageObject.messageOwner).webpage.document == null) {
-                                        TLObject fileLocation = getFileLocation(currentIndex, null);
-                                        f = FileLoader.getInstance(currentAccount).getPathToAttach(fileLocation, true);
-                                    } else {
-                                        f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
-                                    }
-                                    boolean isThisVideo = currentMessageObject.isVideo();
-                                    final boolean isThisLivePhoto = currentMessageObject.isLivePhoto();
-                                    File videoFileForLivePhoto = null;
-                                    if (isThisLivePhoto) {
-                                        final TLRPC.Document videoDoc = MessageObject.getMedia(currentMessageObject.messageOwner) != null
-                                                ? MessageObject.getMedia(currentMessageObject.messageOwner).document
-                                                : null;
-                                        if (videoDoc != null) {
-                                            videoFileForLivePhoto = FileLoader.getInstance(currentAccount).getPathToAttach(videoDoc, false);
-                                            if (videoFileForLivePhoto == null || !videoFileForLivePhoto.exists()) {
-                                                videoFileForLivePhoto = FileLoader.getInstance(currentAccount).getPathToAttach(videoDoc, true);
-                                            }
+                                    savePhotoViewerItem(currentMessageObject, currentIndex, toGallery, (isThisVideo, isThisLivePhoto, isThisGif) -> {
+                                        if (containerView == null) {
+                                            return;
                                         }
-                                    }
-
-                                    if (isThisLivePhoto) {
-                                        if (f != null && f.exists() && videoFileForLivePhoto != null && videoFileForLivePhoto.exists()) {
-                                            MediaController.saveFile(f.toString(), videoFileForLivePhoto.toString(), parentActivity, uri -> BulletinFactory.createSaveToGalleryBulletin(containerView, false, true, 0xf9222222, 0xffffffff).show());
+                                        if (toGallery) {
+                                            BulletinFactory.createSaveToGalleryBulletin(containerView, isThisVideo, isThisLivePhoto, 0xf9222222, 0xffffffff).show();
                                         } else {
-                                            showDownloadAlert();
+                                            final BulletinFactory.FileType fileType = isThisLivePhoto ? BulletinFactory.FileType.LIVEPHOTO : (isThisGif ? BulletinFactory.FileType.GIF_TO_DOWNLOADS : (isThisVideo ? BulletinFactory.FileType.VIDEO_TO_DOWNLOADS : BulletinFactory.FileType.PHOTO_TO_DOWNLOADS));
+                                            BulletinFactory.of(containerView, resourcesProvider).createDownloadBulletin(fileType).show();
                                         }
-                                    } else if (f != null && f.exists()) {
-                                        MediaController.saveFile(f.toString(), parentActivity, isThisVideo ? 1 : 0, null, null, uri -> BulletinFactory.createSaveToGalleryBulletin(containerView, isThisVideo, 0xf9222222, 0xffffffff).show());
-                                    } else {
-                                        showDownloadAlert();
-                                    }
+                                    });
                                 })
                                 .setPositiveButton((!hasVideo && !hasLivePhoto) ? LocaleController.formatPluralString("AllNPhotos", msgs.size()) : LocaleController.formatPluralString("AllNMedia", msgs.size()), (di, a) -> {
+                                    if (!toGallery) {
+                                        MediaController.saveFilesFromMessages(parentActivity, AccountInstance.getInstance(currentAccount), msgs, count -> {
+                                            if (parentActivity == null || containerView == null) {
+                                                return;
+                                            }
+                                            if (count > 0) {
+                                                final BulletinFactory.FileType fileType;
+                                                if (count == 1) {
+                                                    if (hasLivePhoto && !hasVideo && !hasPhoto) {
+                                                        fileType = BulletinFactory.FileType.LIVEPHOTO;
+                                                    } else if (hasVideo && !hasPhoto && !hasLivePhoto) {
+                                                        fileType = BulletinFactory.FileType.VIDEO_TO_DOWNLOADS;
+                                                    } else if (!hasVideo && !hasLivePhoto) {
+                                                        fileType = BulletinFactory.FileType.PHOTO_TO_DOWNLOADS;
+                                                    } else {
+                                                        fileType = BulletinFactory.FileType.UNKNOWN;
+                                                    }
+                                                } else {
+                                                    fileType = hasLivePhoto && !hasVideo && !hasPhoto
+                                                            ? BulletinFactory.FileType.LIVEPHOTOS
+                                                            : BulletinFactory.FileType.UNKNOWNS;
+                                                }
+                                                BulletinFactory.of(containerView, resourcesProvider).createDownloadBulletin(fileType, count, resourcesProvider).show();
+                                            } else {
+                                                BulletinFactory.of(containerView, resourcesProvider).createErrorBulletin(getString(R.string.ErrorOccurred), resourcesProvider).show();
+                                            }
+                                        });
+                                        return;
+                                    }
                                     final int[] count = new int[1];
                                     final int[] done = new int[1];
-                                    Runnable bulletin = () -> {
-                                        done[0]++;
-                                        if (done[0] == count[0]) {
-                                            BulletinFactory.createSaveMediaToGalleryBulletin(containerView, count[0], hasVideo, hasPhoto, hasLivePhoto, 0xf9222222, 0xffffffff).show();
-                                        }
-                                    };
+                                    final int[] succeeded = new int[1];
                                     for (int i = 0; i < msgs.size(); ++i) {
                                         MessageObject msg = msgs.get(i);
                                         if (msg == null) {
                                             continue;
                                         }
-
-                                        File f;
-                                        if (MessageObject.getMedia(msg.messageOwner) instanceof TLRPC.TL_messageMediaWebPage && MessageObject.getMedia(msg.messageOwner).webpage != null && MessageObject.getMedia(msg.messageOwner).webpage.document == null) {
-                                            f = FileLoader.getInstance(currentAccount).getPathToAttach(getFileLocation(currentIndex, null), true);
-                                        } else {
-                                            f = FileLoader.getInstance(currentAccount).getPathToMessage(msg.messageOwner);
-                                        }
-                                        boolean isThisVideo = msg.isVideo();
-                                        final boolean isThisLivePhoto = msg.isLivePhoto();
-                                        File videoFileForLivePhoto = null;
-                                        if (isThisLivePhoto) {
-                                            final TLRPC.Document videoDoc = MessageObject.getMedia(msg.messageOwner) != null
-                                                    ? MessageObject.getMedia(msg.messageOwner).document
-                                                    : null;
-                                            if (videoDoc != null) {
-                                                videoFileForLivePhoto = FileLoader.getInstance(currentAccount).getPathToAttach(videoDoc, false);
-                                                if (videoFileForLivePhoto == null || !videoFileForLivePhoto.exists()) {
-                                                    videoFileForLivePhoto = FileLoader.getInstance(currentAccount).getPathToAttach(videoDoc, true);
+                                        count[0]++;
+                                        savePhotoViewerItem(msg, currentIndex, true, (v, lp, g) -> {
+                                            done[0]++;
+                                            succeeded[0]++;
+                                            if (done[0] == count[0] && containerView != null) {
+                                                BulletinFactory.createSaveMediaToGalleryBulletin(containerView, succeeded[0], hasVideo, hasPhoto, hasLivePhoto, 0xf9222222, 0xffffffff).show();
+                                            }
+                                        }, () -> {
+                                            done[0]++;
+                                            if (done[0] == count[0] && containerView != null) {
+                                                if (succeeded[0] > 0) {
+                                                    BulletinFactory.createSaveMediaToGalleryBulletin(containerView, succeeded[0], hasVideo, hasPhoto, hasLivePhoto, 0xf9222222, 0xffffffff).show();
+                                                } else {
+                                                    BulletinFactory.of(containerView, resourcesProvider).createErrorBulletin(getString(R.string.ErrorOccurred)).show();
                                                 }
                                             }
-                                        }
-
-                                        if (isThisLivePhoto && f != null && f.exists()) {
-                                            count[0]++;
-                                            if (videoFileForLivePhoto != null && videoFileForLivePhoto.exists()) {
-                                                MediaController.saveFile(f.toString(), videoFileForLivePhoto.toString(), parentActivity, uri -> AndroidUtilities.runOnUIThread(bulletin));
-                                            } else {
-                                                MediaController.saveFile(f.toString(), parentActivity, 0, null, null, uri -> AndroidUtilities.runOnUIThread(bulletin));
-                                            }
-                                        } else if (!isThisLivePhoto && f != null && f.exists()) {
-                                            count[0]++;
-                                            MediaController.saveFile(f.toString(), parentActivity, isThisVideo ? 1 : 0, null, null, uri -> AndroidUtilities.runOnUIThread(bulletin));
-                                        }
+                                        });
                                     }
                                 })
                                 .setNeutralButton(getString("Cancel", R.string.Cancel), (di, a) -> {
@@ -5948,6 +6114,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 menuItem.toggleSubMenu();
             }
         });
+        downloadsButton = menuItem.addSubItem(gallery_menu_save_downloads, R.drawable.msg_download, getString(R.string.SaveToDownloads)).setColors(0xfffafafa, 0xfffafafa);
         galleryGap = menuItem.addColoredGap();
         galleryGap.setColor(0xff181818);
         menuItem.addSubItem(gallery_menu_openin, R.drawable.msg_openin, getString(R.string.OpenInExternalApp)).setColors(0xfffafafa, 0xfffafafa);
@@ -14718,8 +14885,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             }
 
             if (currentAnimation != null) {
-                galleryButton.setVisibility(View.GONE);
-                galleryGap.setVisibility(View.GONE);
+                boolean showGifSave = currentMessageObject != null && allowShare;
+                galleryButton.setVisibility(showGifSave ? View.VISIBLE : View.GONE);
+                downloadsButton.setVisibility(showGifSave ? View.VISIBLE : View.GONE);
+                galleryGap.setVisibility(showGifSave ? View.VISIBLE : View.GONE);
                 menuItem.hideSubItem(gallery_menu_share);
                 setItemVisible(editItem, false, animated);
                 if (!newMessageObject.canDeleteMessage(parentChatActivity != null && parentChatActivity.isInScheduleMode(), null)) {
@@ -14832,6 +15001,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             }
             allowShare = true;
             galleryButton.setVisibility(View.VISIBLE);
+            downloadsButton.setVisibility(View.VISIBLE);
             galleryGap.setVisibility(View.VISIBLE);
             menuItem.showSubItem(gallery_menu_share);
             if (isEmbedVideo || newMessageObject.messageOwner.ttl != 0 && newMessageObject.messageOwner.ttl < 60 * 60 || noforwards) {
@@ -14842,6 +15012,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             allowShare = false;
             menuItem.showSubItem(gallery_menu_delete);
             galleryButton.setVisibility(View.GONE);
+            downloadsButton.setVisibility(View.GONE);
             galleryGap.setVisibility(View.GONE);
             menuItem.hideSubItem(gallery_menu_translate);
             menuItem.hideSubItem(gallery_menu_hide_translation);
@@ -14909,9 +15080,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             final boolean noforwards = avatarsDialogId != 0 && MessagesController.getInstance(currentAccount).isPeerNoForwards(avatarsDialogId);
             if (noforwards) {
                 galleryButton.setVisibility(View.GONE);
+                downloadsButton.setVisibility(View.GONE);
                 galleryGap.setVisibility(View.GONE);
             } else {
                 galleryButton.setVisibility(View.VISIBLE);
+                downloadsButton.setVisibility(View.VISIBLE);
                 galleryGap.setVisibility(View.VISIBLE);
             }
             allowShare = !noforwards;
@@ -15229,8 +15402,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 countView.set(switchingToIndex + 1, size);
             }
             if (currentAnimation != null || (!pageBlocksAdapter.isVideo(index) && pageBlocksAdapter.isHardwarePlayer(index))) {
-                galleryButton.setVisibility(View.GONE);
-                galleryGap.setVisibility(View.GONE);
+                galleryButton.setVisibility(allowShare ? View.VISIBLE : View.GONE);
+                downloadsButton.setVisibility(allowShare ? View.VISIBLE : View.GONE);
+                galleryGap.setVisibility(allowShare ? View.VISIBLE : View.GONE);
                 if (allowShare) {
                     menuItem.showSubItem(gallery_menu_savegif);
                 } else {
@@ -15247,6 +15421,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     }
                 }
                 galleryButton.setVisibility(allowShare ? View.VISIBLE : View.GONE);
+                downloadsButton.setVisibility(allowShare ? View.VISIBLE : View.GONE);
                 galleryGap.setVisibility(allowShare ? View.VISIBLE : View.GONE);
                 menuItem.hideSubItem(gallery_menu_savegif);
                 menuItem.checkHideMenuItem();
@@ -15748,15 +15923,18 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 if (canZoom = newMessageObject.canPreviewDocument()) {
                     if (allowShare) {
                         galleryButton.setVisibility(View.VISIBLE);
+                        downloadsButton.setVisibility(View.VISIBLE);
                         galleryGap.setVisibility(View.VISIBLE);
                     } else {
                         galleryButton.setVisibility(View.GONE);
+                        downloadsButton.setVisibility(View.GONE);
                         galleryGap.setVisibility(View.GONE);
                     }
                     setDoubleTapEnabled(true);
                 } else {
                     galleryButton.setVisibility(View.GONE);
-                    galleryGap.setVisibility(View.GONE);
+                    downloadsButton.setVisibility(allowShare ? View.VISIBLE : View.GONE);
+                    galleryGap.setVisibility(allowShare ? View.VISIBLE : View.GONE);
                     setDoubleTapEnabled(false);
                 }
             }

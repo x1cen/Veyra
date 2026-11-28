@@ -502,18 +502,19 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
         if (parentActivity == null || currentMessageObject == null) {
             return;
         }
-        if (toGallery && !currentMessageObject.isPhoto() && !isImageDocument(currentMessageObject) && !currentMessageObject.isVideo() && !currentMessageObject.isGif()) {
+        final boolean video = currentMessageObject.isVideo() || currentMessageObject.isRoundVideo() || currentMessageObject.isRoundOnce();
+        final boolean gif = currentMessageObject.isGif();
+        final boolean photo = currentMessageObject.isPhoto() || isImageDocument(currentMessageObject);
+        if (toGallery && !photo && !video && !gif) {
             saveCurrentMedia(false);
             return;
         }
-        if (Build.VERSION.SDK_INT >= 23 && (Build.VERSION.SDK_INT <= 28)
+        if (Build.VERSION.SDK_INT >= 23 && (Build.VERSION.SDK_INT <= 28 || BuildVars.NO_SCOPED_STORAGE)
                 && parentActivity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             parentActivity.requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 4);
             return;
         }
 
-        final boolean video = currentMessageObject.isVideo();
-        final boolean gif = currentMessageObject.isGif();
         final Bitmap preview = (!video && !gif && centerImage != null) ? centerImage.getBitmap() : null;
         final Bitmap bitmapCopy;
         if (preview != null && !preview.isRecycled() && preview.getWidth() > 0 && preview.getHeight() > 0) {
@@ -529,16 +530,20 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
             File source = null;
             File staged = null;
             try {
-                if (bitmapCopy != null) {
-                    staged = stageExternalFile("jpg");
-                    try (FileOutputStream os = new FileOutputStream(staged)) {
-                        bitmapCopy.compress(Bitmap.CompressFormat.JPEG, 95, os);
-                        os.getFD().sync();
-                    }
-                } else {
+                try {
                     export = SecretMediaExport.open(currentAccount, messageObject);
                     source = export.getFile();
-                    staged = stagePublicCopy(source);
+                    staged = SecretMediaExport.stageExternalCopy(source, video || gif ? "mp4" : "jpg");
+                } catch (Throwable diskErr) {
+                    if (bitmapCopy != null) {
+                        staged = stageExternalFile("jpg");
+                        try (FileOutputStream os = new FileOutputStream(staged)) {
+                            bitmapCopy.compress(Bitmap.CompressFormat.JPEG, 95, os);
+                            os.getFD().sync();
+                        }
+                    } else {
+                        throw diskErr instanceof Exception ? (Exception) diskErr : new IOException(diskErr);
+                    }
                 }
 
                 if (staged == null || !staged.isFile() || staged.length() <= 0) {
@@ -549,9 +554,20 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
                 }
 
                 final int saveType = toGallery ? (video || gif ? 1 : 0) : 2;
-                final String name = toGallery ? null : (!TextUtils.isEmpty(messageObject.getFileName())
-                                                        ? messageObject.getFileName()
-                                                        : staged.getName());
+                String resolvedName = null;
+                if (!toGallery) {
+                    resolvedName = messageObject.getFileName();
+                    if (TextUtils.isEmpty(resolvedName)) {
+                        if (photo) {
+                            resolvedName = AndroidUtilities.generateFileName(0, "jpg");
+                        } else if (video || gif) {
+                            resolvedName = AndroidUtilities.generateFileName(1, "mp4");
+                        } else {
+                            resolvedName = staged.getName();
+                        }
+                    }
+                }
+                final String name = resolvedName;
                 final BulletinFactory.FileType bulletinType;
                 if (toGallery) {
                     bulletinType = video ? BulletinFactory.FileType.VIDEO : BulletinFactory.FileType.PHOTO;
@@ -559,7 +575,7 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
                     bulletinType = BulletinFactory.FileType.VIDEO_TO_DOWNLOADS;
                 } else if (gif) {
                     bulletinType = BulletinFactory.FileType.GIF_TO_DOWNLOADS;
-                } else if (messageObject.isPhoto() || isImageDocument(messageObject)) {
+                } else if (photo) {
                     bulletinType = BulletinFactory.FileType.PHOTO_TO_DOWNLOADS;
                 } else {
                     bulletinType = BulletinFactory.FileType.UNKNOWN;
@@ -568,11 +584,14 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
                 final File stagedFinal = staged;
                 final boolean stagedIsCopy = !staged.equals(source);
                 final SecretMediaExport exportFinal = export;
-                MediaController.saveFile(stagedFinal.getAbsolutePath(), parentActivity, saveType, name, messageObject.getMimeType(), uri -> AndroidUtilities.runOnUIThread(() -> {
+                final Runnable cleanup = () -> {
                     if (stagedIsCopy) {
                         deleteQuietly(stagedFinal);
                     }
                     closeQuietly(exportFinal);
+                };
+                MediaController.saveFile(stagedFinal.getAbsolutePath(), parentActivity, saveType, name, messageObject.getMimeType(), uri -> AndroidUtilities.runOnUIThread(() -> {
+                    cleanup.run();
                     if (containerView == null) {
                         return;
                     }
@@ -581,6 +600,13 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
                     } else {
                         BulletinFactory.of(containerView, new DarkThemeResourceProvider())
                                 .createDownloadBulletin(bulletinType)
+                                .show();
+                    }
+                }), true, () -> AndroidUtilities.runOnUIThread(() -> {
+                    cleanup.run();
+                    if (containerView != null) {
+                        BulletinFactory.of(containerView, new DarkThemeResourceProvider())
+                                .createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred))
                                 .show();
                     }
                 }));
@@ -999,8 +1025,8 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setTitleRightMargin(dp(8));
         ActionBarMenu menu = actionBar.createMenu();
-        menu.addItem(MENU_SAVE_DOWNLOADS, R.drawable.msg_download);
-        menu.addItem(MENU_SAVE_GALLERY, R.drawable.msg_gallery);
+        menu.addItem(MENU_SAVE_DOWNLOADS, R.drawable.msg_download).setContentDescription(LocaleController.getString(R.string.SaveToDownloads));
+        menu.addItem(MENU_SAVE_GALLERY, R.drawable.msg_gallery).setContentDescription(LocaleController.getString(R.string.SaveToGallery));
 
         containerView.addView(actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
