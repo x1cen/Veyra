@@ -5,28 +5,23 @@ import android.content.DialogInterface;
 import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
-import org.telegram.messenger.MessagesController;
-import org.telegram.messenger.MessagesStorage;
-import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.UserObject;
+import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.IconBackgroundColors;
-import org.veyra.client.VeyraAntiDelete;
 import org.veyra.client.VeyraDatabase;
-import org.veyra.client.VeyraEditHistoryManager;
 import org.veyra.client.VeyraGhost;
 import org.veyra.client.VeyraScope;
 import org.veyra.client.VeyraUIConfig;
 
-import androidx.collection.LongSparseArray;
-
-import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 // Veyra: settings hub. SECTION_MAIN lists broad categories in the style of Telegram's main
 // settings screen. Categories are intentionally generic so new features fit into an existing
@@ -44,6 +39,9 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     public static final int SECTION_CONFIRM_SEND = 8;
 
     private final int section;
+    private VeyraDatabase.StorageStats cachedStorageStats;
+    private VeyraDatabase.AllAccountsStorageStats cachedAllAccountsStats;
+    private int storageCalcToken;
 
     public VeyraSettingsActivity() {
         this(SECTION_MAIN);
@@ -51,6 +49,40 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
 
     public VeyraSettingsActivity(int section) {
         this.section = section;
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (section == SECTION_NETWORK) {
+            refreshStorageStats();
+        }
+    }
+
+    private void refreshStorageStats() {
+        final int token = ++storageCalcToken;
+        final int account = currentAccount;
+        if (UserConfig.getActivatedAccountsCount() > 1) {
+            VeyraDatabase.calculateAllAccountsStorageStats(allStats -> {
+                if (token != storageCalcToken || fragmentView == null || getParentActivity() == null) {
+                    return;
+                }
+                cachedAllAccountsStats = allStats;
+                cachedStorageStats = (allStats != null && account >= 0 && account < allStats.perAccount.length && allStats.perAccount[account] != null)
+                        ? allStats.perAccount[account]
+                        : new VeyraDatabase.StorageStats(account, 0L, 0L, 0L, null);
+                reloadRows();
+            });
+        } else {
+            cachedAllAccountsStats = null;
+            VeyraDatabase.calculateStorageStats(account, stats -> {
+                if (token != storageCalcToken || fragmentView == null || getParentActivity() == null) {
+                    return;
+                }
+                cachedStorageStats = stats;
+                reloadRows();
+            });
+        }
     }
 
     @Override
@@ -403,9 +435,20 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Storage"));
         r.add(VeyraSettingsRow.detail(
                 "Veyra Database Size",
-                () -> AndroidUtilities.formatFileSize(getVeyraDataSize(currentAccount)),
+                () -> {
+                    if (cachedStorageStats == null) {
+                        return "Calculating...";
+                    }
+                    if (UserConfig.getActivatedAccountsCount() > 1
+                            && cachedAllAccountsStats != null
+                            && cachedAllAccountsStats.totalBytes != cachedStorageStats.totalBytes) {
+                        return AndroidUtilities.formatFileSize(cachedStorageStats.totalBytes)
+                                + " • All: " + AndroidUtilities.formatFileSize(cachedAllAccountsStats.totalBytes);
+                    }
+                    return AndroidUtilities.formatFileSize(cachedStorageStats.totalBytes);
+                },
                 true,
-                null
+                this::showVeyraStorageBreakdownDialog
         ));
         r.add(VeyraSettingsRow.button(
                 "Clear Veyra Database",
@@ -417,67 +460,127 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     }
 
     public static long getVeyraDataSize(int account) {
-        long size = 0;
-        try {
-            File filesDir = ApplicationLoader.getFilesDirFixed();
-            if (account != 0) {
-                filesDir = new File(filesDir, "account" + account + "/");
-            }
-            File[] files = new File[]{
-                    new File(filesDir, "veyra.db"),
-                    new File(filesDir, "veyra.db-wal"),
-                    new File(filesDir, "veyra.db-shm")
-            };
-            for (File f : files) {
-                if (f != null && f.exists()) {
-                    size += f.length();
+        return VeyraDatabase.calculateStorageStatsSync(account).totalBytes;
+    }
+
+    private void showVeyraStorageBreakdownDialog() {
+        if (getParentActivity() == null) return;
+        if (cachedStorageStats == null) {
+            refreshStorageStats();
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("Anti-Delete DB: ").append(AndroidUtilities.formatFileSize(cachedStorageStats.antiDeleteDbBytes)).append('\n');
+        sb.append("Edit & Reaction History: ").append(AndroidUtilities.formatFileSize(cachedStorageStats.editHistoryDbBytes)).append('\n');
+        sb.append("Saved Deleted Media: ").append(AndroidUtilities.formatFileSize(cachedStorageStats.mediaBytes)).append('\n');
+        sb.append("This Account Total: ").append(AndroidUtilities.formatFileSize(cachedStorageStats.totalBytes));
+
+        if (UserConfig.getActivatedAccountsCount() > 1 && cachedAllAccountsStats != null) {
+            sb.append("\n\nAll Accounts:\n");
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                if (!UserConfig.getInstance(a).isClientActivated()) continue;
+                VeyraDatabase.StorageStats st = cachedAllAccountsStats.perAccount[a];
+                if (st == null) continue;
+                TLRPC.User u = UserConfig.getInstance(a).getCurrentUser();
+                String label = u != null ? UserObject.getUserName(u) : ("Account " + (a + 1));
+                if (a == currentAccount) {
+                    label += " (Current)";
                 }
+                sb.append("• ").append(label).append(": ").append(AndroidUtilities.formatFileSize(st.totalBytes)).append('\n');
             }
+            sb.append("Total (All Accounts): ").append(AndroidUtilities.formatFileSize(cachedAllAccountsStats.totalBytes));
+        }
 
-            File editDb = VeyraEditHistoryManager.getDatabaseFile(account);
-            if (editDb != null && editDb.exists()) {
-                size += editDb.length();
-                File wal = new File(editDb.getPath() + "-wal");
-                if (wal.exists()) size += wal.length();
-                File shm = new File(editDb.getPath() + "-shm");
-                if (shm.exists()) size += shm.length();
-            }
-
-            if (!VeyraDatabase.getInstance(account).hasEntries() && !VeyraEditHistoryManager.hasAnyHistory(account)) {
-                return 0L;
-            }
-        } catch (Throwable ignored) {}
-        return size;
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle("Veyra Database Size");
+        builder.setMessage(sb.toString());
+        builder.setPositiveButton("OK", null);
+        showDialog(builder.create());
     }
 
     private void showClearVeyraDatabaseAlert() {
         if (getParentActivity() == null) return;
+        final boolean multiAccountWithExtraData = UserConfig.getActivatedAccountsCount() > 1
+                && cachedAllAccountsStats != null
+                && cachedAllAccountsStats.totalBytes > 0
+                && (cachedStorageStats == null || cachedAllAccountsStats.totalBytes > cachedStorageStats.totalBytes);
+
         AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
         builder.setTitle("Clear Veyra Database");
         builder.setMessage("This will permanently delete all saved anti-deleted messages, media files, edit history logs and reaction records for this account.");
-        builder.setPositiveButton("Clear", (dialog, which) -> {
-            final int account = currentAccount;
-            final AlertDialog progressDialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
-            progressDialog.setCanCancel(false);
-            progressDialog.show();
-            VeyraDatabase.purgeAntiDeletedMessages(account, 0, () -> {
-                try {
-                    progressDialog.dismiss();
-                } catch (Throwable ignored) {}
-                reloadRows();
-                try {
-                    BulletinFactory.of(this).createSimpleBulletin(R.raw.fire_on, "Veyra database cleared").show();
-                } catch (Throwable t) {
-                    FileLog.e(t);
-                }
-            });
-        });
+        builder.setPositiveButton("Clear", (dialog, which) -> purgeSingleAccount(currentAccount));
+        if (multiAccountWithExtraData) {
+            builder.setNeutralButton("Clear All Accounts", (dialog, which) -> purgeAllAccounts());
+        }
         builder.setNegativeButton("Cancel", null);
         AlertDialog alert = builder.create();
         showDialog(alert);
         TextView btn = (TextView) alert.getButton(DialogInterface.BUTTON_POSITIVE);
         if (btn != null) {
             btn.setTextColor(Theme.getColor(Theme.key_text_RedBold));
+        }
+        if (multiAccountWithExtraData) {
+            TextView neutralBtn = (TextView) alert.getButton(DialogInterface.BUTTON_NEUTRAL);
+            if (neutralBtn != null) {
+                neutralBtn.setTextColor(Theme.getColor(Theme.key_text_RedBold));
+            }
+        }
+    }
+
+    private void purgeSingleAccount(final int account) {
+        if (getParentActivity() == null) return;
+        final AlertDialog progressDialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
+        progressDialog.setCanCancel(false);
+        showDialog(progressDialog);
+        VeyraDatabase.purgeAntiDeletedMessages(account, 0, () -> {
+            try {
+                progressDialog.dismiss();
+            } catch (Throwable ignored) {}
+            cachedStorageStats = null;
+            cachedAllAccountsStats = null;
+            refreshStorageStats();
+            reloadRows();
+            try {
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.fire_on, "Veyra database cleared").show();
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        });
+    }
+
+    private void purgeAllAccounts() {
+        if (getParentActivity() == null) return;
+        ArrayList<Integer> accounts = new ArrayList<>();
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (UserConfig.getInstance(a).isClientActivated()) {
+                accounts.add(a);
+            }
+        }
+        if (accounts.isEmpty()) {
+            return;
+        }
+        final AlertDialog progressDialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
+        progressDialog.setCanCancel(false);
+        showDialog(progressDialog);
+        final AtomicInteger remaining = new AtomicInteger(accounts.size());
+        for (int i = 0; i < accounts.size(); i++) {
+            final int acc = accounts.get(i);
+            VeyraDatabase.purgeAntiDeletedMessages(acc, 0, () -> {
+                if (remaining.decrementAndGet() == 0) {
+                    try {
+                        progressDialog.dismiss();
+                    } catch (Throwable ignored) {}
+                    cachedStorageStats = null;
+                    cachedAllAccountsStats = null;
+                    refreshStorageStats();
+                    reloadRows();
+                    try {
+                        BulletinFactory.of(this).createSimpleBulletin(R.raw.fire_on, "Veyra database cleared for all accounts").show();
+                    } catch (Throwable t) {
+                        FileLog.e(t);
+                    }
+                }
+            });
         }
     }
 

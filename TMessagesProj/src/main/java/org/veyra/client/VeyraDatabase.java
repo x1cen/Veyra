@@ -23,9 +23,13 @@ import android.text.TextUtils;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class VeyraDatabase {
 
@@ -51,13 +55,29 @@ public final class VeyraDatabase {
         this.currentAccount = account;
     }
 
-    public static File getDbFile(int account) {
+    public static File peekDbFile(int account) {
         File filesDir = ApplicationLoader.getFilesDirFixed();
         if (account != 0) {
             filesDir = new File(filesDir, "account" + account + "/");
-            filesDir.mkdirs();
         }
         return new File(filesDir, "veyra.db");
+    }
+
+    public static File getDbFile(int account) {
+        File dbFile = peekDbFile(account);
+        File parent = dbFile.getParentFile();
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs();
+        }
+        return dbFile;
+    }
+
+    private void ensureDbIfExistsLocked() {
+        if (database == null && peekDbFile(currentAccount).exists()) {
+            try {
+                init(null);
+            } catch (Throwable ignored) {}
+        }
     }
 
     public void init(SQLiteDatabase telegramDb) {
@@ -503,14 +523,7 @@ public final class VeyraDatabase {
     public void deleteForDialog(long uid) {
         ArrayList<File> filesToDelete = new ArrayList<>();
         synchronized (lock) {
-            if (database == null) {
-                File dbFile = getDbFile(currentAccount);
-                if (dbFile.exists()) {
-                    try {
-                        init(null);
-                    } catch (Throwable ignored) {}
-                }
-            }
+            ensureDbIfExistsLocked();
             if (database != null) {
                 try {
                     collectMediaFilesFromDbQuery(database, String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND (uid = %d OR uid = %d)", uid, -uid), filesToDelete);
@@ -536,6 +549,7 @@ public final class VeyraDatabase {
         if (mids == null || mids.isEmpty()) return;
         ArrayList<File> filesToDelete = new ArrayList<>();
         synchronized (lock) {
+            ensureDbIfExistsLocked();
             if (database != null) {
                 try {
                     String ids = TextUtils.join(",", mids);
@@ -558,6 +572,7 @@ public final class VeyraDatabase {
         ArrayList<Integer> removedMids = new ArrayList<>();
         ArrayList<File> filesToDelete = new ArrayList<>();
         synchronized (lock) {
+            ensureDbIfExistsLocked();
             if (database != null) {
                 SQLiteCursor cursor = null;
                 try {
@@ -585,15 +600,7 @@ public final class VeyraDatabase {
 
     public boolean hasEntries() {
         synchronized (lock) {
-            if (database == null) {
-                File dbFile = getDbFile(currentAccount);
-                if (!dbFile.exists()) {
-                    return false;
-                }
-                try {
-                    init(null);
-                } catch (Throwable ignored) {}
-            }
+            ensureDbIfExistsLocked();
             if (database == null) return false;
             String[] checks = new String[]{
                 "SELECT 1 FROM veyra_deleted_index LIMIT 1",
@@ -884,13 +891,14 @@ public final class VeyraDatabase {
                     database.executeFast("DELETE FROM veyra_deleted_chats").stepThis().dispose();
                     database.executeFast("PRAGMA journal_size_limit = 0").stepThis().dispose();
                     database.executeFast("VACUUM").stepThis().dispose();
+                    database.executeFast("PRAGMA wal_checkpoint(TRUNCATE)").stepThis().dispose();
                     database.executeFast("PRAGMA journal_size_limit = 10485760").stepThis().dispose();
                 } catch (Throwable t) {
                     FileLog.e(t);
                 }
             } else {
                 try {
-                    File dbFile = getDbFile(currentAccount);
+                    File dbFile = peekDbFile(currentAccount);
                     if (dbFile.exists()) dbFile.delete();
                     new File(dbFile.getPath() + "-wal").delete();
                     new File(dbFile.getPath() + "-shm").delete();
@@ -900,5 +908,171 @@ public final class VeyraDatabase {
             }
         }
         deleteCollectedFiles(filesToDelete);
+    }
+
+    public static final class StorageStats {
+        public final int account;
+        public final long antiDeleteDbBytes;
+        public final long editHistoryDbBytes;
+        public final long mediaBytes;
+        public final long totalBytes;
+        public final Set<String> mediaPaths;
+
+        public StorageStats(int account, long antiDeleteDbBytes, long editHistoryDbBytes, long mediaBytes, Set<String> mediaPaths) {
+            this.account = account;
+            this.antiDeleteDbBytes = antiDeleteDbBytes;
+            this.editHistoryDbBytes = editHistoryDbBytes;
+            this.mediaBytes = mediaBytes;
+            this.totalBytes = antiDeleteDbBytes + editHistoryDbBytes + mediaBytes;
+            this.mediaPaths = mediaPaths != null ? Collections.unmodifiableSet(mediaPaths) : Collections.emptySet();
+        }
+    }
+
+    public static final class AllAccountsStorageStats {
+        public final StorageStats[] perAccount;
+        public final long totalBytes;
+
+        public AllAccountsStorageStats(StorageStats[] perAccount, long totalBytes) {
+            this.perAccount = perAccount;
+            this.totalBytes = totalBytes;
+        }
+    }
+
+    private long querySqlitePragmaLong(String pragma) {
+        if (database == null) return 0L;
+        SQLiteCursor c = null;
+        try {
+            c = database.queryFinalized("PRAGMA " + pragma);
+            if (c.next()) {
+                return c.longValue(0);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) c.dispose();
+        }
+        return 0L;
+    }
+
+    private long getActiveAntiDeleteDbBytes() {
+        File dbFile = peekDbFile(currentAccount);
+        if (!dbFile.exists() || !hasEntries()) {
+            return 0L;
+        }
+        synchronized (lock) {
+            ensureDbIfExistsLocked();
+            if (database == null) {
+                return dbFile.length();
+            }
+            try {
+                database.executeFast("PRAGMA wal_checkpoint(PASSIVE)").stepThis().dispose();
+            } catch (Throwable ignored) {}
+            long pageCount = querySqlitePragmaLong("page_count");
+            long freelist = querySqlitePragmaLong("freelist_count");
+            long pageSize = querySqlitePragmaLong("page_size");
+            long size = (pageSize > 0 && pageCount >= freelist)
+                    ? (pageCount - freelist) * pageSize
+                    : dbFile.length();
+            File wal = new File(dbFile.getPath() + "-wal");
+            if (wal.exists()) size += wal.length();
+            return Math.max(0L, size);
+        }
+    }
+
+    public static StorageStats calculateStorageStatsSync(int account) {
+        if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) {
+            return new StorageStats(account, 0L, 0L, 0L, null);
+        }
+        VeyraDatabase vDb = getInstance(account);
+        long antiDeleteDbBytes = vDb.getActiveAntiDeleteDbBytes();
+        long editHistoryDbBytes = VeyraEditHistoryManager.getAccountDatabaseSizeBytes(account);
+
+        LinkedHashSet<String> uniqueMediaPaths = new LinkedHashSet<>();
+        long mediaBytes = 0L;
+        try {
+            ArrayList<File> collected = new ArrayList<>();
+            LongSparseArray<ArrayList<Integer>> deletedByDialog = vDb.getAllDeletedMessages();
+            SQLiteDatabase mainDb = MessagesStorage.getInstance(account).getDatabase();
+            SQLiteDatabase vSqliteDb = vDb.getDatabase();
+
+            if (deletedByDialog != null && deletedByDialog.size() > 0 && mainDb != null) {
+                for (int a = 0; a < deletedByDialog.size(); a++) {
+                    long did = deletedByDialog.keyAt(a);
+                    ArrayList<Integer> mids = deletedByDialog.valueAt(a);
+                    if (mids == null || mids.isEmpty()) continue;
+                    for (int start = 0; start < mids.size(); start += 500) {
+                        int end = Math.min(mids.size(), start + 500);
+                        String ids = TextUtils.join(",", mids.subList(start, end));
+                        vDb.collectMediaFilesFromDbQuery(mainDb, String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did), collected);
+                    }
+                }
+            }
+            if (vSqliteDb != null) {
+                vDb.collectMediaFilesFromDbQuery(vSqliteDb, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL", collected);
+            }
+            for (int i = 0; i < collected.size(); i++) {
+                File f = collected.get(i);
+                if (f == null || !f.exists() || !f.isFile()) {
+                    continue;
+                }
+                String key;
+                try {
+                    key = f.getCanonicalPath();
+                } catch (Throwable t) {
+                    key = f.getAbsolutePath();
+                }
+                if (uniqueMediaPaths.add(key)) {
+                    mediaBytes += f.length();
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        return new StorageStats(account, antiDeleteDbBytes, editHistoryDbBytes, mediaBytes, uniqueMediaPaths);
+    }
+
+    public static void calculateStorageStats(int account, org.telegram.messenger.Utilities.Callback<StorageStats> callback) {
+        if (callback == null) return;
+        MessagesStorage.getInstance(account).getStorageQueue().postRunnable(() -> {
+            StorageStats stats = calculateStorageStatsSync(account);
+            AndroidUtilities.runOnUIThread(() -> callback.run(stats));
+        });
+    }
+
+    public static void calculateAllAccountsStorageStats(org.telegram.messenger.Utilities.Callback<AllAccountsStorageStats> callback) {
+        if (callback == null) return;
+        ArrayList<Integer> activeAccounts = new ArrayList<>();
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (UserConfig.getInstance(a).isClientActivated()) {
+                activeAccounts.add(a);
+            }
+        }
+        final StorageStats[] results = new StorageStats[UserConfig.MAX_ACCOUNT_COUNT];
+        if (activeAccounts.isEmpty()) {
+            AndroidUtilities.runOnUIThread(() -> callback.run(new AllAccountsStorageStats(results, 0L)));
+            return;
+        }
+        final AtomicInteger remaining = new AtomicInteger(activeAccounts.size());
+        for (int i = 0; i < activeAccounts.size(); i++) {
+            final int acc = activeAccounts.get(i);
+            MessagesStorage.getInstance(acc).getStorageQueue().postRunnable(() -> {
+                results[acc] = calculateStorageStatsSync(acc);
+                if (remaining.decrementAndGet() == 0) {
+                    long total = 0L;
+                    LinkedHashSet<String> globalMedia = new LinkedHashSet<>();
+                    for (int a = 0; a < results.length; a++) {
+                        StorageStats st = results[a];
+                        if (st == null) continue;
+                        total += st.antiDeleteDbBytes + st.editHistoryDbBytes;
+                        for (String p : st.mediaPaths) {
+                            if (globalMedia.add(p)) {
+                                total += new File(p).length();
+                            }
+                        }
+                    }
+                    final long finalTotal = total;
+                    AndroidUtilities.runOnUIThread(() -> callback.run(new AllAccountsStorageStats(results, finalTotal)));
+                }
+            });
+        }
     }
 }

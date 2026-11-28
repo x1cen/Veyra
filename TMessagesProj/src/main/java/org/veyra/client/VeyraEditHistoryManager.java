@@ -205,56 +205,54 @@ public final class VeyraEditHistoryManager {
                 return;
             }
 
-            SQLiteDatabase legacyDb = SQLiteDatabase.openDatabase(legacyFile.getPath(), null, SQLiteDatabase.OPEN_READWRITE);
+            // Access the shared account-0 DB through its helper instead of opening a second
+            // raw SQLiteDatabase handle that would race with account 0 or close it prematurely.
+            SQLiteDatabase legacyDb = getHelper(0).getWritableDatabase();
             if (legacyDb != null) {
-                try {
-                    Cursor c = legacyDb.rawQuery("SELECT dialog_id, message_id, date, text, data FROM " + TABLE_NAME + " WHERE account = ?", new String[]{String.valueOf(targetAccount)});
-                    if (c != null) {
-                        targetDb.beginTransaction();
-                        try {
-                            while (c.moveToNext()) {
-                                ContentValues v = new ContentValues();
-                                v.put("account", targetAccount);
-                                v.put("dialog_id", c.getLong(0));
-                                v.put("message_id", c.getInt(1));
-                                v.put("date", c.getInt(2));
-                                v.put("text", c.getString(3));
-                                if (!c.isNull(4)) v.put("data", c.getBlob(4));
-                                targetDb.insert(TABLE_NAME, null, v);
-                            }
-                            targetDb.setTransactionSuccessful();
-                        } finally {
-                            targetDb.endTransaction();
-                            c.close();
+                Cursor c = legacyDb.rawQuery("SELECT dialog_id, message_id, date, text, data FROM " + TABLE_NAME + " WHERE account = ?", new String[]{String.valueOf(targetAccount)});
+                if (c != null) {
+                    targetDb.beginTransaction();
+                    try {
+                        while (c.moveToNext()) {
+                            ContentValues v = new ContentValues();
+                            v.put("account", targetAccount);
+                            v.put("dialog_id", c.getLong(0));
+                            v.put("message_id", c.getInt(1));
+                            v.put("date", c.getInt(2));
+                            v.put("text", c.getString(3));
+                            if (!c.isNull(4)) v.put("data", c.getBlob(4));
+                            targetDb.insert(TABLE_NAME, null, v);
                         }
-                        legacyDb.delete(TABLE_NAME, "account = ?", new String[]{String.valueOf(targetAccount)});
+                        targetDb.setTransactionSuccessful();
+                    } finally {
+                        targetDb.endTransaction();
+                        c.close();
                     }
+                    legacyDb.delete(TABLE_NAME, "account = ?", new String[]{String.valueOf(targetAccount)});
+                }
 
-                    Cursor c2 = legacyDb.rawQuery("SELECT dialog_id, message_id, date, reaction, count, user_id, action FROM " + REACTION_TABLE_NAME + " WHERE account = ?", new String[]{String.valueOf(targetAccount)});
-                    if (c2 != null) {
-                        targetDb.beginTransaction();
-                        try {
-                            while (c2.moveToNext()) {
-                                ContentValues v = new ContentValues();
-                                v.put("account", targetAccount);
-                                v.put("dialog_id", c2.getLong(0));
-                                v.put("message_id", c2.getInt(1));
-                                v.put("date", c2.getInt(2));
-                                v.put("reaction", c2.getString(3));
-                                v.put("count", c2.getInt(4));
-                                v.put("user_id", c2.getLong(5));
-                                v.put("action", c2.getString(6));
-                                targetDb.insert(REACTION_TABLE_NAME, null, v);
-                            }
-                            targetDb.setTransactionSuccessful();
-                        } finally {
-                            targetDb.endTransaction();
-                            c2.close();
+                Cursor c2 = legacyDb.rawQuery("SELECT dialog_id, message_id, date, reaction, count, user_id, action FROM " + REACTION_TABLE_NAME + " WHERE account = ?", new String[]{String.valueOf(targetAccount)});
+                if (c2 != null) {
+                    targetDb.beginTransaction();
+                    try {
+                        while (c2.moveToNext()) {
+                            ContentValues v = new ContentValues();
+                            v.put("account", targetAccount);
+                            v.put("dialog_id", c2.getLong(0));
+                            v.put("message_id", c2.getInt(1));
+                            v.put("date", c2.getInt(2));
+                            v.put("reaction", c2.getString(3));
+                            v.put("count", c2.getInt(4));
+                            v.put("user_id", c2.getLong(5));
+                            v.put("action", c2.getString(6));
+                            targetDb.insert(REACTION_TABLE_NAME, null, v);
                         }
-                        legacyDb.delete(REACTION_TABLE_NAME, "account = ?", new String[]{String.valueOf(targetAccount)});
+                        targetDb.setTransactionSuccessful();
+                    } finally {
+                        targetDb.endTransaction();
+                        c2.close();
                     }
-                } finally {
-                    legacyDb.close();
+                    legacyDb.delete(REACTION_TABLE_NAME, "account = ?", new String[]{String.valueOf(targetAccount)});
                 }
             }
         } catch (Throwable t) {
@@ -262,25 +260,80 @@ public final class VeyraEditHistoryManager {
         }
     }
 
+    private static boolean hasRowsForAccount(SQLiteDatabase db, int account) {
+        if (db == null) return false;
+        String[] args = new String[]{String.valueOf(account)};
+        Cursor c1 = db.rawQuery("SELECT 1 FROM " + TABLE_NAME + " WHERE account = ? LIMIT 1", args);
+        boolean has = (c1 != null && c1.moveToFirst());
+        if (c1 != null) c1.close();
+        if (has) return true;
+
+        Cursor c2 = db.rawQuery("SELECT 1 FROM " + REACTION_TABLE_NAME + " WHERE account = ? LIMIT 1", args);
+        has = (c2 != null && c2.moveToFirst());
+        if (c2 != null) c2.close();
+        return has;
+    }
+
     public static boolean hasAnyHistory(int account) {
         int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
         try {
             java.io.File f = getDatabaseFile(acc);
-            if (f == null || !f.exists()) {
-                return false;
+            if (f != null && f.exists()) {
+                return hasRowsForAccount(getHelper(acc).getReadableDatabase(), acc);
             }
-            SQLiteDatabase db = getHelper(acc).getReadableDatabase();
-            Cursor c1 = db.rawQuery("SELECT 1 FROM " + TABLE_NAME + " LIMIT 1", null);
-            boolean has = (c1 != null && c1.moveToFirst());
-            if (c1 != null) c1.close();
-            if (has) return true;
-
-            Cursor c2 = db.rawQuery("SELECT 1 FROM " + REACTION_TABLE_NAME + " LIMIT 1", null);
-            has = (c2 != null && c2.moveToFirst());
-            if (c2 != null) c2.close();
-            return has;
+            if (acc != 0 && ApplicationLoader.applicationContext != null) {
+                java.io.File legacyFile = ApplicationLoader.applicationContext.getDatabasePath(DB_NAME);
+                if (legacyFile != null && legacyFile.exists()) {
+                    if (hasRowsForAccount(getHelper(0).getReadableDatabase(), acc)) {
+                        return hasRowsForAccount(getHelper(acc).getReadableDatabase(), acc);
+                    }
+                }
+            }
+            return false;
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    private static long queryPragmaLong(SQLiteDatabase db, String pragma) {
+        if (db == null) return 0L;
+        Cursor c = null;
+        try {
+            c = db.rawQuery("PRAGMA " + pragma, null);
+            if (c != null && c.moveToFirst()) {
+                return c.getLong(0);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return 0L;
+    }
+
+    public static long getAccountDatabaseSizeBytes(int account) {
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        try {
+            if (!hasAnyHistory(acc)) {
+                return 0L;
+            }
+            java.io.File dbFile = getDatabaseFile(acc);
+            if (dbFile == null || !dbFile.exists()) {
+                return 0L;
+            }
+            SQLiteDatabase db = getHelper(acc).getReadableDatabase();
+            long pageCount = queryPragmaLong(db, "page_count");
+            long freelist = queryPragmaLong(db, "freelist_count");
+            long pageSize = queryPragmaLong(db, "page_size");
+            long size = (pageSize > 0 && pageCount >= freelist)
+                    ? (pageCount - freelist) * pageSize
+                    : dbFile.length();
+            java.io.File wal = new java.io.File(dbFile.getPath() + "-wal");
+            if (wal.exists()) size += wal.length();
+            java.io.File journal = new java.io.File(dbFile.getPath() + "-journal");
+            if (journal.exists()) size += journal.length();
+            return Math.max(0L, size);
+        } catch (Throwable ignored) {
+            return 0L;
         }
     }
 
@@ -505,10 +558,41 @@ public final class VeyraEditHistoryManager {
     public static void clearAll(int account) {
         int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
         try {
-            SQLiteDatabase db = getHelper(acc).getWritableDatabase();
-            db.delete(TABLE_NAME, null, null);
-            db.delete(REACTION_TABLE_NAME, null, null);
             clearRemovedReactions(acc);
+            java.io.File f = getDatabaseFile(acc);
+            if ((f == null || !f.exists()) && !dbHelpers.containsKey(acc)) {
+                if (acc != 0 && ApplicationLoader.applicationContext != null) {
+                    java.io.File legacyFile = ApplicationLoader.applicationContext.getDatabasePath(DB_NAME);
+                    if (legacyFile != null && legacyFile.exists()) {
+                        SQLiteDatabase legacyDb = getHelper(0).getWritableDatabase();
+                        String[] args = new String[]{String.valueOf(acc)};
+                        legacyDb.delete(TABLE_NAME, "account = ?", args);
+                        legacyDb.delete(REACTION_TABLE_NAME, "account = ?", args);
+                    }
+                }
+                return;
+            }
+            SQLiteDatabase db = getHelper(acc).getWritableDatabase();
+            boolean hasOtherAccounts = false;
+            if (acc == 0) {
+                String[] args = new String[]{"0"};
+                Cursor c1 = db.rawQuery("SELECT 1 FROM " + TABLE_NAME + " WHERE account != ? LIMIT 1", args);
+                hasOtherAccounts = (c1 != null && c1.moveToFirst());
+                if (c1 != null) c1.close();
+                if (!hasOtherAccounts) {
+                    Cursor c2 = db.rawQuery("SELECT 1 FROM " + REACTION_TABLE_NAME + " WHERE account != ? LIMIT 1", args);
+                    hasOtherAccounts = (c2 != null && c2.moveToFirst());
+                    if (c2 != null) c2.close();
+                }
+            }
+            if (hasOtherAccounts) {
+                String[] args = new String[]{"0"};
+                db.delete(TABLE_NAME, "account = ?", args);
+                db.delete(REACTION_TABLE_NAME, "account = ?", args);
+            } else {
+                db.delete(TABLE_NAME, null, null);
+                db.delete(REACTION_TABLE_NAME, null, null);
+            }
             try {
                 Cursor c = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null);
                 if (c != null) c.close();
