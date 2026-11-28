@@ -13887,6 +13887,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         String value;
                         if (user != null && user.phone != null && user.phone.length() != 0) {
                             value = PhoneFormat.getInstance().format("+" + user.phone);
+                            if (org.veyra.client.VeyraUIConfig.hidePhoneNumber) {
+                                value = org.veyra.client.VeyraUIConfig.maskFormattedPhone(value);
+                            }
                         } else {
                             value = LocaleController.getString(R.string.NumberUnknown);
                         }
