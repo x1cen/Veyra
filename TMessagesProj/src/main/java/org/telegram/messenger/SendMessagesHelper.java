@@ -4489,7 +4489,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         TLRPC.TL_messageMediaToDo todo = sendMessageParams.todo;
         TLRPC.TL_messageMediaInvoice invoice = sendMessageParams.invoice;
         long peer = sendMessageParams.peer;
-        org.veyra.client.VeyraGhost.allowSendReadOnce(peer);
+        if (sendMessageParams.scheduleDate == 0) {
+            getMessagesController().flushDeferredGhostRead(peer);
+        }
         String path = sendMessageParams.path;
         MessageObject replyToMsg = sendMessageParams.replyToMsg;
         MessageObject replyToTopMsg = sendMessageParams.replyToTopMsg;

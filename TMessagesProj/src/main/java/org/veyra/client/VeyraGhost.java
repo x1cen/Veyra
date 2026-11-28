@@ -136,7 +136,9 @@ public class VeyraGhost {
     }
 
     public static void allowSendReadOnce(long dialogId) {
-        allowedReadDialogs.put(dialogId, System.currentTimeMillis() + 8000L);
+        if (dialogId != 0) {
+            allowedReadDialogs.put(dialogId, System.currentTimeMillis() + 3000L);
+        }
     }
 
     public static boolean consumeSendReadAllowed(long dialogId) {
@@ -168,7 +170,11 @@ public class VeyraGhost {
         if (!ghostMode || !hideTyping) {
             return false;
         }
-        if (action instanceof TLRPC.TL_sendMessageCancelAction) {
+        if (action instanceof TLRPC.TL_sendMessageCancelAction
+                || action instanceof TLRPC.TL_sendMessageStopDraftAction
+                || action instanceof TLRPC.TL_sendMessageEmojiInteraction
+                || action instanceof TLRPC.TL_sendMessageEmojiInteractionSeen
+                || action instanceof TLRPC.TL_sendMessageHistoryImportAction) {
             return false;
         }
         if (action instanceof TLRPC.TL_sendMessageRecordAudioAction || action instanceof TLRPC.TL_sendMessageUploadAudioAction) {
@@ -188,7 +194,7 @@ public class VeyraGhost {
         if (!ghostMode || !hideRead) {
             return false;
         }
-        return !(readOnReply && consumeSendReadAllowed(dialogId));
+        return !consumeSendReadAllowed(dialogId);
     }
 
     public static boolean shouldHideRead(int account, long dialogId) {

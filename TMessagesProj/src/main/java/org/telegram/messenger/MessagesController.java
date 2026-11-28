@@ -344,6 +344,8 @@ public class MessagesController extends BaseController implements NotificationCe
     private LongSparseArray<ReadTask> readTasksMap = new LongSparseArray<>();
     private ArrayList<ReadTask> repliesReadTasks = new ArrayList<>();
     private HashMap<String, ReadTask> threadsReadTasksMap = new HashMap<>();
+    private LongSparseArray<ReadTask> deferredGhostReadTasks = new LongSparseArray<>();
+    private ArrayList<ReadTask> deferredGhostRepliesTasks = new ArrayList<>();
 
     private boolean gettingNewDeleteTask;
     private int currentDeletingTaskTime;
@@ -6560,6 +6562,8 @@ public class MessagesController extends BaseController implements NotificationCe
             readTasksMap.clear();
             repliesReadTasks.clear();
             threadsReadTasksMap.clear();
+            deferredGhostReadTasks.clear();
+            deferredGhostRepliesTasks.clear();
             updatesQueueSeq.clear();
             updatesQueuePts.clear();
             updatesQueueQts.clear();
@@ -9973,7 +9977,8 @@ public class MessagesController extends BaseController implements NotificationCe
         if (dialog != null) {
             removeDialog(dialog);
         }
-        ArrayList<MessageObject> msgs = dialogMessage.remove(did);
+        ArrayList<MessageObject> msgs = dialogMessage.get(did);
+        dialogMessage.remove(did);
         if (msgs != null) {
             for (int i = 0; i < msgs.size(); i++) {
                 MessageObject msg = msgs.get(i);
@@ -14631,6 +14636,45 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     private void completeReadTask(ReadTask task) {
+        boolean ghostBlocked = DialogObject.isEncryptedDialog(task.dialogId)
+                ? org.veyra.client.VeyraGhost.shouldHideSecretRead(currentAccount, task.dialogId)
+                : org.veyra.client.VeyraGhost.shouldHideRead(currentAccount, task.dialogId);
+        if (ghostBlocked) {
+            if (task.replyId != 0) {
+                boolean hasNewer = false;
+                for (int i = deferredGhostRepliesTasks.size() - 1; i >= 0; i--) {
+                    ReadTask existing = deferredGhostRepliesTasks.get(i);
+                    if (existing.dialogId == task.dialogId && existing.replyId == task.replyId) {
+                        if (existing.maxId <= task.maxId) {
+                            deferredGhostRepliesTasks.remove(i);
+                        } else {
+                            hasNewer = true;
+                        }
+                    }
+                }
+                if (!hasNewer) {
+                    ReadTask copy = new ReadTask();
+                    copy.dialogId = task.dialogId;
+                    copy.replyId = task.replyId;
+                    copy.monoForumPeerId = task.monoForumPeerId;
+                    copy.maxId = task.maxId;
+                    copy.maxDate = task.maxDate;
+                    deferredGhostRepliesTasks.add(copy);
+                }
+            } else {
+                ReadTask prev = deferredGhostReadTasks.get(task.dialogId);
+                if (prev == null || task.maxId >= prev.maxId || task.maxDate > prev.maxDate) {
+                    ReadTask copy = new ReadTask();
+                    copy.dialogId = task.dialogId;
+                    copy.replyId = task.replyId;
+                    copy.monoForumPeerId = task.monoForumPeerId;
+                    copy.maxId = prev != null ? Math.max(prev.maxId, task.maxId) : task.maxId;
+                    copy.maxDate = prev != null ? Math.max(prev.maxDate, task.maxDate) : task.maxDate;
+                    deferredGhostReadTasks.put(task.dialogId, copy);
+                }
+            }
+            return;
+        }
         if (task.replyId != 0 && task.monoForumPeerId == 0) {
             TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
             req.msg_id = (int) task.replyId;
@@ -14728,6 +14772,76 @@ public class MessagesController extends BaseController implements NotificationCe
                 completeReadTask(currentReadTask);
                 readTasks.remove(currentReadTask);
                 readTasksMap.remove(dialogId);
+            }
+        });
+    }
+
+    public void flushDeferredGhostRead(long dialogId) {
+        if (dialogId == 0 || !org.veyra.client.VeyraGhost.ghostMode || !org.veyra.client.VeyraGhost.hideRead || !org.veyra.client.VeyraGhost.readOnReply) {
+            return;
+        }
+        if (org.veyra.client.VeyraGhost.isReadExempt(currentAccount, dialogId)) {
+            return;
+        }
+        if (DialogObject.isEncryptedDialog(dialogId) && !org.veyra.client.VeyraGhost.hideSecretRead) {
+            return;
+        }
+        TLRPC.Dialog dialog = dialogs_dict.get(dialogId);
+        int fallbackMaxId = 0;
+        int fallbackMaxDate = 0;
+        if (dialog != null) {
+            if (!DialogObject.isEncryptedDialog(dialogId)) {
+                if (dialog.top_message > 0 && dialog.top_message > dialog.read_inbox_max_id) {
+                    fallbackMaxId = dialog.top_message;
+                    fallbackMaxDate = dialog.last_message_date;
+                }
+            } else if (dialog.last_message_date > 0) {
+                fallbackMaxId = dialog.top_message;
+                fallbackMaxDate = dialog.last_message_date;
+            }
+        }
+        final int fMaxId = fallbackMaxId;
+        final int fMaxDate = fallbackMaxDate;
+        org.veyra.client.VeyraGhost.allowSendReadOnce(dialogId);
+        Utilities.stageQueue.postRunnable(() -> {
+            ReadTask pendingMain = readTasksMap.get(dialogId);
+            if (pendingMain != null) {
+                readTasks.remove(pendingMain);
+                readTasksMap.remove(dialogId);
+            }
+            ReadTask deferred = deferredGhostReadTasks.get(dialogId);
+            deferredGhostReadTasks.remove(dialogId);
+            ReadTask toSend = null;
+            if (pendingMain != null && deferred != null) {
+                toSend = pendingMain.maxId >= deferred.maxId ? pendingMain : deferred;
+                toSend.maxDate = Math.max(pendingMain.maxDate, deferred.maxDate);
+            } else if (pendingMain != null) {
+                toSend = pendingMain;
+            } else if (deferred != null) {
+                toSend = deferred;
+            } else if (fMaxId > 0 || fMaxDate > 0) {
+                toSend = new ReadTask();
+                toSend.dialogId = dialogId;
+                toSend.maxId = fMaxId;
+                toSend.maxDate = fMaxDate;
+            }
+            if (toSend != null) {
+                completeReadTask(toSend);
+            }
+            for (int i = repliesReadTasks.size() - 1; i >= 0; i--) {
+                ReadTask rTask = repliesReadTasks.get(i);
+                if (rTask.dialogId == dialogId) {
+                    repliesReadTasks.remove(i);
+                    threadsReadTasksMap.remove(rTask.dialogId + "_" + rTask.replyId);
+                    completeReadTask(rTask);
+                }
+            }
+            for (int i = deferredGhostRepliesTasks.size() - 1; i >= 0; i--) {
+                ReadTask dTask = deferredGhostRepliesTasks.get(i);
+                if (dTask.dialogId == dialogId) {
+                    deferredGhostRepliesTasks.remove(i);
+                    completeReadTask(dTask);
+                }
             }
         });
     }

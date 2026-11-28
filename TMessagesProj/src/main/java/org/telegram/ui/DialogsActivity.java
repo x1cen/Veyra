@@ -9538,6 +9538,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             getMessagesController().markAllTopicsAsRead(did);
         }
 
+        org.veyra.client.VeyraGhost.allowSendReadOnce(did);
         getMessagesController().markMentionsAsRead(did, 0);
         getMessagesController().markDialogAsRead(did, dialog.top_message, dialog.top_message, dialog.last_message_date, false, 0, 0, true, 0);
 
@@ -9564,6 +9565,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             if (getMessagesController().isForum(did) || getMessagesController().isMonoForumWithManageRights(did)) {
                 getMessagesController().markAllTopicsAsRead(did);
             }
+            org.veyra.client.VeyraGhost.allowSendReadOnce(did);
             getMessagesController().markMentionsAsRead(did, 0);
             getMessagesController().markDialogAsRead(did, dialog.top_message, dialog.top_message, dialog.last_message_date, false, 0, 0, true, 0);
         }

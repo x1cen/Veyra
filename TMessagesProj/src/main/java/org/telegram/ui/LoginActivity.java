@@ -10916,7 +10916,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             String appLang = LocaleController.getLocaleStringIso639();
             if (TextUtils.isEmpty(sysLang)) sysLang = "en";
             if (TextUtils.isEmpty(appLang)) appLang = "en";
-            String appVer = BuildConfig.VERSION_NAME;
+            String appVer = BuildVars.BUILD_VERSION_STRING;
             try {
                 PackageInfo pInfo = ApplicationLoader.applicationContext.getPackageManager().getPackageInfo(ApplicationLoader.applicationContext.getPackageName(), 0);
                 appVer = pInfo.versionName;

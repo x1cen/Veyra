@@ -33,6 +33,7 @@ public class AutoMessageHeardReceiver extends BroadcastReceiver {
                     TLRPC.User user1 = accountInstance.getMessagesStorage().getUserSync(dialogId);
                     AndroidUtilities.runOnUIThread(() -> {
                         accountInstance.getMessagesController().putUser(user1, true);
+                        org.veyra.client.VeyraGhost.allowSendReadOnce(dialogId);
                         MessagesController.getInstance(currentAccount).markDialogAsRead(dialogId, maxId, maxId, 0, false, 0, 0, true, 0);
                         MessagesController.getInstance(currentAccount).markReactionsAsRead(dialogId, 0);
                     });
@@ -46,6 +47,7 @@ public class AutoMessageHeardReceiver extends BroadcastReceiver {
                     TLRPC.Chat chat1 = accountInstance.getMessagesStorage().getChatSync(-dialogId);
                     AndroidUtilities.runOnUIThread(() -> {
                         accountInstance.getMessagesController().putChat(chat1, true);
+                        org.veyra.client.VeyraGhost.allowSendReadOnce(dialogId);
                         MessagesController.getInstance(currentAccount).markDialogAsRead(dialogId, maxId, maxId, 0, false, 0, 0, true, 0);
                         MessagesController.getInstance(currentAccount).markReactionsAsRead(dialogId, 0);
                     });
@@ -53,6 +55,7 @@ public class AutoMessageHeardReceiver extends BroadcastReceiver {
                 return;
             }
         }
+        org.veyra.client.VeyraGhost.allowSendReadOnce(dialogId);
         MessagesController.getInstance(currentAccount).markDialogAsRead(dialogId, maxId, maxId, 0, false, 0, 0, true, 0);
         MessagesController.getInstance(currentAccount).markReactionsAsRead(dialogId, 0);
     }
