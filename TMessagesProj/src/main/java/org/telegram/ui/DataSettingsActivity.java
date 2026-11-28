@@ -84,6 +84,7 @@ public class DataSettingsActivity extends BaseFragment {
     private int usageSectionRow;
     private int storageUsageRow;
     private int dataUsageRow;
+    private int exploreStorageRow;
     private int usageSection2Row;
     private int streamSectionRow;
     private int enableStreamRow;
@@ -144,6 +145,7 @@ public class DataSettingsActivity extends BaseFragment {
         if (storageDirs.size() > 1) {
             storageNumRow = rowCount++;
         }
+        exploreStorageRow = rowCount++;
         usageSection2Row = rowCount++;
         mediaDownloadSectionRow = rowCount++;
         mobileRow = rowCount++;
@@ -484,6 +486,8 @@ public class DataSettingsActivity extends BaseFragment {
                 dlg.show();
             } else if (position == dataUsageRow) {
                 presentFragment(new DataUsage2Activity());
+            } else if (position == exploreStorageRow) {
+                presentFragment(new org.veyra.client.VeyraStorageExplorerActivity());
             } else if (position == storageNumRow) {
                 AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
                 builder.setTitle(LocaleController.getString(R.string.StoragePath));
@@ -694,6 +698,8 @@ public class DataSettingsActivity extends BaseFragment {
                         }
                         final String value = dir == null || dir.contains("/storage/emulated/") ? LocaleController.getString(R.string.InternalStorage) : LocaleController.getString(R.string.SdCard);
                         textCell.setTextAndValueAndColorfulIcon(LocaleController.getString(R.string.StoragePath), value, true, R.drawable.msg_filled_sdcard, 0xFFF09F1B, 0xFFE18A11, false);
+                    } else if (position == exploreStorageRow) {
+                        textCell.setTextAndValueAndColorfulIcon("Explore Storage", "", false, R.drawable.msg_filled_data_files, 0xFF8E5AF7, 0xFF6B3FD9, false);
                     }
                     // the same text inset as the colorful rows of the main settings screen, which have no dividers
                     textCell.setOffsetFromImage(64);
@@ -893,7 +899,7 @@ public class DataSettingsActivity extends BaseFragment {
         public boolean isRowEnabled(int position) {
             return position == mobileRow || position == roamingRow || position == wifiRow || position == storageUsageRow || position == useLessDataForCallsRow || position == dataUsageRow || position == proxyRow || position == clearDraftsRow ||
                     position == enableCacheStreamRow || position == enableStreamRow || position == enableAllStreamRow || position == enableMkvRow || position == autoplayVideoRow || position == autoplayGifsRow ||
-                    position == storageNumRow || position == saveToGalleryGroupsRow || position == saveToGalleryPeerRow || position == saveToGalleryChannelsRow || position == resetDownloadRow;
+                    position == storageNumRow || position == exploreStorageRow || position == saveToGalleryGroupsRow || position == saveToGalleryPeerRow || position == saveToGalleryChannelsRow || position == resetDownloadRow;
         }
 
         @Override
@@ -944,7 +950,7 @@ public class DataSettingsActivity extends BaseFragment {
                 return 4;
             } else if (position == mobileRow || position == wifiRow || position == roamingRow || position == saveToGalleryGroupsRow || position == saveToGalleryPeerRow || position == saveToGalleryChannelsRow) {
                 return 5;
-            } else if (position == storageUsageRow || position == dataUsageRow || position == storageNumRow) {
+            } else if (position == storageUsageRow || position == dataUsageRow || position == storageNumRow || position == exploreStorageRow) {
                 return 6;
             } else {
                 return 1;
