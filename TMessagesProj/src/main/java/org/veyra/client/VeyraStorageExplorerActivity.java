@@ -185,9 +185,9 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
                 telegramDir.mkdirs();
             }
             if (telegramDir.isDirectory()) {
-                addRootIfAbsent(seen, new StorageRoot("Telegram Storage (Isolated)", telegramDir.getAbsolutePath(), telegramDir, R.drawable.files_folder));
+                addRootIfAbsent(seen, new StorageRoot("Telegram Storage", telegramDir.getAbsolutePath(), telegramDir, R.drawable.files_folder));
             }
-            addRootIfAbsent(seen, new StorageRoot("App External Files (Android/data)", extRoot.getAbsolutePath(), extRoot, R.drawable.files_storage));
+            addRootIfAbsent(seen, new StorageRoot("App External Files", extRoot.getAbsolutePath(), extRoot, R.drawable.files_storage));
         }
 
         File extCache = ctx.getExternalCacheDir();
@@ -203,7 +203,7 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
                         if (m != null && m.isDirectory()) {
                             File pubTelegram = new File(m, "Telegram");
                             File target = pubTelegram.isDirectory() ? pubTelegram : m;
-                            addRootIfAbsent(seen, new StorageRoot("App Media (Android/media)", target.getAbsolutePath(), target, R.drawable.files_gallery));
+                            addRootIfAbsent(seen, new StorageRoot("App Media", target.getAbsolutePath(), target, R.drawable.files_gallery));
                             break;
                         }
                     }
@@ -531,12 +531,12 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
         if (actionBar == null || currentDir == null) {
             return;
         }
-        String title = activeRoot != null ? currentDir.getName() : "Explore Storage";
+        String title = (isAtActiveRoot() && activeRoot != null) ? activeRoot.title : currentDir.getName();
         if (TextUtils.isEmpty(title)) {
-            title = "Explore Storage";
+            title = activeRoot != null ? activeRoot.title : "Explore Storage";
         }
         actionBar.setTitle(title);
-        actionBar.setSubtitle(currentDir.getAbsolutePath());
+        actionBar.setSubtitle(null);
     }
 
     private ArrayList<FileItem> scanDirectory(File dir) {
@@ -612,7 +612,7 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
         CharSequence[] labels = new CharSequence[roots.size()];
         for (int i = 0; i < roots.size(); i++) {
             StorageRoot r = roots.get(i);
-            labels[i] = r.title + "\n" + r.subtitle;
+            labels[i] = r.title;
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
         builder.setTitle("Switch Storage Root");
@@ -1584,7 +1584,11 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
         public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
             View view;
             if (viewType == 0) {
-                view = new GraySectionCell(mContext);
+                GraySectionCell sectionCell = new GraySectionCell(mContext);
+                sectionCell.getTextView().setSingleLine(true);
+                sectionCell.getTextView().setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                sectionCell.getTextView().setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                view = sectionCell;
             } else {
                 view = new SharedDocumentCell(mContext, SharedDocumentCell.VIEW_TYPE_PICKER);
             }
@@ -1596,9 +1600,7 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
         public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
             if (holder.getItemViewType() == 0) {
                 GraySectionCell cell = (GraySectionCell) holder.itemView;
-                String rootName = activeRoot != null ? activeRoot.title : "Storage";
-                int count = allItems.size();
-                cell.setText(rootName + " (" + count + ")");
+                cell.setText(currentDir != null ? currentDir.getAbsolutePath() : "");
                 return;
             }
             SharedDocumentCell cell = (SharedDocumentCell) holder.itemView;
