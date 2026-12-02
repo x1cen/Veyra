@@ -146,6 +146,12 @@ android {
         minSdk 23
         targetSdk 36
         versionName APP_VERSION_NAME
+
+        // Veyra: build number of the GitHub Actions run (0 for local builds), read at runtime by the in-app
+        // updater and compared with the "veyra-build" marker of each release. A resource rather than a
+        // BuildConfig constant, so a new number doesn't force a full recompile of TMessagesProj.
+        def veyraBuild = (System.getenv("VEYRA_BUILD_NUMBER") ?: "0").trim()
+        resValue "integer", "veyra_build", (veyraBuild.isInteger() ? veyraBuild : "0")
         ndkVersion "27.2.12479018"
 
         multiDexEnabled true
@@ -168,6 +174,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        resValues = true // Veyra: veyra_build (AGP 9 turns resValues off by default)
     }
     namespace 'org.telegram.messenger.web'
 
