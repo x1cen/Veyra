@@ -9765,11 +9765,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 }
             }
         }
+        org.veyra.client.VeyraGhost.allowSendReadOnce(did);
         if (getMessagesController().isForum(did) || getMessagesController().isMonoForumWithManageRights(did)) {
             getMessagesController().markAllTopicsAsRead(did);
         }
 
-        org.veyra.client.VeyraGhost.allowSendReadOnce(did);
         getMessagesController().markMentionsAsRead(did, 0);
         getMessagesController().markDialogAsRead(did, dialog.top_message, dialog.top_message, dialog.last_message_date, false, 0, 0, true, 0);
 
@@ -9817,6 +9817,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
             if (!org.veyra.client.VeyraGhost.markAllReadLocalOnly) {
                 getMessagesController().markMentionsAsRead(did, 0);
+            } else if (!DialogObject.isEncryptedDialog(did)) {
+                // local only: clear the mention badge on this device without telling Telegram
+                getMessagesStorage().resetMentionsCount(did, 0, 0);
             }
             getMessagesController().markDialogAsRead(did, dialog.top_message, dialog.top_message, dialog.last_message_date, false, 0, 0, true, 0);
         }

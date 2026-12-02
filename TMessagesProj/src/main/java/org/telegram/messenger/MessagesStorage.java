@@ -2522,10 +2522,10 @@ public class MessagesStorage extends BaseController {
                     for (int a = 0; a < dialogs.size(); a++) {
                         long did = dialogs.keyAt(a);
                         ReadDialog dialog = dialogs.valueAt(a);
+                        org.veyra.client.VeyraGhost.prepareMarkAllRead(did);
                         if (getMessagesController().isForum(did) || isForum(did, FORUM_TYPE_BOT) || getMessagesController().isMonoForumWithManageRights(did)) {
                             getMessagesController().markAllTopicsAsRead(did);
                         }
-                        org.veyra.client.VeyraGhost.prepareMarkAllRead(did);
                         getMessagesController().markDialogAsRead(did, dialog.lastMid, dialog.lastMid, dialog.date, false, 0, dialog.unreadCount, true, 0);
                     }
                 });
@@ -12307,7 +12307,9 @@ public class MessagesStorage extends BaseController {
             }
         }
 
-        logEditsFromStoredMessages(messages);
+        if (mode == ChatActivity.MODE_DEFAULT) {
+            logEditsFromStoredMessages(messages);
+        }
 
         boolean databaseInTransaction = false;
         SQLitePreparedStatement state_messages = null;

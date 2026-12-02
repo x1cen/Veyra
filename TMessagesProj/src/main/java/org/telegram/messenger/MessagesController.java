@@ -12798,16 +12798,72 @@ public class MessagesController extends BaseController implements NotificationCe
         }
     }
 
-    // Veyra "Sync with Telegram": drop everything held back locally and reload the real read state.
-    public void resyncReadStateFromServer() {
+    // Veyra "Sync with Telegram": drop everything held back locally and refetch the real read state of
+    // every loaded chat (plus the ones that had a local mark) straight from the server.
+    public void resyncReadStateFromServer(java.util.Collection<Long> extraDialogIds) {
         Utilities.stageQueue.postRunnable(() -> {
             deferredGhostReadTasks.clear();
             deferredGhostRepliesTasks.clear();
-            AndroidUtilities.runOnUIThread(() -> {
-                dialogs_read_inbox_max.clear();
-                loadDialogs(0, 0, 100, false);
-                loadDialogs(1, 0, 100, false);
-            });
+        });
+        AndroidUtilities.runOnUIThread(() -> {
+            java.util.LinkedHashSet<Long> ids = new java.util.LinkedHashSet<>();
+            if (extraDialogIds != null) {
+                ids.addAll(extraDialogIds);
+            }
+            for (int a = 0; a < dialogs_dict.size(); a++) {
+                ids.add(dialogs_dict.keyAt(a));
+            }
+            TLRPC.TL_messages_getPeerDialogs req = null;
+            for (Long did : ids) {
+                if (did == null || did == 0 || DialogObject.isEncryptedDialog(did) || DialogObject.isFolderDialogId(did)) {
+                    continue;
+                }
+                TLRPC.InputPeer inputPeer = getInputPeer(did);
+                if (inputPeer == null || inputPeer instanceof TLRPC.TL_inputPeerEmpty || inputPeer instanceof TLRPC.TL_inputPeerChannel && inputPeer.access_hash == 0) {
+                    continue;
+                }
+                dialogs_read_inbox_max.remove(did);
+                if (req == null) {
+                    req = new TLRPC.TL_messages_getPeerDialogs();
+                }
+                TLRPC.TL_inputDialogPeer inputDialogPeer = new TLRPC.TL_inputDialogPeer();
+                inputDialogPeer.peer = inputPeer;
+                req.peers.add(inputDialogPeer);
+                if (req.peers.size() >= 100) {
+                    sendResyncPeerDialogs(req);
+                    req = null;
+                }
+            }
+            if (req != null) {
+                sendResyncPeerDialogs(req);
+            }
+        });
+    }
+
+    private void sendResyncPeerDialogs(TLRPC.TL_messages_getPeerDialogs req) {
+        getConnectionsManager().sendRequest(req, (response, error) -> {
+            if (!(response instanceof TLRPC.TL_messages_peerDialogs)) {
+                return;
+            }
+            TLRPC.TL_messages_peerDialogs res = (TLRPC.TL_messages_peerDialogs) response;
+            // processLoadedDialogs works per folder, so split main list and archive
+            for (int folder = 0; folder <= 1; folder++) {
+                TLRPC.TL_messages_dialogs dialogs = new TLRPC.TL_messages_dialogs();
+                for (int a = 0; a < res.dialogs.size(); a++) {
+                    TLRPC.Dialog dialog = res.dialogs.get(a);
+                    if (dialog instanceof TLRPC.TL_dialogFolder || (dialog.folder_id == 1) != (folder == 1)) {
+                        continue;
+                    }
+                    dialogs.dialogs.add(dialog);
+                }
+                if (dialogs.dialogs.isEmpty()) {
+                    continue;
+                }
+                dialogs.messages.addAll(res.messages);
+                dialogs.users.addAll(res.users);
+                dialogs.chats.addAll(res.chats);
+                processLoadedDialogs(dialogs, null, null, folder, 0, dialogs.dialogs.size(), DIALOGS_LOAD_TYPE_UNKNOWN, false, false, false);
+            }
         });
     }
 

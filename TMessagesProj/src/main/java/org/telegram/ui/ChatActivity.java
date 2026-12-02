@@ -10991,7 +10991,7 @@ public class ChatActivity extends BaseFragment implements
             actionModeViews.add(actionMode.addItemWithWidth(delete, R.drawable.msg_delete, dp(48), LocaleController.getString(R.string.Delete)));
         }
         MessageObject activeSelected = getSingleActiveSelectedMessage();
-        actionMode.setItemVisibility(edit, activeSelected != null && activeSelected.canEditMessage(currentChat) ? View.VISIBLE : View.GONE);
+        actionMode.setItemVisibility(edit, !isReport() && activeSelected != null && activeSelected.canEditMessage(currentChat) ? View.VISIBLE : View.GONE);
         actionMode.setItemVisibility(copy, selectedMessagesCanCopyIds[0].size() + selectedMessagesCanCopyIds[1].size() != 0 ? View.VISIBLE : View.GONE);
         actionMode.setItemVisibility(star, selectedMessagesCanStarIds[0].size() + selectedMessagesCanStarIds[1].size() != 0 ? View.VISIBLE : View.GONE);
         actionMode.setItemVisibility(delete, cantDeleteMessagesCount == 0 ? View.VISIBLE : View.GONE);
@@ -20514,7 +20514,7 @@ public class ChatActivity extends BaseFragment implements
                         }
                     }
                 }
-                final boolean activeCanEdit = activeCount == 1 && activeMessage != null && activeMessage.canEditMessage(currentChat);
+                final boolean activeCanEdit = !isReport() && activeCount == 1 && activeMessage != null && activeMessage.canEditMessage(currentChat);
                 final int newEditVisibility = activeCanEdit ? View.VISIBLE : View.GONE;
                 if (actionsButtonsLayout != null) {
                     boolean allowChatActions = true;
@@ -48461,7 +48461,8 @@ public class ChatActivity extends BaseFragment implements
                 && org.veyra.client.VeyraUIConfig.editHistoryEnabled
                 && (org.veyra.client.VeyraEditHistoryManager.hasHistory(currentAccount, selectedObject.getDialogId(), selectedObject.getId())
                     || selectedObject.messageOwner != null && !selectedObject.isOutOwner() && !selectedObject.messageOwner.edit_hide
-                        && ((selectedObject.messageOwner.flags & TLRPC.MESSAGE_FLAG_EDITED) != 0 || selectedObject.messageOwner.edit_date != 0))) {
+                        && ((selectedObject.messageOwner.flags & TLRPC.MESSAGE_FLAG_EDITED) != 0 || selectedObject.messageOwner.edit_date != 0)
+                        && org.veyra.client.VeyraUIConfig.isHistoryInScope(currentAccount, selectedObject.getDialogId(), selectedObject.getFromChatId()))) {
             int historyIndex = options.indexOf(OPTION_DELETE);
             if (historyIndex < 0) {
                 historyIndex = options.size();
