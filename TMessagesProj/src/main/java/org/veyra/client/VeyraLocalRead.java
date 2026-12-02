@@ -96,13 +96,19 @@ public class VeyraLocalRead {
         if (m.isEmpty()) {
             return;
         }
-        Integer local = m.get(dialog.id);
+        long did = dialog.id;
+        if (did == 0 && dialog.peer != null) {
+            did = org.telegram.messenger.DialogObject.getPeerDialogId(dialog.peer);
+        }
+        Integer local = m.get(did);
         if (local == null) {
             return;
         }
-        if (dialog.read_inbox_max_id >= local) {
-            // the server caught up (receipt sent or read on another device)
-            m.remove(dialog.id);
+        if (dialog.read_inbox_max_id > local) {
+            // read further than our mark (receipt sent, or read on another device): the mark is obsolete.
+            // Equal values are not enough: the local database already stores our own mark, so a dialog
+            // loaded from cache always matches it and must not drop the mark.
+            m.remove(did);
             persist(account);
             return;
         }
@@ -110,6 +116,10 @@ public class VeyraLocalRead {
             dialog.read_inbox_max_id = dialog.top_message;
             dialog.unread_count = 0;
             dialog.unread_mark = false;
+        } else if (dialog.read_inbox_max_id < local) {
+            // newer messages arrived after the chat was read here: keep the read position, the count
+            // stays as the server reports it
+            dialog.read_inbox_max_id = local;
         }
     }
 
@@ -124,8 +134,9 @@ public class VeyraLocalRead {
             if (!UserConfig.getInstance(a).isClientActivated()) {
                 continue;
             }
+            java.util.ArrayList<Long> held = new java.util.ArrayList<>(map(a).keySet());
             clear(a);
-            org.telegram.messenger.MessagesController.getInstance(a).resyncReadStateFromServer();
+            org.telegram.messenger.MessagesController.getInstance(a).resyncReadStateFromServer(held);
         }
     }
 }
