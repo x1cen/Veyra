@@ -12261,6 +12261,35 @@ public class MessagesStorage extends BaseController {
 
     }
 
+    // Veyra: an edit can reach us without an edit update (history reload, getDifference after being offline).
+    // Compare every incoming edited message with the stored copy and keep the previous text in the edit log.
+    // VeyraEditHistoryManager.logEdit ignores a text that was already logged, so the live update path can't double up.
+    private void logEditsFromStoredMessages(ArrayList<TLRPC.Message> messages) {
+        if (messages == null || messages.isEmpty() || !org.veyra.client.VeyraUIConfig.editHistoryEnabled) {
+            return;
+        }
+        for (int i = 0, N = messages.size(); i < N; i++) {
+            TLRPC.Message message = messages.get(i);
+            if (message == null || message.id <= 0 || message.out || message.edit_hide
+                    || ((message.flags & TLRPC.MESSAGE_FLAG_EDITED) == 0 && message.edit_date == 0)) {
+                continue;
+            }
+            try {
+                final long did = MessageObject.getDialogId(message);
+                TLRPC.Message old = getMessageInternal(did, message.id);
+                if (old == null || old.out || TextUtils.equals(old.message, message.message)) {
+                    continue;
+                }
+                if (old.edit_date != 0 && message.edit_date != 0 && old.edit_date >= message.edit_date) {
+                    continue;
+                }
+                org.veyra.client.VeyraEditHistoryManager.logEdit(currentAccount, did, message.id, old.edit_date > 0 ? old.edit_date : old.date, old.message, old);
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+        }
+    }
+
     private void putMessagesInternal(ArrayList<TLRPC.Message> messages, boolean withTransaction, boolean doNotUpdateDialogDate, int downloadMask, boolean ifNoLastMessage, int mode, long threadMessageId) {
         if (messages != null) {
             ArrayList<TL_ephemeral.EphemeralMessage> ephemeralMessages = null;
@@ -12277,6 +12306,8 @@ public class MessagesStorage extends BaseController {
                 putEphemeralMessages(ephemeralMessages, withTransaction);
             }
         }
+
+        logEditsFromStoredMessages(messages);
 
         boolean databaseInTransaction = false;
         SQLitePreparedStatement state_messages = null;
