@@ -1,0 +1,195 @@
+# AGENTS.md — Read this before you touch anything
+
+Instructions for AI agents (and humans) working on **Veyra**. Read all of it before you start.
+These rules exist because breaking them has already cost builds or features.
+
+---
+
+## 1. What this repository is
+
+- **Veyra** is a privacy-focused fork of the official Telegram Android client.
+- Upstream is `https://github.com/TelegramMessenger/Telegram-Android` (branch `master`). The old `DrKLO/Telegram` address is obsolete. Do not use it.
+- Current base: see `APP_VERSION_NAME` / `APP_VERSION_CODE` in `gradle.properties` (13.4.0 / 7371 at the time of writing).
+- Application id: `org.veyra.messenger` (`APP_PACKAGE` in `gradle.properties`). The Java namespaces stay `org.telegram.*` as in upstream.
+- The only shipped flavor is **standalone**: module `TMessagesProj_AppStandalone`, task `assembleAfatStandalone`. `TMessagesProj_App`, `_AppHockeyApp`, `_AppHuawei` and `_AppTests` are upstream modules that we keep but don't ship.
+- The repository is public. License: GPL-2.0.
+
+## 2. Non-negotiable rules
+
+1. **Never lose a Veyra feature.** Every change, and every upstream merge above all, must keep all Veyra behavior working (inventory in §4). If upstream refactors code that Veyra hooks into, port the hook to the new code. Do not drop it.
+2. **Minimize the footprint in upstream files.** Put logic in `org.veyra.client.*` or in `Veyra*` classes. In upstream files, add only the smallest hook, written fully qualified (`org.veyra.client.VeyraGhost.shouldHideRead(...)`), plus a `// Veyra: ...` comment that explains why. This keeps upstream merges small and the hooks easy to find with `grep -rn "org.veyra\|Veyra:"`.
+3. **Don't push to `master`, and don't rewrite its history, without the maintainer's explicit permission for that push.** Work on the branch you were given. Permission for one push does not carry over to the next one.
+4. **Never commit secrets.** API ID/hash, keystore passwords, the Google API key and special user ids are injected by CI from repository secrets (see §7). The committed `google-services.json` files contain the placeholder `REDACTED_VEYRA_GOOGLE_SERVICES_KEY`, and that's intended. Keep it.
+5. **Don't create pull requests, issues or comments unless asked.** When you do comment on GitHub, end with the footer the session requires.
+6. **Report honestly.** If you could not build or run something, say so. Never claim a build passed without seeing it.
+7. **Don't add model names or AI identifiers to commits, code comments or PR text.**
+
+## 3. Repository layout (what matters)
+
+| Path | What |
+|---|---|
+| `TMessagesProj/src/main/java/org/veyra/client/` | Veyra core logic (ghost mode, scopes, anti-delete, edit history, local read state, updater, identity, database, ...) |
+| `TMessagesProj/src/main/java/org/telegram/ui/Veyra*.java` | Veyra screens: `VeyraSettingsActivity`, `VeyraSettingsBaseActivity`, `VeyraSettingsRow`, `VeyraScopeSettingsActivity`, `VeyraIncludedChatsActivity`, `VeyraMessageHistoryActivity` |
+| `TMessagesProj/src/main/java/org/telegram/ui/Components/VeyraUpdate*.java` | In-app updater UI (sheet + side-menu button) |
+| `TMessagesProj_AppStandalone/` | Shipped app module. Its `ApplicationLoaderImpl` wires the Veyra updater; its `build.gradle` holds ABI splits and the `veyra_build` resource |
+| `buildSrc/.../TelegramBuildAppPlugin.kt` | Upstream plugin. Sets APK names and version codes. Veyra extended it for per-ABI split outputs |
+| `.github/workflows/veyra-build.yml` | Build, sign and release (manual `workflow_dispatch`) |
+| `.github/workflows/upstream-sync.yml` | Every 6 h: mirrors upstream into branch `upstream`, merges it into `master` and triggers a release on a new version |
+
+Upstream files with the most Veyra hooks (merge carefully): `MessagesController`, `MessagesStorage`, `ChatActivity`, `ConnectionsManager`, `SecretChatHelper`, `LoginActivity`, `ChatActivityEnterView`, `ProfileActivity`, `DialogsActivity`, `PhotoViewer`, `SettingsActivity`, `AlertsCreator`, `SendMessagesHelper`, `MediaController`, `MessageObject`, `FileLoadOperation`, `DialogCellTags`, `FilterTabsView`.
+Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessagesProj_AppStandalone/src` for the current list.
+
+## 4. Veyra feature inventory (must keep working)
+
+**Ghost mode** (`VeyraGhost`, settings section *Ghost Mode*)
+- Requests are intercepted in `ConnectionsManager.sendRequestInternal`, covering:
+  - read history (`messages.readHistory`, `channels.readHistory`, encrypted, `readDiscussion`, `readSavedHistory`);
+  - typing actions;
+  - online status;
+  - story views;
+  - channel views.
+- `MessagesController.completeReadTask` holds back read receipts. Deferred tasks are kept for "mark as read on reply".
+- `allowSendReadOnce(did)` opens a short window for explicit user actions.
+- `prepareMarkAllRead(did)` is used by **Mark all as read**. It sends receipts, unless *Mark All as Read Stays Local* is on: then the receipt is forced local even with ghost mode off, and mentions are only cleared on the device.
+- Always open the window **before** `markAllTopicsAsRead` (forum topics are marked asynchronously).
+
+**Local read state** (`VeyraLocalRead`)
+- Chats read while a receipt was held back are remembered per account (SharedPreferences `veyra_local_read`).
+- `apply()` re-applies the mark to every dialog loaded from the server or the cache, in `processLoadedDialogs` and `processDialogsUpdate`.
+- A mark is dropped only when the receipt is really sent, or when the server/cache value is **strictly greater**. The local DB already stores our own mark, so "equal" must not drop it.
+- *Sync with Telegram* calls `MessagesController.resyncReadStateFromServer()`. It refetches via `messages.getPeerDialogs`. Never use `loadDialogs()` for this: it continues pagination from a stored offset.
+
+**Scopes** (`VeyraScope`: `GHOST_READ`, `ANTI_DELETE`, `HISTORY`)
+- Per-feature chat-type options and per-chat overrides; UI in `VeyraScopeSettingsActivity`.
+- Anti-delete and edit history start with *Limit Scope* on and their default chat types ticked.
+- Their settings rows are toggles that open the scope when tapped while enabled.
+
+**Anti-delete** (`VeyraAntiDelete`, `VeyraUIConfig.antiDeleteEnabled` + scope)
+- Deleted messages are kept locally (`MessageObject.isDeleted()`).
+- Kept messages must not block edit/reply/share for other selected messages, and they are skipped when forwarding (`ChatActivity.getSingleActiveSelectedMessage`).
+
+**Edit history** (`VeyraEditHistoryManager`, own SQLite DB)
+- Edits are logged from live updates and from `MessagesStorage.logEditsFromStoredMessages`. The second path compares incoming edited messages with the stored copy and covers edits received via getDifference or a history reload.
+- The "Edit History" context-menu entry is added once at the end of `ChatActivity.fillMessageMenu` (before Delete). It respects the scope.
+- Reaction history is part of the same feature.
+
+**Privacy / identity**
+- `VeyraFakeIdentity`: per-account device model, system version, app version, language and fingerprint in `ConnectionsManager`.
+- Per-account custom API ID/hash: `VeyraUIConfig.getApiId/getApiHash`.
+- Also: hide phone number (`SettingsActivity`, `ProfileActivity`), 8-digit passcode PINs (`PasscodeActivity`), secret-chat request handling (`VeyraSecretChatRequests`), secret media export.
+
+**Ads / limits**
+- `getSponsoredMessages` and `help.getPromoData` are answered locally with empty results in `ConnectionsManager`.
+- Promo dialog disabled in `MessagesController`.
+- `lockFiltersInternal()` is intentionally a no-op.
+- Folder limits use the premium values (`FilterCreateActivity`, `FiltersSetupActivity`).
+- Folder tags also show for folders without a picked colour (`DialogCellTags`).
+
+**UI / behaviour**
+- Veyra settings hub, reached from `SettingsActivity`.
+- Bottom filter tabs option (`VeyraUIConfig.bottomFilterTabs`). Filter tabs use `WRAP_CONTENT` height as upstream does.
+- Confirm before sending media (`VeyraMediaConfirm`), ask before calling, ignore blocked users in groups, message filter, forwarder, QR helper.
+- Download speed boost (`FileLoadOperation`).
+- Storage explorer and Veyra database statistics (`VeyraStorageExplorerActivity`, `VeyraDatabase`).
+- No watermark on round video messages. It was removed on purpose: do not bring it back.
+
+**In-app updater** (`VeyraUpdater`, see §7.3)
+- Updates come from this repository's GitHub releases, never from Telegram's `help.getAppUpdate`, which only knows the official app and would offer the official APK.
+
+## 5. Coding conventions
+
+- Java 17 source level, Android `minSdk 23`, `targetSdk 36`. Guard newer APIs with `Build.VERSION.SDK_INT` checks.
+- Veyra UI text is plain English string literals in Veyra classes. Do **not** add Veyra strings to upstream `res/values/strings.xml`: it conflicts on every upstream merge.
+- Put Veyra preferences in Veyra-specific SharedPreferences, not in upstream preference keys.
+- Threads:
+  - `MessagesController` read/dialog logic runs on `Utilities.stageQueue`;
+  - storage runs on `MessagesStorage.getStorageQueue()`;
+  - UI work goes through `AndroidUtilities.runOnUIThread`.
+  - Respect them. Never do network I/O on the UI thread.
+- Upstream 13.4.0 moved many `MessagesController` server-config fields into `MessagesController.config` (`AppGlobalConfig`, values read with `.get()`). New code must use `getMessagesController().config.<name>.get()`.
+- When you add an upstream hook, keep the upstream code path intact for the "feature off" case.
+- Don't reformat or reorder upstream code you didn't need to change.
+
+## 6. Upstream sync & merge conflicts
+
+- `upstream-sync.yml` merges upstream into `master` automatically (merge, never rebase). On a conflict it opens an issue and does nothing else; on a new version it triggers a release build.
+- **Expect `master` to move under you.** Fetch before you push.
+- Resolving a conflict by hand:
+  1. Merge upstream (`git fetch https://github.com/TelegramMessenger/Telegram-Android.git master`) into `master`. Never rebase `master`.
+  2. In every conflicted file, take upstream's new structure, then re-apply each Veyra hook (§4).
+  3. If upstream deletes a file Veyra had modified, find where the code moved and port the hook. Accept the deletion only when the feature is intentionally gone.
+  4. Keep `APP_PACKAGE=org.veyra.messenger`. Take upstream's `APP_VERSION_CODE` / `APP_VERSION_NAME`.
+  5. Update the version defaults in `veyra-build.yml` (`veyra-version` default, run-name, `VERSION_NAME`, release text) and the version badge in `README.md`.
+  6. Verify nothing Veyra-specific was lost. For each file Veyra changed relative to the merge base, check that the lines Veyra added are still present; justify every line that is missing.
+  7. Watch for build-system changes (AGP, Gradle properties, the `buildSrc` plugin). Example: AGP 9 removed `android.defaults.buildfeatures.buildconfig` and fails the build if that line is present.
+- Upstream commits never touch `.github/workflows`, which is why `GITHUB_TOKEN` can push the merge. Keep it that way: don't move Veyra logic into files upstream owns when a Veyra file will do.
+
+## 7. Build, CI, releases
+
+### 7.1 Build
+- Toolchain: JDK 21, Gradle wrapper 9.x (`gradle/wrapper/gradle-wrapper.properties`; always build with `./gradlew`), AGP 9.x (`build.gradle`, `buildSrc/build.gradle.kts`), NDK `27.2.12479018`, CMake `3.22.1`.
+- Local build: `./gradlew :TMessagesProj_AppStandalone:assembleAfatStandaloneRelease` (needs `local.properties` with `sdk.dir` / `cmake.dir`).
+- ABI handling (`TMessagesProj_AppStandalone/build.gradle` + `TelegramBuildAppPlugin.kt`):
+  - `TARGET_ARCH=all|auto` → split APKs `app-arm64-v8a.apk`, `app-armeabi-v7a.apk`, `app-x86_64.apk` plus `app-universal.apk`.
+  - `TARGET_ARCH=arm64-v8a,armeabi-v7a` → those two plus universal.
+  - A single ABI → one `app.apk`.
+  - Version code = `APP_VERSION_CODE * 10 + digit`. Split digits: armeabi-v7a 1, x86 2, x86_64 8, arm64-v8a 9. Unsplit/universal outputs use the flavor digit (afat 9).
+- `buildFeatures.resValues = true` is required in the app module (AGP 9 turns it off by default); it carries `veyra_build`.
+
+### 7.2 CI (`veyra-build.yml`)
+- Runs only on manual `workflow_dispatch`. Pushing doesn't build. Builds are started by the maintainer.
+- Branch `master` (or `main` / `veyra`) builds all ABIs and a stable release. Other branches build arm64 previews marked pre-release.
+- Secrets injected at build time (via `sed` into `BuildVars.java` / `google-services.json`):
+  - `APP_ID` / `APP_HASH`;
+  - `GOOGLE_API_KEY`;
+  - `DEVELOPER_USER_ID`, `SPECIAL_TITLE_USER_ID`, `SPECIAL_TITLE_TEXT`;
+  - keystore: `VEYRA_KEYSTORE_BASE64`, `VEYRA_RELEASE_*`.
+- Signing mode **Korben Dallas** uses the Veyra keystore. **Multipass** uses the repo's default keystore; such APKs can't update a Veyra-signed install.
+- Release:
+  - Tag: `v<version>`.
+  - Assets: `Veyra.<version>-<abi>.apk`, `Veyra.<version>-universal.apk`, `SHA256SUMS.txt`.
+  - The body starts with `<!-- veyra-build: <run_number> -->`.
+
+### 7.3 Updater contract (don't break it)
+- `VeyraUpdater` reads `https://api.github.com/repos/x1cen/Veyra/releases`. A release is newer if its tag version is higher, or the version is equal and its `veyra-build` marker is higher than the installed `veyra_build` resource (= `VEYRA_BUILD_NUMBER` = `github.run_number`).
+- If you rename assets, the tag format, the `SHA256SUMS.txt` name or the marker, update `VeyraUpdater.pickRelease` in the same change.
+- Before installing, the downloaded APK is verified: SHA-256 from `SHA256SUMS.txt`, same package name, same signing key.
+- The standalone `ApplicationLoaderImpl.isCustomUpdate()` must stay `true`.
+
+## 8. Verifying changes
+
+- Cloud agent containers usually have **no Android SDK**, so you can't run a full Gradle build there. Still do the following:
+  - **Parse check** (catches syntax errors):
+    `javac -XDshould-stop.ifNoError=PARSE -XDshould-stop.ifError=PARSE -proc:none -d /tmp/out <files>`
+  - For new self-contained classes, type-check against small stubs of the Android/Telegram classes they use.
+  - Check that every new reference resolves: grep for the field/method, and confirm it is not one of the fields moved into `config` (§5).
+  - Re-read your diff of every upstream file, and check that existing Veyra hooks around it are untouched.
+- If a CI build fails, read the job log (`gh api repos/x1cen/Veyra/actions/runs/<id>/jobs`, then the job's logs) and fix the root cause. Don't disable checks.
+- Say clearly in your report what was verified, and how.
+
+## 9. Git
+
+- Commit messages: conventional style (`feat(scope): ...`, `fix: ...`, `build: ...`, `chore(upstream): ...`). Explain *why* in the body.
+- Never force-push shared branches; never rewrite `master`.
+- If a push is rejected because the remote moved, fetch and merge, then push again.
+- Don't commit build outputs, `local.properties`, keystores or real secrets.
+
+## 10. Known pitfalls
+
+- `loadDialogs(folder, 0, n, false)` continues from stored offsets; it does not reload from the top.
+- A dialog loaded from the local DB already contains locally applied read state. Don't treat "equal to our mark" as "server caught up".
+- `fillMessageMenu` has many branches per message type. Add cross-cutting menu entries once, at the end, guarded against duplicates.
+- Large upstream files (`ChatActivity` ~48k lines, `MessagesController`, `MessagesStorage`): edit by unique anchors, never by line number. Re-check brace balance after edits.
+- Option ids in `ChatActivity` (`OPTION_*`) can collide with new upstream ids after a merge. Veyra's `OPTION_VIEW_RAW` was renumbered to 120 when upstream took 119.
+- Gradle build cache: values that change every CI run (like the build number) belong in the small app module (`resValue`), not in a `TMessagesProj` `BuildConfig` constant, which would force a full recompile.
+- `shrinkResources` is on for release builds. Resources read via `getIdentifier` need a `tools:keep` entry (`res/raw/veyra_keep.xml`).
+
+## 11. Before you finish — checklist
+
+- [ ] All Veyra features in §4 still work, or the change was explicitly requested.
+- [ ] Upstream files touched only with minimal, fully qualified, commented hooks.
+- [ ] No secrets, no model identifiers, no stray build files committed.
+- [ ] Parse/type checks run on all changed Java files; you stated what could not be verified.
+- [ ] Workflow defaults, README and updater contract still consistent if versions, assets or release format changed.
+- [ ] Pushed only to the allowed branch; `master` only with explicit permission.
+- [ ] Your final report states plainly what changed, what was verified, and what remains open.
