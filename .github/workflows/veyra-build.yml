@@ -58,8 +58,10 @@ jobs:
             CCACHE_COMPRESS: "1"
             CCACHE_COMPRESSLEVEL: "1"
             # GRADLE_OPTS is the small launcher JVM only; the build daemon's heap/GC are set on the gradlew
-            # command line (org.gradle.jvmargs) in "Build APK".
-            GRADLE_OPTS: "-Dorg.gradle.parallel=true -Dorg.gradle.caching=true -Dorg.gradle.configureondemand=true -Dorg.gradle.daemon=true -Xmx512m"
+            # command line (org.gradle.jvmargs) in "Build APK". Parallel/build cache come from the gradlew flags.
+            # Never turn configure-on-demand on: since 13.4.0 media3 is an included build, and with it the
+            # included build's plugins (kotlin compose) are not found. gradle.properties keeps it false.
+            GRADLE_OPTS: "-Xmx512m"
             # Native debug symbol tables are only used for Play bundles; skipping them saves the extract/merge tasks.
             VEYRA_NATIVE_DEBUG_SYMBOLS: NONE
             CMAKE_BUILD_PARALLEL_LEVEL: "4"
@@ -220,6 +222,7 @@ jobs:
                         --max-workers=4 \
                         --no-configuration-cache \
                         --console=plain \
+                        --stacktrace \
                         "-Dorg.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:ReservedCodeCacheSize=512m -Dfile.encoding=UTF-8"
 
             -   name: ccache stats
