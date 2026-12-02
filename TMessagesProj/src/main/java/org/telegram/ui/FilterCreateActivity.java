@@ -695,7 +695,7 @@ public class FilterCreateActivity extends BaseFragment {
                 }
             }
 
-            final int maxCount = getMessagesController().dialogFiltersChatsLimitPremium;
+            final int maxCount = getMessagesController().config.dialogFiltersChatsLimitPremium.get();
             if (peers.size() > maxCount) {
                 showDialog(new LimitReachedBottomSheet(this, getContext(), LimitReachedBottomSheet.TYPE_CHATS_IN_FOLDER, currentAccount, null));
                 return;
