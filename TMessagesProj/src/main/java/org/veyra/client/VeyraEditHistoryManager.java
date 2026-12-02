@@ -603,6 +603,56 @@ public final class VeyraEditHistoryManager {
         }
     }
 
+    // Per-dialog usage for the Storage screen: dialogId -> {edit count, edit bytes, reaction count}.
+    public static java.util.HashMap<Long, long[]> getDialogUsage(int account) {
+        java.util.HashMap<Long, long[]> result = new java.util.HashMap<>();
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        if (!hasAnyHistory(acc)) {
+            return result;
+        }
+        String[] args = new String[]{String.valueOf(acc)};
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getHelper(acc).getReadableDatabase();
+            c = db.rawQuery("SELECT dialog_id, COUNT(*), SUM(IFNULL(LENGTH(text), 0) + IFNULL(LENGTH(data), 0)) FROM " + TABLE_NAME + " WHERE account = ? GROUP BY dialog_id", args);
+            while (c != null && c.moveToNext()) {
+                long[] v = result.get(c.getLong(0));
+                if (v == null) result.put(c.getLong(0), v = new long[3]);
+                v[0] += c.getLong(1);
+                v[1] += c.getLong(2);
+            }
+            if (c != null) c.close();
+            c = db.rawQuery("SELECT dialog_id, COUNT(*) FROM " + REACTION_TABLE_NAME + " WHERE account = ? GROUP BY dialog_id", args);
+            while (c != null && c.moveToNext()) {
+                long[] v = result.get(c.getLong(0));
+                if (v == null) result.put(c.getLong(0), v = new long[3]);
+                v[2] += c.getLong(1);
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        } finally {
+            if (c != null) c.close();
+        }
+        return result;
+    }
+
+    // Returns freed pages to the file system after per-dialog deletes.
+    public static void compact(int account) {
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        try {
+            java.io.File f = getDatabaseFile(acc);
+            if (f == null || !f.exists()) return;
+            SQLiteDatabase db = getHelper(acc).getWritableDatabase();
+            try {
+                Cursor c = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null);
+                if (c != null) c.close();
+            } catch (Throwable ignored) {}
+            db.execSQL("VACUUM");
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
     /** Clear only edit history (message edits). */
     public static void clearAllEdits() {
         clearAllEdits(ACCOUNT_ANY);

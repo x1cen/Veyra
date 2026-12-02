@@ -29,7 +29,7 @@ These rules exist because breaking them has already cost builds or features.
 | Path | What |
 |---|---|
 | `TMessagesProj/src/main/java/org/veyra/client/` | Veyra core logic (ghost mode, scopes, anti-delete, edit history, local read state, updater, identity, database, ...) |
-| `TMessagesProj/src/main/java/org/telegram/ui/Veyra*.java` | Veyra screens: `VeyraSettingsActivity`, `VeyraSettingsBaseActivity`, `VeyraSettingsRow`, `VeyraScopeSettingsActivity`, `VeyraIncludedChatsActivity`, `VeyraMessageHistoryActivity` |
+| `TMessagesProj/src/main/java/org/telegram/ui/Veyra*.java` | Veyra screens: `VeyraSettingsActivity`, `VeyraSettingsBaseActivity`, `VeyraSettingsRow`, `VeyraScopeSettingsActivity`, `VeyraIncludedChatsActivity`, `VeyraMessageHistoryActivity`, `VeyraStorageActivity` |
 | `TMessagesProj/src/main/java/org/telegram/ui/Components/VeyraUpdate*.java` | In-app updater UI (sheet + side-menu button) |
 | `TMessagesProj_AppStandalone/` | Shipped app module. Its `ApplicationLoaderImpl` wires the Veyra updater; its `build.gradle` holds ABI splits and the `veyra_build` resource |
 | `buildSrc/.../TelegramBuildAppPlugin.kt` | Upstream plugin. Sets APK names and version codes. Veyra extended it for per-ABI split outputs |
@@ -90,7 +90,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - Bottom filter tabs option (`VeyraUIConfig.bottomFilterTabs`). Filter tabs use `WRAP_CONTENT` height as upstream does.
 - Confirm before sending media (`VeyraMediaConfirm`), ask before calling, ignore blocked users in groups, message filter, forwarder, QR helper.
 - Download speed boost (`FileLoadOperation`).
-- Storage explorer and Veyra database statistics (`VeyraStorageExplorerActivity`, `VeyraDatabase`).
+- Storage explorer (`VeyraStorageExplorerActivity`) and the Veyra Storage manager (`VeyraStorageActivity`, data from `VeyraDatabase.calculateDetailedStats`). It shows each category (kept deleted messages, their media, edit history, reaction history) and each chat, and each can be cleared on its own.
 - No watermark on round video messages. It was removed on purpose: do not bring it back.
 
 **In-app updater** (`VeyraUpdater`, see Section 7.3)
