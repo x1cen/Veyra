@@ -189,6 +189,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - Large upstream files (`ChatActivity` ~48k lines, `MessagesController`, `MessagesStorage`): edit by unique anchors, never by line number. Re-check brace balance after edits.
 - Option ids in `ChatActivity` (`OPTION_*`) can collide with new upstream ids after a merge. Veyra's `OPTION_VIEW_RAW` was renumbered to 120 when upstream took 119.
 - Gradle build cache: values that change every CI run (like the build number) belong in the small app module (`resValue`), not in a `TMessagesProj` `BuildConfig` constant, which would force a full recompile.
+- Never enable Gradle configure-on-demand (`org.gradle.configureondemand`, also not via `GRADLE_OPTS`). Since 13.4.0, media3 (`TMessagesProj_Modules/media`) is an included build, and with configure-on-demand the build fails with "Plugin org.jetbrains.kotlin.plugin.compose was not found".
 - `shrinkResources` is on for release builds. Resources read via `getIdentifier` need a `tools:keep` entry (`res/raw/veyra_keep.xml`).
 
 ## 11. Before you finish — checklist
