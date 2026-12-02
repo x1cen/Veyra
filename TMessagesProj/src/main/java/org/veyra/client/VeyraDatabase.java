@@ -691,6 +691,11 @@ public final class VeyraDatabase {
     }
 
     public static void purgeAntiDeletedMessages(final int account, final long specificDialogId, final Runnable onComplete) {
+        purgeAntiDeletedMessages(account, specificDialogId, true, onComplete);
+    }
+
+    // alsoHistory = false keeps the edit and reaction history (Storage screen clears those separately).
+    public static void purgeAntiDeletedMessages(final int account, final long specificDialogId, final boolean alsoHistory, final Runnable onComplete) {
         MessagesStorage storage = MessagesStorage.getInstance(account);
         storage.getStorageQueue().postRunnable(() -> {
             SQLiteDatabase db = storage.getDatabase();
@@ -781,10 +786,14 @@ public final class VeyraDatabase {
 
             if (specificDialogId != 0) {
                 vDb.deleteForDialog(specificDialogId);
-                VeyraEditHistoryManager.clearDialog(account, specificDialogId);
+                if (alsoHistory) {
+                    VeyraEditHistoryManager.clearDialog(account, specificDialogId);
+                }
             } else {
                 VeyraAntiDelete.clearAll(account);
-                VeyraEditHistoryManager.clearAll(account);
+                if (alsoHistory) {
+                    VeyraEditHistoryManager.clearAll(account);
+                }
             }
 
             // When clearing the whole Veyra database from Settings, also clean any peer-deleted dialogs
@@ -978,6 +987,193 @@ public final class VeyraDatabase {
         }
     }
 
+    // Media files that belong to messages kept by anti-delete (deduplicated, existing files only).
+    // onlyDialogId == 0 collects every dialog. Runs on the account's storage queue.
+    private static ArrayList<File> collectKeptMediaFiles(int account, long onlyDialogId) {
+        return collectKeptMediaFiles(account, onlyDialogId, null);
+    }
+
+    private static ArrayList<File> collectKeptMediaFiles(int account, long onlyDialogId, LongSparseArray<ArrayList<Integer>> preloaded) {
+        VeyraDatabase vDb = getInstance(account);
+        ArrayList<File> collected = new ArrayList<>();
+        LongSparseArray<ArrayList<Integer>> deletedByDialog = preloaded != null ? preloaded : vDb.getAllDeletedMessages();
+        SQLiteDatabase mainDb = MessagesStorage.getInstance(account).getDatabase();
+        SQLiteDatabase vSqliteDb = vDb.getDatabase();
+        if (deletedByDialog != null && mainDb != null) {
+            for (int a = 0; a < deletedByDialog.size(); a++) {
+                long did = deletedByDialog.keyAt(a);
+                if (onlyDialogId != 0 && did != onlyDialogId && did != -onlyDialogId) continue;
+                ArrayList<Integer> mids = deletedByDialog.valueAt(a);
+                if (mids == null || mids.isEmpty()) continue;
+                for (int start = 0; start < mids.size(); start += 500) {
+                    int end = Math.min(mids.size(), start + 500);
+                    String ids = TextUtils.join(",", mids.subList(start, end));
+                    vDb.collectMediaFilesFromDbQuery(mainDb, String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did), collected);
+                }
+            }
+        }
+        if (vSqliteDb != null) {
+            String sql = onlyDialogId != 0
+                    ? String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND (uid = %d OR uid = %d)", onlyDialogId, -onlyDialogId)
+                    : "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL";
+            vDb.collectMediaFilesFromDbQuery(vSqliteDb, sql, collected);
+        }
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        ArrayList<File> result = new ArrayList<>();
+        for (int i = 0; i < collected.size(); i++) {
+            File f = collected.get(i);
+            if (f == null || !f.exists() || !f.isFile()) continue;
+            String key;
+            try {
+                key = f.getCanonicalPath();
+            } catch (Throwable t) {
+                key = f.getAbsolutePath();
+            }
+            if (seen.add(key)) {
+                result.add(f);
+            }
+        }
+        return result;
+    }
+
+    // Deletes only the media files of messages kept by anti-delete; the messages themselves stay.
+    public static void deleteKeptMedia(final int account, final long onlyDialogId, final Runnable onComplete) {
+        MessagesStorage.getInstance(account).getStorageQueue().postRunnable(() -> {
+            try {
+                deleteCollectedFiles(collectKeptMediaFiles(account, onlyDialogId));
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_ALL);
+                if (onComplete != null) onComplete.run();
+            });
+        });
+    }
+
+    // Per-chat usage for the Storage screen. Keys are the dialog ids as stored (sign not normalized).
+    public static final class DialogUsage {
+        public final long dialogId;
+        public int deletedCount;
+        public int mediaFiles;
+        public long mediaBytes;
+        public long deletedDbBytes;
+        public int editCount;
+        public long editBytes;
+        public int reactionCount;
+
+        public DialogUsage(long dialogId) {
+            this.dialogId = dialogId;
+        }
+
+        public long totalBytes() {
+            return mediaBytes + deletedDbBytes + editBytes;
+        }
+    }
+
+    public static final class DetailedStats {
+        public final StorageStats totals;
+        public final ArrayList<DialogUsage> dialogs;
+        public final int deletedCount;
+        public final int mediaFiles;
+        public final int editCount;
+        public final long editBytes;
+        public final int reactionCount;
+
+        DetailedStats(StorageStats totals, ArrayList<DialogUsage> dialogs) {
+            this.totals = totals;
+            this.dialogs = dialogs;
+            int d = 0, m = 0, e = 0, r = 0;
+            long eb = 0;
+            for (int i = 0; i < dialogs.size(); i++) {
+                DialogUsage u = dialogs.get(i);
+                d += u.deletedCount;
+                m += u.mediaFiles;
+                e += u.editCount;
+                eb += u.editBytes;
+                r += u.reactionCount;
+            }
+            deletedCount = d;
+            mediaFiles = m;
+            editCount = e;
+            editBytes = eb;
+            reactionCount = r;
+        }
+    }
+
+    public static DetailedStats calculateDetailedStatsSync(int account) {
+        StorageStats totals = calculateStorageStatsSync(account);
+        java.util.HashMap<Long, DialogUsage> map = new java.util.HashMap<>();
+        try {
+            VeyraDatabase vDb = getInstance(account);
+            LongSparseArray<ArrayList<Integer>> deletedByDialog = vDb.getAllDeletedMessages();
+            if (deletedByDialog != null) {
+                for (int a = 0; a < deletedByDialog.size(); a++) {
+                    long did = deletedByDialog.keyAt(a);
+                    ArrayList<Integer> mids = deletedByDialog.valueAt(a);
+                    if (mids == null || mids.isEmpty()) continue;
+                    DialogUsage u = usage(map, did);
+                    u.deletedCount += mids.size();
+                    for (File f : collectKeptMediaFiles(account, did, deletedByDialog)) {
+                        u.mediaFiles++;
+                        u.mediaBytes += f.length();
+                    }
+                }
+            }
+            SQLiteDatabase vSqliteDb = vDb.getDatabase();
+            if (vSqliteDb != null) {
+                SQLiteCursor c = null;
+                try {
+                    c = vSqliteDb.queryFinalized("SELECT uid, SUM(LENGTH(data)) FROM veyra_deleted_messages GROUP BY uid");
+                    while (c.next()) {
+                        DialogUsage u = map.get(c.longValue(0));
+                        if (u != null) {
+                            u.deletedDbBytes += c.longValue(1);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (c != null) c.dispose();
+                }
+            }
+            java.util.HashMap<Long, long[]> history = VeyraEditHistoryManager.getDialogUsage(account);
+            for (java.util.Map.Entry<Long, long[]> entry : history.entrySet()) {
+                long did = entry.getKey();
+                DialogUsage u = map.containsKey(did) ? map.get(did) : map.containsKey(-did) ? map.get(-did) : usage(map, did);
+                long[] v = entry.getValue();
+                u.editCount += (int) v[0];
+                u.editBytes += v[1];
+                u.reactionCount += (int) v[2];
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        ArrayList<DialogUsage> list = new ArrayList<>(map.values());
+        Collections.sort(list, (x, y) -> {
+            int cmp = Long.compare(y.totalBytes(), x.totalBytes());
+            if (cmp != 0) return cmp;
+            return Integer.compare(y.deletedCount + y.editCount + y.reactionCount, x.deletedCount + x.editCount + x.reactionCount);
+        });
+        return new DetailedStats(totals, list);
+    }
+
+    private static DialogUsage usage(java.util.HashMap<Long, DialogUsage> map, long did) {
+        DialogUsage u = map.get(did);
+        if (u == null) {
+            u = new DialogUsage(did);
+            map.put(did, u);
+        }
+        return u;
+    }
+
+    public static void calculateDetailedStats(int account, org.telegram.messenger.Utilities.Callback<DetailedStats> callback) {
+        if (callback == null) return;
+        MessagesStorage.getInstance(account).getStorageQueue().postRunnable(() -> {
+            DetailedStats stats = calculateDetailedStatsSync(account);
+            AndroidUtilities.runOnUIThread(() -> callback.run(stats));
+        });
+    }
+
     public static StorageStats calculateStorageStatsSync(int account) {
         if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) {
             return new StorageStats(account, 0L, 0L, 0L, null);
@@ -989,31 +1185,7 @@ public final class VeyraDatabase {
         LinkedHashSet<String> uniqueMediaPaths = new LinkedHashSet<>();
         long mediaBytes = 0L;
         try {
-            ArrayList<File> collected = new ArrayList<>();
-            LongSparseArray<ArrayList<Integer>> deletedByDialog = vDb.getAllDeletedMessages();
-            SQLiteDatabase mainDb = MessagesStorage.getInstance(account).getDatabase();
-            SQLiteDatabase vSqliteDb = vDb.getDatabase();
-
-            if (deletedByDialog != null && deletedByDialog.size() > 0 && mainDb != null) {
-                for (int a = 0; a < deletedByDialog.size(); a++) {
-                    long did = deletedByDialog.keyAt(a);
-                    ArrayList<Integer> mids = deletedByDialog.valueAt(a);
-                    if (mids == null || mids.isEmpty()) continue;
-                    for (int start = 0; start < mids.size(); start += 500) {
-                        int end = Math.min(mids.size(), start + 500);
-                        String ids = TextUtils.join(",", mids.subList(start, end));
-                        vDb.collectMediaFilesFromDbQuery(mainDb, String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did), collected);
-                    }
-                }
-            }
-            if (vSqliteDb != null) {
-                vDb.collectMediaFilesFromDbQuery(vSqliteDb, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL", collected);
-            }
-            for (int i = 0; i < collected.size(); i++) {
-                File f = collected.get(i);
-                if (f == null || !f.exists() || !f.isFile()) {
-                    continue;
-                }
+            for (File f : collectKeptMediaFiles(account, 0)) {
                 String key;
                 try {
                     key = f.getCanonicalPath();

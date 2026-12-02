@@ -458,7 +458,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
 
         r.add(VeyraSettingsRow.header("Storage"));
         r.add(VeyraSettingsRow.detail(
-                "Veyra Database Size",
+                "Manage Veyra Storage",
                 () -> {
                     if (cachedStorageStats == null) {
                         return "Calculating...";
@@ -472,7 +472,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                     return AndroidUtilities.formatFileSize(cachedStorageStats.totalBytes);
                 },
                 true,
-                this::showVeyraStorageBreakdownDialog
+                () -> presentFragment(new VeyraStorageActivity())
         ));
         r.add(VeyraSettingsRow.button(
                 "Clear Veyra Database",
@@ -485,41 +485,6 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
 
     public static long getVeyraDataSize(int account) {
         return VeyraDatabase.calculateStorageStatsSync(account).totalBytes;
-    }
-
-    private void showVeyraStorageBreakdownDialog() {
-        if (getParentActivity() == null) return;
-        if (cachedStorageStats == null) {
-            refreshStorageStats();
-            return;
-        }
-        StringBuilder sb = new StringBuilder();
-        sb.append("Anti-Delete DB: ").append(AndroidUtilities.formatFileSize(cachedStorageStats.antiDeleteDbBytes)).append('\n');
-        sb.append("Edit & Reaction History: ").append(AndroidUtilities.formatFileSize(cachedStorageStats.editHistoryDbBytes)).append('\n');
-        sb.append("Saved Deleted Media: ").append(AndroidUtilities.formatFileSize(cachedStorageStats.mediaBytes)).append('\n');
-        sb.append("This Account Total: ").append(AndroidUtilities.formatFileSize(cachedStorageStats.totalBytes));
-
-        if (UserConfig.getActivatedAccountsCount() > 1 && cachedAllAccountsStats != null) {
-            sb.append("\n\nAll Accounts:\n");
-            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                if (!UserConfig.getInstance(a).isClientActivated()) continue;
-                VeyraDatabase.StorageStats st = cachedAllAccountsStats.perAccount[a];
-                if (st == null) continue;
-                TLRPC.User u = UserConfig.getInstance(a).getCurrentUser();
-                String label = u != null ? UserObject.getUserName(u) : ("Account " + (a + 1));
-                if (a == currentAccount) {
-                    label += " (Current)";
-                }
-                sb.append("• ").append(label).append(": ").append(AndroidUtilities.formatFileSize(st.totalBytes)).append('\n');
-            }
-            sb.append("Total (All Accounts): ").append(AndroidUtilities.formatFileSize(cachedAllAccountsStats.totalBytes));
-        }
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle("Veyra Database Size");
-        builder.setMessage(sb.toString());
-        builder.setPositiveButton("OK", null);
-        showDialog(builder.create());
     }
 
     private void showClearVeyraDatabaseAlert() {
