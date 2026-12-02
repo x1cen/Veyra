@@ -8,6 +8,8 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.method.LinkMovementMethod;
 import android.text.style.BackgroundColorSpan;
+import android.text.style.CharacterStyle;
+import android.text.style.URLSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -22,6 +24,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
@@ -38,6 +41,8 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.ChatActionCell;
+import org.telegram.ui.Cells.ChatMessageCell;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
@@ -70,7 +75,6 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         public final int prevDate;
         public final MessageObject messageObject;
         public final String rawText;
-        public boolean isExpanded;
         public final boolean isOut;
 
         public VersionEntry(int versionIndex, int totalVersions, int date, int prevDate, MessageObject messageObject, String rawText) {
@@ -80,7 +84,6 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             this.prevDate = prevDate;
             this.messageObject = messageObject;
             this.rawText = rawText;
-            this.isExpanded = false;
             this.isOut = messageObject != null ? messageObject.isOut() : false;
         }
     }
@@ -188,6 +191,14 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             String text = currentMessageObject.messageOwner != null ? currentMessageObject.messageOwner.message : "";
             versionEntries.add(new VersionEntry(0, 1, date, 0, currentMessageObject, text));
         }
+
+        // Highlight what each version changed compared with the one before it. The text is rendered by
+        // ChatMessageCell exactly as in the chat, so the highlight is a span on the message's own text.
+        for (int i = 1; i < versionEntries.size(); i++) {
+            VersionEntry prev = versionEntries.get(i - 1);
+            VersionEntry cur = versionEntries.get(i);
+            applyChangeHighlight(cur.messageObject, prev.rawText, cur.rawText);
+        }
     }
 
     @Override
@@ -247,7 +258,7 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         messagesListView = new RecyclerListView(context);
         messagesListView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
         messagesListView.setAdapter(new VersionsAdapter());
-        messagesListView.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(8), AndroidUtilities.dp(8), AndroidUtilities.dp(20));
+        messagesListView.setPadding(0, AndroidUtilities.dp(8), 0, AndroidUtilities.dp(20));
         messagesListView.setClipToPadding(false);
 
         contentView.addView(messagesListView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
@@ -263,22 +274,136 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         return "edited after " + (diff / 86400) + "d";
     }
 
-    private static void highlightDifferences(SpannableStringBuilder ssb, String prev, String cur) {
-        if (TextUtils.isEmpty(prev) || TextUtils.isEmpty(cur) || prev.equals(cur)) return;
-        int minLen = Math.min(prev.length(), cur.length());
-        int start = 0;
-        while (start < minLen && prev.charAt(start) == cur.charAt(start)) {
-            start++;
+    // Splits text into words (letters/digits runs) and single other characters.
+    private static ArrayList<int[]> tokenize(String text) {
+        ArrayList<int[]> tokens = new ArrayList<>();
+        int i = 0;
+        int n = text.length();
+        while (i < n) {
+            int start = i;
+            if (Character.isLetterOrDigit(text.charAt(i))) {
+                while (i < n && Character.isLetterOrDigit(text.charAt(i))) {
+                    i++;
+                }
+            } else {
+                i++;
+            }
+            tokens.add(new int[]{start, i});
         }
-        int endPrev = prev.length() - 1;
-        int endCur = cur.length() - 1;
-        while (endCur >= start && endPrev >= start && prev.charAt(endPrev) == cur.charAt(endCur)) {
-            endPrev--;
-            endCur--;
+        return tokens;
+    }
+
+    // Character ranges of cur that are not in prev (word-level LCS diff). Falls back to a single
+    // common-prefix/suffix range for very long texts.
+    private static ArrayList<int[]> findChangedRanges(String prev, String cur) {
+        ArrayList<int[]> ranges = new ArrayList<>();
+        if (TextUtils.isEmpty(cur) || cur.equals(prev)) {
+            return ranges;
         }
-        int highlightEnd = Math.min(endCur + 1, ssb.length());
-        if (start < highlightEnd) {
-            ssb.setSpan(new BackgroundColorSpan(0x3310B981), start, highlightEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (TextUtils.isEmpty(prev)) {
+            ranges.add(new int[]{0, cur.length()});
+            return ranges;
+        }
+        ArrayList<int[]> a = tokenize(prev);
+        ArrayList<int[]> b = tokenize(cur);
+        int n = a.size();
+        int m = b.size();
+        if ((long) n * m > 4_000_000L) {
+            int start = 0;
+            int minLen = Math.min(prev.length(), cur.length());
+            while (start < minLen && prev.charAt(start) == cur.charAt(start)) start++;
+            int endPrev = prev.length();
+            int endCur = cur.length();
+            while (endCur > start && endPrev > start && prev.charAt(endPrev - 1) == cur.charAt(endCur - 1)) {
+                endPrev--;
+                endCur--;
+            }
+            if (start < endCur) ranges.add(new int[]{start, endCur});
+            return ranges;
+        }
+        String[] at = new String[n];
+        String[] bt = new String[m];
+        for (int i = 0; i < n; i++) at[i] = prev.substring(a.get(i)[0], a.get(i)[1]);
+        for (int j = 0; j < m; j++) bt[j] = cur.substring(b.get(j)[0], b.get(j)[1]);
+        int[][] lcs = new int[n + 1][m + 1];
+        for (int i = n - 1; i >= 0; i--) {
+            for (int j = m - 1; j >= 0; j--) {
+                lcs[i][j] = at[i].equals(bt[j]) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+            }
+        }
+        boolean[] changed = new boolean[m];
+        int i = 0, j = 0;
+        while (j < m) {
+            if (i < n && at[i].equals(bt[j])) {
+                i++;
+                j++;
+            } else if (i < n && lcs[i + 1][j] >= lcs[i][j + 1]) {
+                i++;
+            } else {
+                changed[j] = true;
+                j++;
+            }
+        }
+        // Join changed words separated only by whitespace into one block; never highlight bare whitespace.
+        for (int k = 0; k < m; k++) {
+            if (!changed[k] || !bt[k].trim().isEmpty()) continue;
+            changed[k] = false;
+        }
+        for (int k = 0; k < m; k++) {
+            if (changed[k] || !bt[k].trim().isEmpty()) continue;
+            int l = k - 1;
+            int r = k + 1;
+            while (r < m && !changed[r] && bt[r].trim().isEmpty()) r++;
+            if (l >= 0 && changed[l] && r < m && changed[r]) {
+                for (int x = k; x < r; x++) changed[x] = true;
+                k = r - 1;
+            }
+        }
+        int k = 0;
+        while (k < m) {
+            if (!changed[k]) {
+                k++;
+                continue;
+            }
+            int startToken = k;
+            while (k < m && changed[k]) k++;
+            ranges.add(new int[]{b.get(startToken)[0], b.get(k - 1)[1]});
+        }
+        return ranges;
+    }
+
+    private void applyChangeHighlight(MessageObject messageObject, String prevText, String curText) {
+        if (messageObject == null || messageObject.messageOwner == null || curText == null) {
+            return;
+        }
+        ArrayList<int[]> ranges = findChangedRanges(prevText != null ? prevText : "", curText);
+        if (ranges.isEmpty()) {
+            return;
+        }
+        int color = Theme.getColor(messageObject.isOutOwner() ? Theme.key_chat_outTextSelectionHighlight : Theme.key_chat_inTextSelectionHighlight);
+        try {
+            if (messageObject.type == MessageObject.TYPE_TEXT && curText.equals(messageObject.messageOwner.message)) {
+                // Same path as a translated message: entities, emoji and layout are rebuilt by MessageObject.
+                SpannableStringBuilder text = new SpannableStringBuilder(curText);
+                addHighlightSpans(text, ranges, color);
+                messageObject.applyNewText(text);
+            } else if (messageObject.caption != null && curText.equals(messageObject.caption.toString())) {
+                SpannableStringBuilder caption = new SpannableStringBuilder(messageObject.caption);
+                addHighlightSpans(caption, ranges, color);
+                messageObject.caption = caption;
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void addHighlightSpans(SpannableStringBuilder text, ArrayList<int[]> ranges, int color) {
+        for (int[] r : ranges) {
+            int start = Math.max(0, Math.min(r[0], text.length()));
+            int end = Math.max(start, Math.min(r[1], text.length()));
+            if (start < end) {
+                text.setSpan(new BackgroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
         }
     }
 
@@ -308,28 +433,21 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         options.show();
     }
 
-    // --- Message Versions Adapter (Native Telegram Chat Style) ---
+    // --- Versions adapter: each version is a service date pill plus the message drawn by Telegram's own
+    // ChatMessageCell, so fonts, entities, emoji, media, buttons and bubbles look exactly as in the chat.
+    private static final int VIEW_TYPE_DATE = 0;
+    private static final int VIEW_TYPE_MESSAGE = 1;
+
     private class VersionsAdapter extends RecyclerListView.SelectionAdapter {
-
-        private static final int COLLAPSED_LINES = 6;
-
-        private void applyExpandedState(VersionEntry entry, TextView messageView, View fadeView, TextView label, ImageView arrow, boolean animated) {
-            boolean expanded = entry.isExpanded;
-            messageView.setMaxLines(expanded ? Integer.MAX_VALUE : COLLAPSED_LINES);
-            fadeView.setVisibility(expanded ? View.GONE : View.VISIBLE);
-            label.setText(LocaleController.getString(expanded ? R.string.ShowLess : R.string.ShowMore));
-            float rotation = expanded ? 180f : 0f;
-            arrow.animate().cancel();
-            if (animated) {
-                arrow.animate().rotation(rotation).setDuration(220).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
-            } else {
-                arrow.setRotation(rotation);
-            }
-        }
 
         @Override
         public int getItemCount() {
-            return versionEntries.size();
+            return versionEntries.size() * 2;
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return position % 2 == 0 ? VIEW_TYPE_DATE : VIEW_TYPE_MESSAGE;
         }
 
         @Override
@@ -341,384 +459,90 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         @Override
         public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
             Context context = parent.getContext();
+            View view;
+            if (viewType == VIEW_TYPE_DATE) {
+                ChatActionCell actionCell = new ChatActionCell(context);
+                actionCell.setDelegate(new ChatActionCell.ChatActionCellDelegate() {});
+                view = actionCell;
+            } else {
+                ChatMessageCell messageCell = new ChatMessageCell(context, currentAccount);
+                messageCell.setDelegate(new ChatMessageCell.ChatMessageCellDelegate() {
+                    @Override
+                    public void didLongPress(ChatMessageCell cell, float x, float y) {
+                        MessageObject message = cell.getMessageObject();
+                        VersionEntry entry = findEntry(message);
+                        showMessageOptions(message, entry != null ? entry.rawText : null);
+                    }
 
-            LinearLayout wrapper = new LinearLayout(context);
-            wrapper.setOrientation(LinearLayout.VERTICAL);
-            wrapper.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(4), AndroidUtilities.dp(8), AndroidUtilities.dp(4));
-            wrapper.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    @Override
+                    public void didPressUrl(ChatMessageCell cell, CharacterStyle url, boolean longPress) {
+                        if (!(url instanceof URLSpan) || getParentActivity() == null) {
+                            return;
+                        }
+                        String link = ((URLSpan) url).getURL();
+                        if (longPress) {
+                            AndroidUtilities.addToClipboard(link);
+                            BulletinFactory.of(VeyraMessageHistoryActivity.this).createCopyLinkBulletin().show();
+                        } else {
+                            Browser.openUrl(getParentActivity(), link);
+                        }
+                    }
 
-            // 1. Centered Date / Version Service Pill
-            TextView servicePill = new TextView(context);
-            servicePill.setId(11);
-            servicePill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
-            servicePill.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
-            servicePill.setTextColor(0xFFFFFFFF);
-            servicePill.setPadding(AndroidUtilities.dp(11), AndroidUtilities.dp(3), AndroidUtilities.dp(11), AndroidUtilities.dp(3));
-            servicePill.setGravity(Gravity.CENTER);
-            Drawable pillBg = Theme.createServiceDrawable(AndroidUtilities.dp(11), servicePill, null);
-            servicePill.setBackground(pillBg != null ? pillBg : Theme.getRoundRectSelectorDrawable(AndroidUtilities.dp(11), Theme.getColor(Theme.key_chat_serviceBackground)));
-
-            LinearLayout.LayoutParams pillLp = LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT);
-            pillLp.gravity = Gravity.CENTER_HORIZONTAL;
-            pillLp.bottomMargin = AndroidUtilities.dp(6);
-            wrapper.addView(servicePill, pillLp);
-
-            // 2. Message Row (Horizontal Layout)
-            LinearLayout messageRow = new LinearLayout(context);
-            messageRow.setId(12);
-            messageRow.setOrientation(LinearLayout.HORIZONTAL);
-            messageRow.setGravity(Gravity.BOTTOM);
-
-            // Avatar for incoming messages
-            BackupImageView avatarView = new BackupImageView(context);
-            avatarView.setId(25);
-            avatarView.setRoundRadius(AndroidUtilities.dp(16));
-            LinearLayout.LayoutParams avatarLp = LayoutHelper.createLinear(32, 32);
-            avatarLp.rightMargin = AndroidUtilities.dp(6);
-            avatarLp.bottomMargin = AndroidUtilities.dp(2);
-            messageRow.addView(avatarView, avatarLp);
-
-            // Message Bubble
-            LinearLayout bubble = new LinearLayout(context);
-            bubble.setId(20);
-            bubble.setOrientation(LinearLayout.VERTICAL);
-            bubble.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(8), AndroidUtilities.dp(12), AndroidUtilities.dp(6));
-
-            // Sender Name (for incoming messages)
-            TextView nameView = new TextView(context);
-            nameView.setId(26);
-            nameView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            nameView.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
-            bubble.addView(nameView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2));
-
-            // Message Body
-            TextView messageView = new TextView(context);
-            messageView.setId(23);
-            messageView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-            messageView.setLineSpacing(AndroidUtilities.dp(3), 1.15f);
-            messageView.setTextIsSelectable(true);
-            messageView.setMovementMethod(LinkMovementMethod.getInstance());
-            messageView.setTextDirection(View.TEXT_DIRECTION_LOCALE);
-            messageView.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-            // Text + bottom fade while collapsed (as Telegram's expandable quotes / fact checks: no "…")
-            FrameLayout textContainer = new FrameLayout(context);
-            textContainer.addView(messageView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-            View fadeView = new View(context);
-            fadeView.setId(30);
-            fadeView.setVisibility(View.GONE);
-            textContainer.addView(fadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 36, Gravity.BOTTOM));
-            bubble.addView(textContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-            // "Show more / Show less" footer, styled like the in-bubble comments button: divider, link text, chevron
-            LinearLayout showMoreBtn = new LinearLayout(context);
-            showMoreBtn.setId(27);
-            showMoreBtn.setOrientation(LinearLayout.VERTICAL);
-
-            View showMoreDivider = new View(context);
-            showMoreDivider.setId(31);
-            showMoreBtn.addView(showMoreDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
-
-            LinearLayout showMoreRow = new LinearLayout(context);
-            showMoreRow.setOrientation(LinearLayout.HORIZONTAL);
-            showMoreRow.setGravity(Gravity.CENTER_VERTICAL);
-            showMoreRow.setPadding(0, AndroidUtilities.dp(8), 0, AndroidUtilities.dp(4));
-
-            TextView showMoreText = new TextView(context);
-            showMoreText.setId(32);
-            showMoreText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-            showMoreText.setTypeface(AndroidUtilities.bold());
-            showMoreText.setSingleLine(true);
-            showMoreRow.addView(showMoreText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-
-            ImageView showMoreArrow = new ImageView(context);
-            showMoreArrow.setId(33);
-            showMoreArrow.setImageResource(R.drawable.arrow_more);
-            showMoreArrow.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            showMoreRow.addView(showMoreArrow, LayoutHelper.createLinear(16, 16, 12, 0, 0, 0));
-
-            showMoreBtn.addView(showMoreRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            bubble.addView(showMoreBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
-
-            // Inline buttons container
-            LinearLayout inlineContainer = new LinearLayout(context);
-            inlineContainer.setId(28);
-            inlineContainer.setOrientation(LinearLayout.VERTICAL);
-            bubble.addView(inlineContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
-
-            // Info row (time, edited label, checkmarks)
-            LinearLayout infoRow = new LinearLayout(context);
-            infoRow.setOrientation(LinearLayout.HORIZONTAL);
-            infoRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-
-            TextView editedLabel = new TextView(context);
-            editedLabel.setId(21);
-            editedLabel.setText("edited");
-            editedLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
-            editedLabel.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
-            infoRow.addView(editedLabel, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 4, 0));
-
-            TextView timeView = new TextView(context);
-            timeView.setId(22);
-            timeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
-            infoRow.addView(timeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-            ImageView checkmarks = new ImageView(context);
-            checkmarks.setId(29);
-            checkmarks.setImageResource(R.drawable.msg_check_s);
-            infoRow.addView(checkmarks, LayoutHelper.createLinear(14, 14, 4, 0, 0, 0));
-
-            LinearLayout.LayoutParams infoLp = LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT);
-            infoLp.gravity = Gravity.END;
-            infoLp.topMargin = AndroidUtilities.dp(2);
-            bubble.addView(infoRow, infoLp);
-
-            LinearLayout.LayoutParams bubbleLp = LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT);
-            messageRow.addView(bubble, bubbleLp);
-
-            wrapper.addView(messageRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            return new RecyclerListView.Holder(wrapper);
+                    @Override
+                    public void didPressBotButton(ChatMessageCell cell, TL_keyboard.KeyboardButtonProto button) {
+                        if (button instanceof TL_keyboard.KeyboardInlineButton && getParentActivity() != null) {
+                            TL_keyboard.KeyboardInlineButton inline = (TL_keyboard.KeyboardInlineButton) button;
+                            if (inline.type instanceof TL_keyboard.TL_inlineButtonTypeUrl) {
+                                Browser.openUrl(getParentActivity(), ((TL_keyboard.TL_inlineButtonTypeUrl) inline.type).url);
+                            }
+                        }
+                    }
+                });
+                view = messageCell;
+            }
+            view.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return new RecyclerListView.Holder(view);
         }
 
         @Override
         public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
-            VersionEntry entry = versionEntries.get(position);
-            View root = holder.itemView;
-
-            TextView servicePill = root.findViewById(11);
-            LinearLayout messageRow = root.findViewById(12);
-            BackupImageView avatarView = root.findViewById(25);
-            LinearLayout bubble = root.findViewById(20);
-            TextView nameView = root.findViewById(26);
-            TextView messageView = root.findViewById(23);
-            LinearLayout showMoreBtn = root.findViewById(27);
-            View fadeView = root.findViewById(30);
-            View showMoreDivider = root.findViewById(31);
-            TextView showMoreText = root.findViewById(32);
-            ImageView showMoreArrow = root.findViewById(33);
-            LinearLayout inlineContainer = root.findViewById(28);
-            TextView editedLabel = root.findViewById(21);
-            TextView timeView = root.findViewById(22);
-            ImageView checkmarks = root.findViewById(29);
-
-            boolean isOut = entry.isOut;
-            boolean isOriginal = (entry.versionIndex == 0);
-            boolean isCurrent = (entry.versionIndex == entry.totalVersions - 1);
-
-            // 1. Service Pill Text
-            String timeFormatted = entry.date > 0 ? LocaleController.formatDateTime(entry.date, false) : "";
-            String pillText;
-            if (isOriginal) {
-                pillText = TextUtils.isEmpty(timeFormatted) ? LocaleController.getString("OriginalMessage", R.string.OriginalMessage) : (LocaleController.getString("OriginalMessage", R.string.OriginalMessage) + " • " + timeFormatted);
-            } else if (isCurrent) {
-                pillText = TextUtils.isEmpty(timeFormatted) ? "Current Version" : ("Current Version • " + timeFormatted);
-            } else {
-                String delta = formatTimeDelta(entry.prevDate, entry.date);
-                String label = "Edit #" + entry.versionIndex + (!TextUtils.isEmpty(delta) ? (" (" + delta + ")") : "");
-                pillText = TextUtils.isEmpty(timeFormatted) ? label : (label + " • " + timeFormatted);
+            VersionEntry entry = versionEntries.get(position / 2);
+            if (holder.getItemViewType() == VIEW_TYPE_DATE) {
+                ((ChatActionCell) holder.itemView).setCustomText(getVersionTitle(entry));
+                return;
             }
-            servicePill.setText((CharSequence) pillText);
-
-            // 2. Bubble Alignment & Avatar
-            messageRow.setGravity(isOut ? (Gravity.END | Gravity.BOTTOM) : (Gravity.START | Gravity.BOTTOM));
-            avatarView.setVisibility(isOut ? View.GONE : View.VISIBLE);
-
-            // 3. Bubble Shape & Colors
-            GradientDrawable bubbleBg = new GradientDrawable();
-            int bubbleColor = Theme.getColor(isOut ? Theme.key_chat_outBubble : Theme.key_chat_inBubble);
-            bubbleBg.setColor(bubbleColor);
-            float rBig = AndroidUtilities.dp(16);
-            float rSmall = AndroidUtilities.dp(4);
-            if (isOut) {
-                bubbleBg.setCornerRadii(new float[]{ rBig, rBig, rBig, rBig, rSmall, rSmall, rBig, rBig });
-            } else {
-                bubbleBg.setCornerRadii(new float[]{ rBig, rBig, rBig, rBig, rBig, rBig, rSmall, rSmall });
-            }
-            bubble.setBackground(bubbleBg);
-
-            // Colors
-            int textColor = Theme.getColor(isOut ? Theme.key_chat_messageTextOut : Theme.key_chat_messageTextIn);
-            int timeColor = Theme.getColor(isOut ? Theme.key_chat_outTimeText : Theme.key_chat_inTimeText);
-            int linkColor = Theme.getColor(isOut ? Theme.key_chat_messageLinkOut : Theme.key_chat_messageLinkIn);
-
-            messageView.setTextColor(textColor);
-            timeView.setTextColor(timeColor);
-            editedLabel.setTextColor(timeColor);
-            checkmarks.setVisibility(isOut ? View.VISIBLE : View.GONE);
-            checkmarks.setColorFilter(timeColor);
-
-            if (isOriginal) {
-                editedLabel.setVisibility(View.GONE);
-            } else {
-                editedLabel.setVisibility(View.VISIBLE);
-            }
-
-            if (entry.date > 0) {
-                timeView.setText(LocaleController.formatDateTime(entry.date, true));
-            } else {
-                timeView.setText("");
-            }
-
-            // Sender Avatar & Name (for incoming)
-            if (!isOut) {
-                nameView.setVisibility(View.VISIBLE);
-                TLRPC.User user = null;
-                TLRPC.Chat chat = null;
-                long fromId = 0;
-                if (entry.messageObject != null && entry.messageObject.messageOwner != null && entry.messageObject.messageOwner.from_id != null) {
-                    fromId = MessageObject.getPeerId(entry.messageObject.messageOwner.from_id);
-                }
-                if (fromId > 0) {
-                    user = MessagesController.getInstance(currentAccount).getUser(fromId);
-                } else if (fromId < 0) {
-                    chat = MessagesController.getInstance(currentAccount).getChat(-fromId);
-                }
-                if (user == null && chat == null) {
-                    if (dialogId > 0) {
-                        user = MessagesController.getInstance(currentAccount).getUser(dialogId);
-                    } else {
-                        chat = MessagesController.getInstance(currentAccount).getChat(-dialogId);
-                    }
-                }
-                AvatarDrawable avatarDrawable = new AvatarDrawable();
-                if (user != null) {
-                    avatarDrawable.setInfo(currentAccount, user);
-                    avatarView.setForUserOrChat(user, avatarDrawable);
-                    nameView.setText(UserObject.getUserName(user));
-                    nameView.setTextColor(AvatarDrawable.getColorForId(user.id));
-                } else if (chat != null) {
-                    avatarDrawable.setInfo(currentAccount, chat);
-                    avatarView.setForUserOrChat(chat, avatarDrawable);
-                    nameView.setText(chat.title);
-                    nameView.setTextColor(AvatarDrawable.getColorForId(chat.id));
-                } else {
-                    avatarDrawable.setInfo(dialogId, "User", null);
-                    avatarView.setImageDrawable(avatarDrawable);
-                    nameView.setText("Sender");
-                    nameView.setTextColor(Theme.getColor(Theme.key_chat_inReplyNameText));
-                }
-            } else {
-                nameView.setVisibility(View.GONE);
-            }
-
-            // Message text + rich entities + diff highlight
-            CharSequence textSource = "";
+            ChatMessageCell cell = (ChatMessageCell) holder.itemView;
+            TLRPC.Chat chat = dialogId < 0 ? getMessagesController().getChat(-dialogId) : null;
+            TLRPC.User user = dialogId > 0 ? getMessagesController().getUser(dialogId) : null;
+            cell.isChat = chat != null || UserObject.isUserSelf(user) || UserObject.isReplyUser(user);
+            cell.isMegagroup = ChatObject.isChannel(chat) && chat.megagroup;
+            cell.isForum = ChatObject.isForum(chat);
             if (entry.messageObject != null) {
-                if (!TextUtils.isEmpty(entry.messageObject.messageText)) {
-                    textSource = entry.messageObject.messageText;
-                } else if (!TextUtils.isEmpty(entry.messageObject.caption)) {
-                    textSource = entry.messageObject.caption;
-                } else if (entry.messageObject.messageOwner != null && !TextUtils.isEmpty(entry.messageObject.messageOwner.message)) {
-                    textSource = entry.messageObject.messageOwner.message;
-                }
+                cell.setMessageObject(entry.messageObject, null, false, false, false);
             }
-            if (TextUtils.isEmpty(textSource)) {
-                textSource = entry.rawText != null ? entry.rawText : "";
-            }
-
-            SpannableStringBuilder ssb = new SpannableStringBuilder(textSource);
-            if (entry.messageObject != null && entry.messageObject.messageOwner != null && entry.messageObject.messageOwner.entities != null && !entry.messageObject.messageOwner.entities.isEmpty()) {
-                MessageObject.addEntitiesToText(ssb, entry.messageObject.messageOwner.entities, false, true, false, false);
-            }
-
-            if (position > 0) {
-                VersionEntry prevEntry = versionEntries.get(position - 1);
-                String prevStr = prevEntry.rawText != null ? prevEntry.rawText : "";
-                String curStr = ssb.toString();
-                highlightDifferences(ssb, prevStr, curStr);
-            }
-
-            CharSequence formatted = Emoji.replaceEmoji(ssb, messageView.getPaint().getFontMetricsInt(), false);
-            messageView.setText(formatted);
-
-            // Show More / Show Less
-            messageView.setEllipsize(null);
-            messageView.setTag(entry);
-            fadeView.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{ bubbleColor & 0x00FFFFFF, bubbleColor }));
-            showMoreDivider.setBackgroundColor(Theme.multAlpha(timeColor, 0.25f));
-            showMoreText.setTextColor(linkColor);
-            showMoreArrow.setColorFilter(linkColor);
-            showMoreBtn.setBackground(Theme.createRadSelectorDrawable(Theme.multAlpha(linkColor, 0.12f), 6, 6));
-            String plainStr = ssb.toString();
-            boolean isLong = plainStr.length() > 250 || (plainStr.contains("\n") && plainStr.split("\n").length > 5);
-            if (isLong) {
-                showMoreBtn.setVisibility(View.VISIBLE);
-                applyExpandedState(entry, messageView, fadeView, showMoreText, showMoreArrow, false);
-                showMoreBtn.setOnClickListener(v -> {
-                    entry.isExpanded = !entry.isExpanded;
-                    applyExpandedState(entry, messageView, fadeView, showMoreText, showMoreArrow, true);
-                });
-                // The length heuristic can overshoot (wide screens): hide the footer when the text fits anyway.
-                // Without ellipsize the layout keeps every line, so getLineCount() is the real line count.
-                messageView.post(() -> {
-                    if (messageView.getTag() == entry && !entry.isExpanded && messageView.getLayout() != null
-                            && messageView.getLineCount() <= COLLAPSED_LINES) {
-                        showMoreBtn.setVisibility(View.GONE);
-                        fadeView.setVisibility(View.GONE);
-                    }
-                });
-            } else {
-                showMoreBtn.setVisibility(View.GONE);
-                showMoreBtn.setOnClickListener(null);
-                fadeView.setVisibility(View.GONE);
-                messageView.setMaxLines(Integer.MAX_VALUE);
-            }
-
-            // Inline buttons rendering
-            inlineContainer.removeAllViews();
-            if (entry.messageObject != null && entry.messageObject.messageOwner != null && entry.messageObject.messageOwner.reply_markup instanceof TLRPC.TL_replyInlineMarkup) {
-                TLRPC.TL_replyInlineMarkup markup = (TLRPC.TL_replyInlineMarkup) entry.messageObject.messageOwner.reply_markup;
-                if (markup.rows != null && !markup.rows.isEmpty()) {
-                    inlineContainer.setVisibility(View.VISIBLE);
-                    Context ctx = root.getContext();
-                    for (int r = 0; r < markup.rows.size(); r++) {
-                        TL_keyboard.KeyboardInlineButtonRow row = markup.rows.get(r);
-                        if (row == null || row.buttons == null || row.buttons.isEmpty()) continue;
-                        LinearLayout rowLayout = new LinearLayout(ctx);
-                        rowLayout.setOrientation(LinearLayout.HORIZONTAL);
-                        for (int b = 0; b < row.buttons.size(); b++) {
-                            TL_keyboard.KeyboardInlineButton btn = row.buttons.get(b);
-                            if (btn == null) continue;
-                            TextView btnView = new TextView(ctx);
-                            btnView.setText(btn.text);
-                            btnView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-                            btnView.setTextColor(linkColor);
-                            btnView.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
-                            btnView.setGravity(Gravity.CENTER);
-                            btnView.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(6), AndroidUtilities.dp(8), AndroidUtilities.dp(6));
-                            GradientDrawable btnBg = new GradientDrawable();
-                            btnBg.setCornerRadius(AndroidUtilities.dp(8));
-                            btnBg.setColor(isOut ? 0x22FFFFFF : 0x15000000);
-                            btnView.setBackground(btnBg);
-                            if (btn.type instanceof TL_keyboard.TL_inlineButtonTypeUrl) {
-                                String url = ((TL_keyboard.TL_inlineButtonTypeUrl) btn.type).url;
-                                btnView.setOnClickListener(v -> Browser.openUrl(ctx, url));
-                            }
-                            rowLayout.addView(btnView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.0f, 2, 2, 2, 2));
-                        }
-                        inlineContainer.addView(rowLayout, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
-                    }
-                } else {
-                    inlineContainer.setVisibility(View.GONE);
-                }
-            } else {
-                inlineContainer.setVisibility(View.GONE);
-            }
-
-            final String copyContent = ssb.toString();
-            bubble.setOnClickListener(v -> {
-                if (!TextUtils.isEmpty(copyContent)) {
-                    AndroidUtilities.addToClipboard(copyContent);
-                    BulletinFactory.of(VeyraMessageHistoryActivity.this).createCopyBulletin(LocaleController.getString("TextCopied", R.string.TextCopied)).show();
-                }
-            });
-
-            bubble.setOnLongClickListener(v -> {
-                if (entry.messageObject != null) {
-                    showMessageOptions(entry.messageObject, copyContent);
-                    return true;
-                }
-                return false;
-            });
         }
+    }
+
+    private VersionEntry findEntry(MessageObject messageObject) {
+        for (int i = 0; i < versionEntries.size(); i++) {
+            if (versionEntries.get(i).messageObject == messageObject) {
+                return versionEntries.get(i);
+            }
+        }
+        return null;
+    }
+
+    private static String getVersionTitle(VersionEntry entry) {
+        String time = entry.date > 0 ? LocaleController.formatDateTime(entry.date, false) : "";
+        String label;
+        if (entry.versionIndex == 0) {
+            label = LocaleController.getString(R.string.OriginalMessage);
+        } else if (entry.versionIndex == entry.totalVersions - 1) {
+            label = "Current Version";
+        } else {
+            String delta = formatTimeDelta(entry.prevDate, entry.date);
+            label = "Edit #" + entry.versionIndex + (!TextUtils.isEmpty(delta) ? " (" + delta + ")" : "");
+        }
+        return TextUtils.isEmpty(time) ? label : label + " • " + time;
     }
 }
