@@ -5,6 +5,7 @@ import android.content.DialogInterface;
 import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.BetaUpdate;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
@@ -14,11 +15,13 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.VeyraUpdateAlertDialog;
 import org.veyra.client.VeyraDatabase;
 import org.veyra.client.VeyraGhost;
 import org.veyra.client.VeyraLocalRead;
 import org.veyra.client.VeyraScope;
 import org.veyra.client.VeyraUIConfig;
+import org.veyra.client.VeyraUpdater;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -129,7 +132,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(category(IconBackgroundColors.RED, R.drawable.msg_media, "Media", "Photos, videos, voice messages, playback", SECTION_MEDIA));
         r.add(VeyraSettingsRow.shadow());
         r.add(category(IconBackgroundColors.BLUE_DEEP, R.drawable.settings_data, "Data & Network", "Downloads, connection, proxy", SECTION_NETWORK));
-        r.add(category(IconBackgroundColors.GRAY, R.drawable.settings_features, "General", "Calls, confirmations, other options", SECTION_GENERAL));
+        r.add(category(IconBackgroundColors.GRAY, R.drawable.settings_features, "General", "Calls, updates, other options", SECTION_GENERAL));
         r.add(VeyraSettingsRow.shadow());
     }
 
@@ -615,5 +618,51 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 false
         ));
         r.add(VeyraSettingsRow.shadow());
+
+        r.add(VeyraSettingsRow.header("Updates"));
+        r.add(VeyraSettingsRow.detail("Installed Version", VeyraUpdater.currentVersionLabel(), true));
+        r.add(VeyraSettingsRow.toggle(
+                "Check for Updates Automatically",
+                "Look for new Veyra releases on GitHub every few hours",
+                () -> VeyraUpdater.getInstance().autoCheck,
+                val -> VeyraUpdater.getInstance().setAutoCheck(!VeyraUpdater.getInstance().autoCheck),
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "Include Preview Builds",
+                "Also offer pre-release builds",
+                () -> VeyraUpdater.getInstance().includePrereleases,
+                val -> VeyraUpdater.getInstance().setIncludePrereleases(!VeyraUpdater.getInstance().includePrereleases),
+                true
+        ));
+        r.add(VeyraSettingsRow.button("Check for Updates", false, false, this::checkForUpdatesNow));
+        r.add(VeyraSettingsRow.shadow());
+    }
+
+    private void checkForUpdatesNow() {
+        Context context = getParentActivity();
+        if (context == null) {
+            return;
+        }
+        final AlertDialog progress = new AlertDialog(context, AlertDialog.ALERT_TYPE_SPINNER);
+        progress.setCanCancel(false);
+        showDialog(progress);
+        VeyraUpdater.getInstance().checkForUpdate(true, () -> {
+            try {
+                progress.dismiss();
+            } catch (Exception ignore) {
+            }
+            if (getParentActivity() == null) {
+                return;
+            }
+            BetaUpdate update = VeyraUpdater.getInstance().getUpdate();
+            if (update != null) {
+                showDialog(new VeyraUpdateAlertDialog(getParentActivity(), update, currentAccount));
+            } else if (VeyraUpdater.getInstance().lastCheckFailed) {
+                BulletinFactory.of(this).createErrorBulletin("Couldn't reach GitHub. Try again later").show();
+            } else {
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.chats_infotip, "Veyra is up to date").show();
+            }
+        });
     }
 }

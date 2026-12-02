@@ -26,10 +26,13 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.UpdateAppAlertDialog;
 import org.telegram.ui.Components.UpdateLayout;
+import org.telegram.ui.Components.VeyraUpdateAlertDialog;
+import org.telegram.ui.Components.VeyraUpdateLayout;
 import org.telegram.ui.IUpdateLayout;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.SMSStatsActivity;
 import org.telegram.ui.SMSSubscribeSheet;
+import org.veyra.client.VeyraUpdater;
 
 import java.io.File;
 
@@ -110,7 +113,65 @@ public class ApplicationLoaderImpl extends ApplicationLoader {
 
     @Override
     public IUpdateLayout takeUpdateLayout(Activity activity, ViewGroup sideMenuContainer) {
+        if (isCustomUpdate()) {
+            return new VeyraUpdateLayout(activity, sideMenuContainer);
+        }
         return new UpdateLayout(activity, sideMenuContainer);
+    }
+
+    // Veyra: updates come from the GitHub releases of Veyra (org.veyra.client.VeyraUpdater) instead of
+    // Telegram's help.getAppUpdate, which only knows the official app.
+    @Override
+    public boolean isCustomUpdate() {
+        return true;
+    }
+
+    @Override
+    public BetaUpdate getUpdate() {
+        return VeyraUpdater.getInstance().getUpdate();
+    }
+
+    @Override
+    public void checkUpdate(boolean force, Runnable whenDone) {
+        VeyraUpdater.getInstance().checkForUpdate(force, whenDone);
+    }
+
+    @Override
+    public void downloadUpdate() {
+        VeyraUpdater.getInstance().downloadUpdate();
+    }
+
+    @Override
+    public void cancelDownloadingUpdate() {
+        VeyraUpdater.getInstance().cancelDownloadingUpdate();
+    }
+
+    @Override
+    public boolean isDownloadingUpdate() {
+        return VeyraUpdater.getInstance().isDownloading();
+    }
+
+    @Override
+    public float getDownloadingUpdateProgress() {
+        return VeyraUpdater.getInstance().getDownloadingProgress();
+    }
+
+    @Override
+    public File getDownloadedUpdateFile() {
+        return VeyraUpdater.getInstance().getDownloadedFile();
+    }
+
+    @Override
+    public boolean showCustomUpdateAppPopup(Context context, BetaUpdate update, int account) {
+        if (!VeyraUpdater.getInstance().shouldPrompt(update)) {
+            return false;
+        }
+        try {
+            (new VeyraUpdateAlertDialog(context, update, account)).show();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return true;
     }
 
     @Override
