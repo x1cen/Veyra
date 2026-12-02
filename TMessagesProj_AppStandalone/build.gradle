@@ -89,7 +89,8 @@ android {
             shrinkResources true
             multiDexEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../TMessagesProj/proguard-rules.pro'
-            ndk.debugSymbolLevel = 'SYMBOL_TABLE'
+            // Veyra: CI sets VEYRA_NATIVE_DEBUG_SYMBOLS=NONE (symbol tables only matter for Play bundles)
+            ndk.debugSymbolLevel = System.getenv("VEYRA_NATIVE_DEBUG_SYMBOLS") ?: 'SYMBOL_TABLE'
         }
     }
 

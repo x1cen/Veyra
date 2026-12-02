@@ -57,9 +57,11 @@ jobs:
             CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime,file_stat_matches,system_headers
             CCACHE_COMPRESS: "1"
             CCACHE_COMPRESSLEVEL: "1"
-            # Hardlink lets ccache reflink objects on the same fs — avoids copy overhead
-            CCACHE_HARDLINK: "1"
-            GRADLE_OPTS: "-Dorg.gradle.parallel=true -Dorg.gradle.caching=true -Dorg.gradle.configureondemand=true -Dorg.gradle.daemon=true -Xmx6g -XX:+UseG1GC"
+            # GRADLE_OPTS is the small launcher JVM only; the build daemon's heap/GC are set on the gradlew
+            # command line (org.gradle.jvmargs) in "Build APK".
+            GRADLE_OPTS: "-Dorg.gradle.parallel=true -Dorg.gradle.caching=true -Dorg.gradle.configureondemand=true -Dorg.gradle.daemon=true -Xmx512m"
+            # Native debug symbol tables are only used for Play bundles; skipping them saves the extract/merge tasks.
+            VEYRA_NATIVE_DEBUG_SYMBOLS: NONE
             CMAKE_BUILD_PARALLEL_LEVEL: "4"
             VERSION_NAME: ${{ inputs.veyra-version || '13.4.0' }}
             # Baked into the "veyra_build" resource and written into the release notes for the in-app updater.
@@ -69,8 +71,21 @@ jobs:
             -   name: Checkout
                 uses: actions/checkout@v6
                 with:
-                    submodules: recursive
+                    submodules: false
                     fetch-depth: 1
+
+            # actions/checkout fetches the ~26 submodules one by one; fetch them shallow and in parallel.
+            -   name: Fetch submodules (parallel)
+                run: |
+                    git submodule sync --recursive
+                    for attempt in 1 2 3; do
+                        if git -c protocol.version=2 submodule update --init --force --depth=1 --recursive --jobs 8; then
+                            exit 0
+                        fi
+                        echo "submodule fetch failed (attempt $attempt), retrying..."
+                        sleep $((attempt * 10))
+                    done
+                    exit 1
 
             -   name: Set up AWS Corretto 21
                 uses: actions/setup-java@v5
@@ -79,10 +94,11 @@ jobs:
                     distribution: 'corretto'
                     architecture: x64
 
-            -   name: Setup Gradle 8.14.5
+            # Builds run through ./gradlew (version from gradle/wrapper); setup-gradle caches its distribution,
+            # dependencies, transforms and the local build cache.
+            -   name: Setup Gradle
                 uses: gradle/actions/setup-gradle@v6
                 with:
-                    gradle-version: '8.14.5'
                     cache-read-only: false
 
             -   name: Cache NDK & CMake
@@ -113,18 +129,23 @@ jobs:
 
             -   name: Install ccache and nasm
                 run: |
-                    command -v ccache >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y -qq ccache nasm; }
-                    command -v nasm >/dev/null 2>&1 || sudo apt-get install -y -qq nasm
+                    if ! command -v ccache >/dev/null 2>&1 || ! command -v nasm >/dev/null 2>&1; then
+                        # man-db re-indexing after every install takes longer than the install itself
+                        sudo rm -f /var/lib/man-db/auto-update
+                        sudo apt-get install -y -qq --no-install-recommends ccache nasm \
+                            || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ccache nasm; }
+                    fi
                     mkdir -p "${CCACHE_DIR}"
                     ccache --max-size=6G >/dev/null 2>&1 || true
                     # Do NOT zero stats here — we need history for hit-rate analysis
                     ccache -s || true
 
-            -   name: Cache ccache
-                uses: actions/cache@v5
+            -   name: Restore ccache
+                id: ccache_restore
+                uses: actions/cache/restore@v5
                 with:
                     path: ${{github.workspace}}/.ccache
-                    key: ${{runner.os}}-ccache-ndk27-v3-${{github.run_id}}
+                    key: ${{runner.os}}-ccache-ndk27-v3-${{github.run_id}}-${{github.run_attempt}}
                     restore-keys: |
                         ${{runner.os}}-ccache-ndk27-v3-
                         ${{runner.os}}-ccache-ndk27-v2-
@@ -192,12 +213,14 @@ jobs:
                 run: |
                     echo "Target Architecture: ${TARGET_ARCH}"
                     chmod +x gradlew
+                    # ParallelGC: better throughput than G1 for R8/dex; bigger code cache avoids JIT deopt storms.
                     ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone \
                         --parallel \
                         --build-cache \
                         --max-workers=4 \
                         --no-configuration-cache \
-                        --console=plain
+                        --console=plain \
+                        "-Dorg.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:ReservedCodeCacheSize=512m -Dfile.encoding=UTF-8"
 
             -   name: ccache stats
                 if: ${{always()}}
@@ -205,6 +228,14 @@ jobs:
                     echo "CCACHE_DIR=${CCACHE_DIR}"
                     du -sh "${CCACHE_DIR}" || true
                     ccache -s || true
+
+            # Saved even when the build fails, so a rerun doesn't recompile the native code again.
+            -   name: Save ccache
+                if: ${{ always() && steps.ccache_restore.outcome == 'success' }}
+                uses: actions/cache/save@v5
+                with:
+                    path: ${{github.workspace}}/.ccache
+                    key: ${{runner.os}}-ccache-ndk27-v3-${{github.run_id}}-${{github.run_attempt}}
 
             -   name: Restore Default Keystore
                 if: ${{ always() && (inputs.multi-pass || 'Korben Dallas') == 'Korben Dallas' }}

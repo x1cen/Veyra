@@ -16,10 +16,10 @@ These rules exist because breaking them has already cost builds or features.
 
 ## 2. Non-negotiable rules
 
-1. **Never lose a Veyra feature.** Every change, and every upstream merge above all, must keep all Veyra behavior working (inventory in §4). If upstream refactors code that Veyra hooks into, port the hook to the new code. Do not drop it.
+1. **Never lose a Veyra feature.** Every change, and every upstream merge above all, must keep all Veyra behavior working (inventory in Section 4). If upstream refactors code that Veyra hooks into, port the hook to the new code. Do not drop it.
 2. **Minimize the footprint in upstream files.** Put logic in `org.veyra.client.*` or in `Veyra*` classes. In upstream files, add only the smallest hook, written fully qualified (`org.veyra.client.VeyraGhost.shouldHideRead(...)`), plus a `// Veyra: ...` comment that explains why. This keeps upstream merges small and the hooks easy to find with `grep -rn "org.veyra\|Veyra:"`.
 3. **Don't push to `master`, and don't rewrite its history, without the maintainer's explicit permission for that push.** Work on the branch you were given. Permission for one push does not carry over to the next one.
-4. **Never commit secrets.** API ID/hash, keystore passwords, the Google API key and special user ids are injected by CI from repository secrets (see §7). The committed `google-services.json` files contain the placeholder `REDACTED_VEYRA_GOOGLE_SERVICES_KEY`, and that's intended. Keep it.
+4. **Never commit secrets.** API ID/hash, keystore passwords, the Google API key and special user ids are injected by CI from repository secrets (see Section 7). The committed `google-services.json` files contain the placeholder `REDACTED_VEYRA_GOOGLE_SERVICES_KEY`, and that's intended. Keep it.
 5. **Don't create pull requests, issues or comments unless asked.** When you do comment on GitHub, end with the footer the session requires.
 6. **Report honestly.** If you could not build or run something, say so. Never claim a build passed without seeing it.
 7. **Don't add model names or AI identifiers to commits, code comments or PR text.**
@@ -93,7 +93,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - Storage explorer and Veyra database statistics (`VeyraStorageExplorerActivity`, `VeyraDatabase`).
 - No watermark on round video messages. It was removed on purpose: do not bring it back.
 
-**In-app updater** (`VeyraUpdater`, see §7.3)
+**In-app updater** (`VeyraUpdater`, see Section 7.3)
 - Updates come from this repository's GitHub releases, never from Telegram's `help.getAppUpdate`, which only knows the official app and would offer the official APK.
 
 ## 5. Coding conventions
@@ -116,7 +116,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - **Expect `master` to move under you.** Fetch before you push.
 - Resolving a conflict by hand:
   1. Merge upstream (`git fetch https://github.com/TelegramMessenger/Telegram-Android.git master`) into `master`. Never rebase `master`.
-  2. In every conflicted file, take upstream's new structure, then re-apply each Veyra hook (§4).
+  2. In every conflicted file, take upstream's new structure, then re-apply each Veyra hook (Section 4).
   3. If upstream deletes a file Veyra had modified, find where the code moved and port the hook. Accept the deletion only when the feature is intentionally gone.
   4. Keep `APP_PACKAGE=org.veyra.messenger`. Take upstream's `APP_VERSION_CODE` / `APP_VERSION_NAME`.
   5. Update the version defaults in `veyra-build.yml` (`veyra-version` default, run-name, `VERSION_NAME`, release text) and the version badge in `README.md`.
@@ -149,6 +149,13 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
   - Tag: `v<version>`.
   - Assets: `Veyra.<version>-<abi>.apk`, `Veyra.<version>-universal.apk`, `SHA256SUMS.txt`.
   - The body starts with `<!-- veyra-build: <run_number> -->`.
+- Build-speed settings (keep them; each one was measured):
+  - Submodules are fetched in a separate step: shallow, 8 in parallel, with retries. Checkout itself runs with `submodules: false`.
+  - Gradle comes from the wrapper. `setup-gradle` only caches; don't pin another `gradle-version` there.
+  - Gradle build cache plus ccache. ccache is restored before the build and saved with `if: always()`, so a failed run still keeps its objects. Changing ccache hash inputs (for example `CCACHE_BASEDIR`, or the compiler flags) invalidates the whole cache once.
+  - Daemon JVM args are passed on the `gradlew` command line (`-Dorg.gradle.jvmargs=...`, ParallelGC), not in `gradle.properties`, which upstream owns.
+  - `VEYRA_NATIVE_DEBUG_SYMBOLS=NONE` skips native symbol tables. They are only useful for Play bundles.
+  - R8 (~4.5 min) is the largest remaining cost. It is deliberately left on (full mode, as upstream).
 
 ### 7.3 Updater contract (don't break it)
 - `VeyraUpdater` reads `https://api.github.com/repos/x1cen/Veyra/releases`. A release is newer if its tag version is higher, or the version is equal and its `veyra-build` marker is higher than the installed `veyra_build` resource (= `VEYRA_BUILD_NUMBER` = `github.run_number`).
@@ -162,7 +169,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
   - **Parse check** (catches syntax errors):
     `javac -XDshould-stop.ifNoError=PARSE -XDshould-stop.ifError=PARSE -proc:none -d /tmp/out <files>`
   - For new self-contained classes, type-check against small stubs of the Android/Telegram classes they use.
-  - Check that every new reference resolves: grep for the field/method, and confirm it is not one of the fields moved into `config` (§5).
+  - Check that every new reference resolves: grep for the field/method, and confirm it is not one of the fields moved into `config` (Section 5).
   - Re-read your diff of every upstream file, and check that existing Veyra hooks around it are untouched.
 - If a CI build fails, read the job log (`gh api repos/x1cen/Veyra/actions/runs/<id>/jobs`, then the job's logs) and fix the root cause. Don't disable checks.
 - Say clearly in your report what was verified, and how.
@@ -186,7 +193,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 
 ## 11. Before you finish — checklist
 
-- [ ] All Veyra features in §4 still work, or the change was explicitly requested.
+- [ ] All Veyra features in Section 4 still work, or the change was explicitly requested.
 - [ ] Upstream files touched only with minimal, fully qualified, commented hooks.
 - [ ] No secrets, no model identifiers, no stray build files committed.
 - [ ] Parse/type checks run on all changed Java files; you stated what could not be verified.
