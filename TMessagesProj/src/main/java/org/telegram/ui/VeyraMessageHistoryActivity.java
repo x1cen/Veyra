@@ -12,6 +12,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -40,6 +41,7 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
@@ -309,6 +311,22 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
     // --- Message Versions Adapter (Native Telegram Chat Style) ---
     private class VersionsAdapter extends RecyclerListView.SelectionAdapter {
 
+        private static final int COLLAPSED_LINES = 6;
+
+        private void applyExpandedState(VersionEntry entry, TextView messageView, View fadeView, TextView label, ImageView arrow, boolean animated) {
+            boolean expanded = entry.isExpanded;
+            messageView.setMaxLines(expanded ? Integer.MAX_VALUE : COLLAPSED_LINES);
+            fadeView.setVisibility(expanded ? View.GONE : View.VISIBLE);
+            label.setText(LocaleController.getString(expanded ? R.string.ShowLess : R.string.ShowMore));
+            float rotation = expanded ? 180f : 0f;
+            arrow.animate().cancel();
+            if (animated) {
+                arrow.animate().rotation(rotation).setDuration(220).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+            } else {
+                arrow.setRotation(rotation);
+            }
+        }
+
         @Override
         public int getItemCount() {
             return versionEntries.size();
@@ -382,15 +400,44 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             messageView.setMovementMethod(LinkMovementMethod.getInstance());
             messageView.setTextDirection(View.TEXT_DIRECTION_LOCALE);
             messageView.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-            bubble.addView(messageView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            // Text + bottom fade while collapsed (as Telegram's expandable quotes / fact checks: no "…")
+            FrameLayout textContainer = new FrameLayout(context);
+            textContainer.addView(messageView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            View fadeView = new View(context);
+            fadeView.setId(30);
+            fadeView.setVisibility(View.GONE);
+            textContainer.addView(fadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 36, Gravity.BOTTOM));
+            bubble.addView(textContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
-            // "Show more / Show less" for long text
-            TextView showMoreBtn = new TextView(context);
+            // "Show more / Show less" footer, styled like the in-bubble comments button: divider, link text, chevron
+            LinearLayout showMoreBtn = new LinearLayout(context);
             showMoreBtn.setId(27);
-            showMoreBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-            showMoreBtn.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
-            showMoreBtn.setPadding(0, AndroidUtilities.dp(2), 0, AndroidUtilities.dp(2));
-            bubble.addView(showMoreBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+            showMoreBtn.setOrientation(LinearLayout.VERTICAL);
+
+            View showMoreDivider = new View(context);
+            showMoreDivider.setId(31);
+            showMoreBtn.addView(showMoreDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
+
+            LinearLayout showMoreRow = new LinearLayout(context);
+            showMoreRow.setOrientation(LinearLayout.HORIZONTAL);
+            showMoreRow.setGravity(Gravity.CENTER_VERTICAL);
+            showMoreRow.setPadding(0, AndroidUtilities.dp(8), 0, AndroidUtilities.dp(4));
+
+            TextView showMoreText = new TextView(context);
+            showMoreText.setId(32);
+            showMoreText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            showMoreText.setTypeface(AndroidUtilities.bold());
+            showMoreText.setSingleLine(true);
+            showMoreRow.addView(showMoreText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+            ImageView showMoreArrow = new ImageView(context);
+            showMoreArrow.setId(33);
+            showMoreArrow.setImageResource(R.drawable.arrow_more);
+            showMoreArrow.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            showMoreRow.addView(showMoreArrow, LayoutHelper.createLinear(16, 16, 12, 0, 0, 0));
+
+            showMoreBtn.addView(showMoreRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            bubble.addView(showMoreBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
 
             // Inline buttons container
             LinearLayout inlineContainer = new LinearLayout(context);
@@ -443,7 +490,11 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             LinearLayout bubble = root.findViewById(20);
             TextView nameView = root.findViewById(26);
             TextView messageView = root.findViewById(23);
-            TextView showMoreBtn = root.findViewById(27);
+            LinearLayout showMoreBtn = root.findViewById(27);
+            View fadeView = root.findViewById(30);
+            View showMoreDivider = root.findViewById(31);
+            TextView showMoreText = root.findViewById(32);
+            ImageView showMoreArrow = root.findViewById(33);
             LinearLayout inlineContainer = root.findViewById(28);
             TextView editedLabel = root.findViewById(21);
             TextView timeView = root.findViewById(22);
@@ -580,28 +631,36 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             messageView.setText(formatted);
 
             // Show More / Show Less
+            messageView.setEllipsize(null);
+            messageView.setTag(entry);
+            fadeView.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{ bubbleColor & 0x00FFFFFF, bubbleColor }));
+            showMoreDivider.setBackgroundColor(Theme.multAlpha(timeColor, 0.25f));
+            showMoreText.setTextColor(linkColor);
+            showMoreArrow.setColorFilter(linkColor);
+            showMoreBtn.setBackground(Theme.createRadSelectorDrawable(Theme.multAlpha(linkColor, 0.12f), 6, 6));
             String plainStr = ssb.toString();
             boolean isLong = plainStr.length() > 250 || (plainStr.contains("\n") && plainStr.split("\n").length > 5);
             if (isLong) {
                 showMoreBtn.setVisibility(View.VISIBLE);
-                showMoreBtn.setTextColor(linkColor);
-                if (entry.isExpanded) {
-                    messageView.setMaxLines(Integer.MAX_VALUE);
-                    messageView.setEllipsize(null);
-                    showMoreBtn.setText("Show less ▲");
-                } else {
-                    messageView.setMaxLines(5);
-                    messageView.setEllipsize(TextUtils.TruncateAt.END);
-                    showMoreBtn.setText("Show more ▼");
-                }
+                applyExpandedState(entry, messageView, fadeView, showMoreText, showMoreArrow, false);
                 showMoreBtn.setOnClickListener(v -> {
                     entry.isExpanded = !entry.isExpanded;
-                    notifyItemChanged(position);
+                    applyExpandedState(entry, messageView, fadeView, showMoreText, showMoreArrow, true);
+                });
+                // The length heuristic can overshoot (wide screens): hide the footer when the text fits anyway.
+                // Without ellipsize the layout keeps every line, so getLineCount() is the real line count.
+                messageView.post(() -> {
+                    if (messageView.getTag() == entry && !entry.isExpanded && messageView.getLayout() != null
+                            && messageView.getLineCount() <= COLLAPSED_LINES) {
+                        showMoreBtn.setVisibility(View.GONE);
+                        fadeView.setVisibility(View.GONE);
+                    }
                 });
             } else {
                 showMoreBtn.setVisibility(View.GONE);
+                showMoreBtn.setOnClickListener(null);
+                fadeView.setVisibility(View.GONE);
                 messageView.setMaxLines(Integer.MAX_VALUE);
-                messageView.setEllipsize(null);
             }
 
             // Inline buttons rendering
