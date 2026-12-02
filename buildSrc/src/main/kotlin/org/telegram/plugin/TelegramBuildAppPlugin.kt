@@ -4,6 +4,8 @@ import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import com.android.build.api.variant.ApplicationVariant
+import com.android.build.api.variant.FilterConfiguration
+import com.android.build.api.variant.VariantOutputConfiguration
 import com.android.build.gradle.internal.res.LinkApplicationAndroidResourcesTask
 import org.gradle.api.Plugin
 import org.gradle.api.Project
@@ -25,6 +27,9 @@ class TelegramBuildAppPlugin : Plugin<Project> {
     private companion object {
         // Last digit of the APK/AAB version code, by the "minApi" flavor.
         val ABI_VERSION_CODES = mapOf("bundleAfat" to 1, "afat" to 9)
+
+        // Last digit of the version code of a per-ABI split APK (Veyra builds one APK per architecture).
+        val SPLIT_ABI_VERSION_CODES = mapOf("armeabi-v7a" to 1, "x86" to 2, "x86_64" to 8, "arm64-v8a" to 9)
     }
 
     override fun apply(project: Project) {
@@ -50,9 +55,25 @@ class TelegramBuildAppPlugin : Plugin<Project> {
                 .defaultConfig.versionCode
                 ?: error("defaultConfig.versionCode is not set in ${project.path}")
             (variant as ApplicationVariant).outputs.forEach { output ->
-                output.versionCode.set(baseVersionCode * 10 + abiVersionCode)
-                if (telegramApp.apkName.isPresent) {
-                    output.outputFileName.set(telegramApp.apkName)
+                // Veyra: with ABI splits enabled every architecture is its own output and needs its own
+                // file name and version code; the universal APK and an unsplit build keep the old rules.
+                val splitAbi = output.filters
+                    .firstOrNull { it.filterType == FilterConfiguration.FilterType.ABI }
+                    ?.identifier
+                val apkBase = if (telegramApp.apkName.isPresent) telegramApp.apkName.get().removeSuffix(".apk") else null
+                if (splitAbi != null) {
+                    val splitCode = SPLIT_ABI_VERSION_CODES[splitAbi]
+                        ?: error("No version code digit for ABI '$splitAbi' in ${project.path}")
+                    output.versionCode.set(baseVersionCode * 10 + splitCode)
+                    if (apkBase != null) {
+                        output.outputFileName.set("$apkBase-$splitAbi.apk")
+                    }
+                } else {
+                    output.versionCode.set(baseVersionCode * 10 + abiVersionCode)
+                    if (apkBase != null) {
+                        val universal = output.outputType == VariantOutputConfiguration.OutputType.UNIVERSAL
+                        output.outputFileName.set(if (universal) "$apkBase-universal.apk" else "$apkBase.apk")
+                    }
                 }
             }
         }
