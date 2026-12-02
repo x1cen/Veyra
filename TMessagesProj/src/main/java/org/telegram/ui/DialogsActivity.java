@@ -9811,11 +9811,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         for (int i = 0; i < dialogs.size(); i++) {
             long did = dialogs.get(i).id;
             TLRPC.Dialog dialog = dialogs.get(i);
+            org.veyra.client.VeyraGhost.prepareMarkAllRead(did);
             if (getMessagesController().isForum(did) || getMessagesController().isMonoForumWithManageRights(did)) {
                 getMessagesController().markAllTopicsAsRead(did);
             }
-            org.veyra.client.VeyraGhost.allowSendReadOnce(did);
-            getMessagesController().markMentionsAsRead(did, 0);
+            if (!org.veyra.client.VeyraGhost.markAllReadLocalOnly) {
+                getMessagesController().markMentionsAsRead(did, 0);
+            }
             getMessagesController().markDialogAsRead(did, dialog.top_message, dialog.top_message, dialog.last_message_date, false, 0, 0, true, 0);
         }
     }

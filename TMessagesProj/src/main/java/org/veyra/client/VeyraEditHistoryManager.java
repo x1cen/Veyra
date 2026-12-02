@@ -458,8 +458,8 @@ public final class VeyraEditHistoryManager {
         }
         try {
             SQLiteDatabase db = getHelper(account).getReadableDatabase();
-            Cursor cursor = db.rawQuery("SELECT date, text, data FROM " + TABLE_NAME + " WHERE dialog_id = ? AND message_id = ?" + accountClause(account) + " ORDER BY id ASC",
-                    withAccount(account, String.valueOf(dialogId), String.valueOf(messageId)));
+            Cursor cursor = db.rawQuery("SELECT date, text, data FROM " + TABLE_NAME + " WHERE (dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account) + " ORDER BY id ASC",
+                    withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(messageId)));
             if (cursor != null) {
                 while (cursor.moveToNext()) {
                     int date = cursor.getInt(0);
@@ -485,8 +485,8 @@ public final class VeyraEditHistoryManager {
         }
         try {
             SQLiteDatabase db = getHelper(account).getReadableDatabase();
-            Cursor cursor = db.rawQuery("SELECT 1 FROM " + TABLE_NAME + " WHERE dialog_id = ? AND message_id = ?" + accountClause(account) + " LIMIT 1",
-                    withAccount(account, String.valueOf(dialogId), String.valueOf(messageId)));
+            Cursor cursor = db.rawQuery("SELECT 1 FROM " + TABLE_NAME + " WHERE (dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account) + " LIMIT 1",
+                    withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(messageId)));
             boolean exists = cursor != null && cursor.moveToFirst();
             if (cursor != null) cursor.close();
             return exists;

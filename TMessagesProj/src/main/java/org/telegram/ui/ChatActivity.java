@@ -4020,15 +4020,9 @@ public class ChatActivity extends BaseFragment implements
                     }
                     clearSelectionMode();
                 } else if (id == edit) {
-                    MessageObject messageObject = null;
+                    // Veyra: locally kept deleted messages don't take part in the selection actions
+                    MessageObject messageObject = getSingleActiveSelectedMessage();
                     for (int a = 1; a >= 0; a--) {
-                        if (messageObject == null && selectedMessagesIds[a].size() == 1) {
-                            ArrayList<Integer> ids = new ArrayList<>();
-                            for (int b = 0; b < selectedMessagesIds[a].size(); b++) {
-                                ids.add(selectedMessagesIds[a].keyAt(b));
-                            }
-                            messageObject = messagesDict[a].get(ids.get(0));
-                        }
                         selectedMessagesIds[a].clear();
                         selectedMessagesCanCopyIds[a].clear();
                         selectedMessagesCanStarIds[a].clear();
@@ -8252,8 +8246,11 @@ public class ChatActivity extends BaseFragment implements
         actionsButtonsLayout.setReplyButtonOnClickListener(v -> {
             MessageObject messageObject = null;
             for (int a = 1; a >= 0; a--) {
-                if (messageObject == null && selectedMessagesIds[a].size() != 0) {
-                    messageObject = messagesDict[a].get(selectedMessagesIds[a].keyAt(0));
+                for (int b = 0; messageObject == null && b < selectedMessagesIds[a].size(); b++) {
+                    MessageObject candidate = messagesDict[a].get(selectedMessagesIds[a].keyAt(b));
+                    if (candidate != null && !candidate.isDeleted()) {
+                        messageObject = candidate;
+                    }
                 }
                 selectedMessagesIds[a].clear();
                 selectedMessagesCanCopyIds[a].clear();
@@ -10993,7 +10990,8 @@ public class ChatActivity extends BaseFragment implements
             actionModeViews.add(actionMode.addItemWithWidth(forward, R.drawable.msg_forward, dp(48), LocaleController.getString(R.string.Forward)));
             actionModeViews.add(actionMode.addItemWithWidth(delete, R.drawable.msg_delete, dp(48), LocaleController.getString(R.string.Delete)));
         }
-        actionMode.setItemVisibility(edit, canEditMessagesCount == 1 && selectedMessagesIds[0].size() + selectedMessagesIds[1].size() == 1 ? View.VISIBLE : View.GONE);
+        MessageObject activeSelected = getSingleActiveSelectedMessage();
+        actionMode.setItemVisibility(edit, activeSelected != null && activeSelected.canEditMessage(currentChat) ? View.VISIBLE : View.GONE);
         actionMode.setItemVisibility(copy, selectedMessagesCanCopyIds[0].size() + selectedMessagesCanCopyIds[1].size() != 0 ? View.VISIBLE : View.GONE);
         actionMode.setItemVisibility(star, selectedMessagesCanStarIds[0].size() + selectedMessagesCanStarIds[1].size() != 0 ? View.VISIBLE : View.GONE);
         actionMode.setItemVisibility(delete, cantDeleteMessagesCount == 0 ? View.VISIBLE : View.GONE);
@@ -20288,6 +20286,24 @@ public class ChatActivity extends BaseFragment implements
         return cache != null && (cache.exists() || new File(cache.getAbsolutePath() + ".enc").exists());
     }
 
+    // Veyra: the only selected message that is not a locally kept deleted one, or null.
+    private MessageObject getSingleActiveSelectedMessage() {
+        MessageObject result = null;
+        for (int a = 1; a >= 0; a--) {
+            for (int b = 0; b < selectedMessagesIds[a].size(); b++) {
+                MessageObject msg = selectedMessagesIds[a].valueAt(b);
+                if (msg == null || msg.isDeleted()) {
+                    continue;
+                }
+                if (result != null) {
+                    return null;
+                }
+                result = msg;
+            }
+        }
+        return result;
+    }
+
     private void addToSelectedMessages(MessageObject messageObject, boolean outside) {
         addToSelectedMessages(messageObject, outside, true);
     }
@@ -20486,7 +20502,20 @@ public class ChatActivity extends BaseFragment implements
                 if (starItem != null) {
                     starItem.setIcon(hasUnfavedSelected ? R.drawable.msg_fave : R.drawable.msg_unfave);
                 }
-                final int newEditVisibility = canEditMessagesCount == 1 && selectedCount == 1 ? View.VISIBLE : View.GONE;
+                // Veyra: a locally kept deleted message must not switch off edit / reply / share for the others.
+                int activeCount = 0;
+                MessageObject activeMessage = null;
+                for (int a = 0; a < 2; a++) {
+                    for (int b = 0, N = selectedMessagesIds[a].size(); b < N; b++) {
+                        MessageObject msg = selectedMessagesIds[a].valueAt(b);
+                        if (msg != null && !msg.isDeleted()) {
+                            activeCount++;
+                            activeMessage = msg;
+                        }
+                    }
+                }
+                final boolean activeCanEdit = activeCount == 1 && activeMessage != null && activeMessage.canEditMessage(currentChat);
+                final int newEditVisibility = activeCanEdit ? View.VISIBLE : View.GONE;
                 if (actionsButtonsLayout != null) {
                     boolean allowChatActions = true;
                     if (bottomChannelButtonsLayout != null && bottomChannelButtonsLayout.getVisibility() == View.VISIBLE && !bottomOverlayChatWaitsReply ||
@@ -20498,10 +20527,15 @@ public class ChatActivity extends BaseFragment implements
 
                     if (chatMode == MODE_SCHEDULED || !allowChatActions || selectedMessagesIds[0].size() != 0 && selectedMessagesIds[1].size() != 0) {
                         newVisibility = View.GONE;
-                    } else if (selectedCount == 1) {
+                    } else if (activeCount == 0) {
+                        newVisibility = View.GONE;
+                    } else if (activeCount == 1) {
                         newVisibility = View.VISIBLE;
                         for (int b = 0, N = selectedMessagesIds[0].size(); b < N; b++) {
                             MessageObject message = selectedMessagesIds[0].valueAt(b);
+                            if (message.isDeleted()) {
+                                continue;
+                            }
                             if (ChatObject.isForum(currentChat) && !canSendMessageToTopic(message)) {
                                 newVisibility = View.GONE;
                                 break;
@@ -20513,6 +20547,9 @@ public class ChatActivity extends BaseFragment implements
                         for (int a = 0; a < 2; a++) {
                             for (int b = 0, N = selectedMessagesIds[a].size(); b < N; b++) {
                                 MessageObject message = selectedMessagesIds[a].valueAt(b);
+                                if (message.isDeleted()) {
+                                    continue;
+                                }
                                 long groupId = message.getGroupId();
                                 if (groupId == 0 || lastGroupId != 0 && lastGroupId != groupId || (ChatObject.isForum(currentChat) && !canSendMessageToTopic(message))) {
                                     newVisibility = View.GONE;
@@ -20541,13 +20578,13 @@ public class ChatActivity extends BaseFragment implements
                 }
 
                 if (shareItem != null) {
-                    boolean show = selectedCount == 1 && !noforwards;
+                    boolean show = activeCount == 1 && !noforwards;
                     if (show) {
                         show = false;
                         for (int a = 0; a < 2; ++a) {
                             for (int i = 0; i < selectedMessagesIds[a].size(); ++i) {
                                 MessageObject msg = selectedMessagesIds[a].valueAt(i);
-                                if (msg == null) continue;
+                                if (msg == null || msg.isDeleted()) continue;
                                 if (msg.isVoiceOnce() || msg.isRoundOnce()) continue;
                                 if (msg.messageOwner.noforwards) continue;
                                 if (msg.isVoice() || msg.isRoundVideo())
@@ -36353,7 +36390,7 @@ public class ChatActivity extends BaseFragment implements
                 for (int b = 0; b < ids.size(); b++) {
                     Integer id = ids.get(b);
                     MessageObject messageObject = selectedMessagesIds[a].get(id);
-                    if (messageObject != null) {
+                    if (messageObject != null && !messageObject.isDeleted()) {
                         fmessages.add(messageObject);
                     }
                 }
@@ -48044,11 +48081,6 @@ public class ChatActivity extends BaseFragment implements
                     options.add(OPTION_COPY);
                     icons.add(R.drawable.msg_copy);
                 }
-                if (selectedObject != null && org.veyra.client.VeyraEditHistoryManager.hasHistory(currentAccount, selectedObject.getDialogId(), selectedObject.getId())) {
-                    items.add("Edit History");
-                    options.add(OPTION_VIEW_EDIT_HISTORY);
-                    icons.add(R.drawable.msg_recent);
-                }
                 if (!isThreadChat() && chatMode != MODE_SCHEDULED && currentChat != null && primaryMessage != null && (currentChat.has_link || primaryMessage.hasReplies()) && currentChat.megagroup && primaryMessage.canViewThread()) {
                     if (primaryMessage.hasReplies()) {
                         items.add(LocaleController.formatPluralString("ViewReplies", primaryMessage.getRepliesCount()));
@@ -48421,6 +48453,19 @@ public class ChatActivity extends BaseFragment implements
             items.add(getString(R.string.WelcomeMessageRevert));
             options.add(OPTION_WELCOME_REVERT);
             icons.add(R.drawable.outline_revert_24);
+        }
+
+        // Veyra: Edit History is added once for every kind of message that was really sent,
+        // not only for the message types that happen to go through one menu branch.
+        if (type >= 1 && type != 20 && selectedObject != null && selectedObject.getId() > 0 && !options.contains(OPTION_VIEW_EDIT_HISTORY)
+                && org.veyra.client.VeyraEditHistoryManager.hasHistory(currentAccount, selectedObject.getDialogId(), selectedObject.getId())) {
+            int historyIndex = options.indexOf(OPTION_DELETE);
+            if (historyIndex < 0) {
+                historyIndex = options.size();
+            }
+            items.add(historyIndex, "Edit History");
+            options.add(historyIndex, OPTION_VIEW_EDIT_HISTORY);
+            icons.add(historyIndex, R.drawable.msg_recent);
         }
     }
 

@@ -100,15 +100,23 @@ public class VeyraScope {
     public final int id;
     private final String key;
     private final HashMap<String, Boolean> defaults;
+    private final boolean defaultLimit;
 
     public boolean limitEnabled;
     private final ConcurrentHashMap<String, Boolean> options = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Boolean> overrides = new ConcurrentHashMap<>();
 
     public VeyraScope(int id, String key, HashMap<String, Boolean> defaults) {
+        this(id, key, defaults, false);
+    }
+
+    // defaultLimit: whether "Limit Scope" starts on (the chat-type defaults apply) until the user changes it.
+    public VeyraScope(int id, String key, HashMap<String, Boolean> defaults, boolean defaultLimit) {
         this.id = id;
         this.key = key;
         this.defaults = defaults;
+        this.defaultLimit = defaultLimit;
+        this.limitEnabled = defaultLimit;
         options.putAll(defaults);
         load();
         REGISTRY.put(id, this);
@@ -123,7 +131,7 @@ public class VeyraScope {
         if (p == null) {
             return;
         }
-        limitEnabled = p.getBoolean(key + "_limit", false);
+        limitEnabled = p.getBoolean(key + "_limit", defaultLimit);
         SharedPreferences.Editor ed = p.edit();
         boolean migrated = false;
         for (int i = 0; i < ALL_OPTS.length; i++) {
@@ -489,10 +497,10 @@ public class VeyraScope {
             OPT_PRIVATE, OPT_BOTS,
             OPT_PRIVATE_GROUPS, OPT_PRIVATE_GROUPS_SMALL,
             OPT_PUBLIC_GROUPS, OPT_PUBLIC_GROUPS_SMALL,
-            OPT_SKIP_GROUPS_OWN_ADMIN, OPT_SKIP_CHANNELS_OWN_ADMIN));
+            OPT_SKIP_GROUPS_OWN_ADMIN, OPT_SKIP_CHANNELS_OWN_ADMIN), true);
     public static final VeyraScope HISTORY = new VeyraScope(SCOPE_HISTORY, "history", defs(
             OPT_PRIVATE, OPT_BOTS,
             OPT_PRIVATE_GROUPS, OPT_PRIVATE_GROUPS_SMALL,
             OPT_PUBLIC_GROUPS, OPT_PUBLIC_GROUPS_SMALL,
-            OPT_SKIP_GROUPS_OWN_ADMIN, OPT_SKIP_CHANNELS_OWN_ADMIN));
+            OPT_SKIP_GROUPS_OWN_ADMIN, OPT_SKIP_CHANNELS_OWN_ADMIN), true);
 }

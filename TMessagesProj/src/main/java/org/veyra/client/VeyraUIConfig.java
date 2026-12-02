@@ -35,6 +35,7 @@ public class VeyraUIConfig {
 
     // Edit History & Privacy
     public static boolean editHistoryEnabled = true;
+    public static boolean antiDeleteEnabled = true;
     public static boolean editHistoryDropOldest = true;
     public static int editHistoryLimit = 20;
     public static boolean reactionHistoryEnabled = true;
@@ -75,6 +76,7 @@ public class VeyraUIConfig {
             roundVideoWatermark = prefs.getBoolean("roundVideoWatermark", false);
             downloadSpeedBoost = prefs.getInt("downloadSpeedBoost", 1);
             editHistoryEnabled = prefs.getBoolean("editHistoryEnabled", true);
+            antiDeleteEnabled = prefs.getBoolean("antiDeleteEnabled", true);
             editHistoryLimit = prefs.getInt("editHistoryLimit", 20);
             hidePhoneNumber = prefs.getBoolean("hidePhoneNumber", false);
         }
@@ -91,6 +93,11 @@ public class VeyraUIConfig {
     public static void toggleEditHistory() {
         editHistoryEnabled = !editHistoryEnabled;
         save("editHistoryEnabled", editHistoryEnabled);
+    }
+
+    public static void toggleAntiDelete() {
+        antiDeleteEnabled = !antiDeleteEnabled;
+        save("antiDeleteEnabled", antiDeleteEnabled);
     }
 
     public static void toggleHidePhoneNumber() {
@@ -140,11 +147,11 @@ public class VeyraUIConfig {
     }
 
     public static boolean isAntiDeleteInScope(int account, long dialogId) {
-        return VeyraScope.ANTI_DELETE.isInScope(account, dialogId, true);
+        return antiDeleteEnabled && VeyraScope.ANTI_DELETE.isInScope(account, dialogId, true);
     }
 
     public static boolean isAntiDeleteInScope(int account, long dialogId, long fromId) {
-        return VeyraScope.ANTI_DELETE.isMessageInScope(account, dialogId, fromId, true);
+        return antiDeleteEnabled && VeyraScope.ANTI_DELETE.isMessageInScope(account, dialogId, fromId, true);
     }
 
     // Scope gate for edit and reaction history logging (same model as anti-delete).
