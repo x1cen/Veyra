@@ -84,6 +84,9 @@ public class VeyraUpdater {
     private String fileName;
     private long fileSize;
     private String sumsUrl;
+    private String releaseUrl;
+    private long publishedAt;
+    private boolean prerelease;
     private String path;
     private long lastCheck;
     private String promptedKey;
@@ -117,6 +120,9 @@ public class VeyraUpdater {
         fileName = p.getString("fileName", null);
         fileSize = p.getLong("fileSize", 0);
         sumsUrl = p.getString("sumsUrl", null);
+        releaseUrl = p.getString("releaseUrl", null);
+        publishedAt = p.getLong("publishedAt", 0);
+        prerelease = p.getBoolean("prerelease", false);
         path = p.getString("path", null);
         lastCheck = p.getLong("lastCheck", 0);
         promptedKey = p.getString("promptedKey", null);
@@ -143,6 +149,9 @@ public class VeyraUpdater {
         putOrRemove(e, "fileName", fileName);
         e.putLong("fileSize", fileSize);
         putOrRemove(e, "sumsUrl", sumsUrl);
+        putOrRemove(e, "releaseUrl", releaseUrl);
+        e.putLong("publishedAt", publishedAt);
+        e.putBoolean("prerelease", prerelease);
         putOrRemove(e, "path", path);
         e.putLong("lastCheck", lastCheck);
         putOrRemove(e, "promptedKey", promptedKey);
@@ -167,6 +176,9 @@ public class VeyraUpdater {
         fileName = null;
         fileSize = 0;
         sumsUrl = null;
+        releaseUrl = null;
+        publishedAt = 0;
+        prerelease = false;
         path = null;
     }
 
@@ -281,6 +293,42 @@ public class VeyraUpdater {
         return new BetaUpdate(version, build, changelog);
     }
 
+    // Details of the pending update for the update sheet.
+    public String getChangelog() {
+        return changelog;
+    }
+
+    public long getFileSize() {
+        return fileSize;
+    }
+
+    public long getPublishedAt() {
+        return publishedAt;
+    }
+
+    public boolean isPrerelease() {
+        return prerelease;
+    }
+
+    public String getReleaseUrl() {
+        return !TextUtils.isEmpty(releaseUrl) ? releaseUrl : RELEASES_PAGE;
+    }
+
+    // GitHub timestamps look like 2026-12-02T21:13:28Z; returns unix seconds, 0 if unparsable.
+    private static long parseIsoDate(String iso) {
+        if (TextUtils.isEmpty(iso)) {
+            return 0;
+        }
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            java.util.Date d = f.parse(iso);
+            return d != null ? d.getTime() / 1000 : 0;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
     public boolean isDownloading() {
         return downloading;
     }
@@ -380,6 +428,9 @@ public class VeyraUpdater {
                 fileName = release.fileName;
                 fileSize = release.fileSize;
                 sumsUrl = release.sumsUrl;
+                releaseUrl = release.releaseUrl;
+                publishedAt = release.publishedAt;
+                prerelease = release.prerelease;
             } else if (!downloading) {
                 clearPending();
             }
@@ -421,6 +472,9 @@ public class VeyraUpdater {
         String fileName;
         long fileSize;
         String sumsUrl;
+        String releaseUrl;
+        long publishedAt;
+        boolean prerelease;
     }
 
     private static Release pickRelease(JSONArray releases, boolean prereleases) {
@@ -483,6 +537,9 @@ public class VeyraUpdater {
             rel.fileName = apk.optString("name", null);
             rel.fileSize = apk.optLong("size", 0);
             rel.sumsUrl = sums;
+            rel.releaseUrl = r.optString("html_url", null);
+            rel.publishedAt = parseIsoDate(r.optString("published_at", null));
+            rel.prerelease = r.optBoolean("prerelease");
             if (TextUtils.isEmpty(rel.fileUrl) || TextUtils.isEmpty(rel.fileName)) {
                 continue;
             }

@@ -266,26 +266,55 @@ public class VeyraUpdateAlertDialog extends BottomSheet {
         textView.setText("Update Veyra");
         linearLayout.addView(textView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 23, 16, 23, 0));
 
+        org.veyra.client.VeyraUpdater updater = org.veyra.client.VeyraUpdater.getInstance();
+
         TextView messageTextView = new TextView(getContext());
         messageTextView.setTextColor(Theme.getColor(Theme.key_dialogTextGray3));
         messageTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        messageTextView.setMovementMethod(new AndroidUtilities.LinkMovementMethodMy());
-        messageTextView.setLinkTextColor(Theme.getColor(Theme.key_dialogTextLink));
-        messageTextView.setText(appUpdate.versionCode > 0 ? "Version " + appUpdate.version + " (build " + appUpdate.versionCode + ")\nInstalled: " + org.veyra.client.VeyraUpdater.currentVersionLabel() : "Version " + appUpdate.version + "\nInstalled: " + org.veyra.client.VeyraUpdater.currentVersionLabel());
+        messageTextView.setText("A new version of Veyra is available.");
         messageTextView.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.TOP);
-        linearLayout.addView(messageTextView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 23, 0, 23, 5));
+        linearLayout.addView(messageTextView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 23, 4, 23, 0));
 
-        if (!TextUtils.isEmpty(appUpdate.changelog)) {
-            TextView changelogTextView = new TextView(getContext());
-            changelogTextView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
-            changelogTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-            changelogTextView.setMovementMethod(new AndroidUtilities.LinkMovementMethodMy());
-            changelogTextView.setLinkTextColor(Theme.getColor(Theme.key_dialogTextLink));
-            changelogTextView.setText(Emoji.replaceEmoji(appUpdate.changelog, changelogTextView.getPaint().getFontMetricsInt(), false));
-            NotificationCenter.listenEmojiLoading(changelogTextView);
-            changelogTextView.setGravity(Gravity.LEFT | Gravity.TOP);
-            linearLayout.addView(changelogTextView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP, 23, 15, 23, 0));
+        // Version details card; the changelog itself opens from the "What's New" row.
+        LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(0, AndroidUtilities.dp(4), 0, AndroidUtilities.dp(4));
+        card.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(12), Theme.multAlpha(Theme.getColor(Theme.key_dialogTextBlack), 0.05f)));
+
+        String newVersion = appUpdate.versionCode > 0 ? appUpdate.version + " (build " + appUpdate.versionCode + ")" : appUpdate.version;
+        addInfoRow(card, "New version", newVersion);
+        addInfoRow(card, "Installed", org.veyra.client.VeyraUpdater.currentVersionLabel());
+        addInfoRow(card, "Release", updater.isPrerelease() ? "Preview" : "Stable");
+        if (updater.getFileSize() > 0) {
+            addInfoRow(card, "Download size", AndroidUtilities.formatFileSize(updater.getFileSize()));
         }
+        if (updater.getPublishedAt() > 0) {
+            addInfoRow(card, "Released", LocaleController.formatDateTime(updater.getPublishedAt(), true));
+        }
+
+        View divider = new View(context);
+        divider.setBackgroundColor(Theme.getColor(Theme.key_divider));
+        card.addView(divider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 16, 4, 16, 0));
+
+        LinearLayout changelogRow = new LinearLayout(context);
+        changelogRow.setOrientation(LinearLayout.HORIZONTAL);
+        changelogRow.setGravity(Gravity.CENTER_VERTICAL);
+        changelogRow.setPadding(AndroidUtilities.dp(16), 0, AndroidUtilities.dp(12), 0);
+        changelogRow.setBackground(Theme.createRadSelectorDrawable(Theme.getColor(Theme.key_listSelector), 0, 12));
+        TextView changelogText = new TextView(context);
+        changelogText.setText("What's New");
+        changelogText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        changelogText.setTypeface(AndroidUtilities.bold());
+        changelogText.setTextColor(Theme.getColor(Theme.key_dialogTextLink));
+        changelogRow.addView(changelogText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        android.widget.ImageView arrow = new android.widget.ImageView(context);
+        arrow.setImageResource(R.drawable.msg_arrowright);
+        arrow.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_dialogTextLink), PorterDuff.Mode.SRC_IN));
+        changelogRow.addView(arrow, LayoutHelper.createLinear(24, 24));
+        changelogRow.setOnClickListener(v -> showChangelog(context, newVersion, updater));
+        card.addView(changelogRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+
+        linearLayout.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 20, 16, 20, 8));
 
         FrameLayout.LayoutParams frameLayoutParams = new FrameLayout.LayoutParams(LayoutHelper.MATCH_PARENT, AndroidUtilities.getShadowHeight(), Gravity.BOTTOM | Gravity.LEFT);
         frameLayoutParams.bottomMargin = AndroidUtilities.dp(130);
@@ -319,6 +348,49 @@ public class VeyraUpdateAlertDialog extends BottomSheet {
         scheduleButton.setText(LocaleController.getString(R.string.AppUpdateRemindMeLater), false);
         scheduleButton.setOnClickListener(v -> dismiss());
         container.addView(scheduleButton, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.FILL_HORIZONTAL | Gravity.BOTTOM, 20, 4, 20, 8));
+    }
+
+    private static void addInfoRow(LinearLayout card, String label, CharSequence value) {
+        Context context = card.getContext();
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(7), AndroidUtilities.dp(16), AndroidUtilities.dp(7));
+
+        TextView labelView = new TextView(context);
+        labelView.setText(label);
+        labelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        labelView.setTextColor(Theme.getColor(Theme.key_dialogTextGray3));
+        labelView.setSingleLine(true);
+        row.addView(labelView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView valueView = new TextView(context);
+        valueView.setText(value);
+        valueView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        valueView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
+        valueView.setGravity(Gravity.END);
+        valueView.setSingleLine(true);
+        valueView.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(valueView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 12, 0, 0, 0));
+
+        card.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    }
+
+    private static void showChangelog(Context context, String version, org.veyra.client.VeyraUpdater updater) {
+        String changelog = updater.getChangelog();
+        org.telegram.ui.ActionBar.AlertDialog.Builder builder = new org.telegram.ui.ActionBar.AlertDialog.Builder(context);
+        builder.setTitle("What's New in " + version);
+        if (TextUtils.isEmpty(changelog)) {
+            builder.setMessage("No release notes were published for this version.");
+        } else {
+            TextView probe = new TextView(context);
+            probe.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+            builder.setMessage(Emoji.replaceEmoji(changelog, probe.getPaint().getFontMetricsInt(), false));
+        }
+        builder.setPositiveButton(LocaleController.getString(R.string.OK), null);
+        final String url = updater.getReleaseUrl();
+        builder.setNeutralButton("View on GitHub", (dialog, which) -> org.telegram.messenger.browser.Browser.openUrl(context, url));
+        builder.show();
     }
 
     private void runShadowAnimation(final int num, final boolean show) {
