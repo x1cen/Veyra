@@ -133,7 +133,8 @@ public class DialogCellTags {
         ) {
             for (int i = 0; i < allFilters.size(); ++i) {
                 MessagesController.DialogFilter filter = allFilters.get(i);
-                if (filter == null || filter == currentFilter || filter.color < 0)
+                // Veyra: folders without a picked colour are tagged too (Tag.fromFilter derives a colour from the folder id).
+                if (filter == null || filter == currentFilter || filter.isDefault())
                     continue;
                 if (filter.includesDialog(account, dialogId)) {
                     filters.add(filter);

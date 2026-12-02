@@ -48458,7 +48458,10 @@ public class ChatActivity extends BaseFragment implements
         // Veyra: Edit History is added once for every kind of message that was really sent,
         // not only for the message types that happen to go through one menu branch.
         if (type >= 1 && type != 20 && selectedObject != null && selectedObject.getId() > 0 && !options.contains(OPTION_VIEW_EDIT_HISTORY)
-                && org.veyra.client.VeyraEditHistoryManager.hasHistory(currentAccount, selectedObject.getDialogId(), selectedObject.getId())) {
+                && org.veyra.client.VeyraUIConfig.editHistoryEnabled
+                && (org.veyra.client.VeyraEditHistoryManager.hasHistory(currentAccount, selectedObject.getDialogId(), selectedObject.getId())
+                    || selectedObject.messageOwner != null && !selectedObject.isOutOwner() && !selectedObject.messageOwner.edit_hide
+                        && ((selectedObject.messageOwner.flags & TLRPC.MESSAGE_FLAG_EDITED) != 0 || selectedObject.messageOwner.edit_date != 0))) {
             int historyIndex = options.indexOf(OPTION_DELETE);
             if (historyIndex < 0) {
                 historyIndex = options.size();
