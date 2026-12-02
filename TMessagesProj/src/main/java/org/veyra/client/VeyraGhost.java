@@ -37,6 +37,8 @@ public class VeyraGhost {
     public static boolean hideSecretRead = true;
     public static boolean hideReadReactions = false;
     public static boolean hideMediaReceipts = false;
+    // "Mark all as read" only clears the unread state on this device and never tells Telegram.
+    public static boolean markAllReadLocalOnly = false;
 
     // Views
     public static boolean hideStories = true;
@@ -45,6 +47,7 @@ public class VeyraGhost {
     public static final int LARGE_GROUP_MIN_MEMBERS = 100;
 
     private static final java.util.concurrent.ConcurrentHashMap<Long, Long> allowedReadDialogs = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Long> forcedLocalDialogs = new java.util.concurrent.ConcurrentHashMap<>();
 
     static {
         load();
@@ -75,6 +78,7 @@ public class VeyraGhost {
         hideSecretRead = prefs.getBoolean("hideSecretRead", true);
         hideReadReactions = prefs.getBoolean("hideReadReactions", false);
         hideMediaReceipts = prefs.getBoolean("hideMediaReceipts", false);
+        markAllReadLocalOnly = prefs.getBoolean("markAllReadLocalOnly", false);
         hideStories = prefs.getBoolean("hideStories", true);
         hideChannelViews = prefs.getBoolean("hideChannelViews", false);
     }
@@ -113,6 +117,7 @@ public class VeyraGhost {
     public static void toggleHideSecretRead() { hideSecretRead = !hideSecretRead; save("hideSecretRead", hideSecretRead); }
     public static void toggleHideReadReactions() { hideReadReactions = !hideReadReactions; save("hideReadReactions", hideReadReactions); }
     public static void toggleHideMediaReceipts() { hideMediaReceipts = !hideMediaReceipts; save("hideMediaReceipts", hideMediaReceipts); }
+    public static void toggleMarkAllReadLocalOnly() { markAllReadLocalOnly = !markAllReadLocalOnly; save("markAllReadLocalOnly", markAllReadLocalOnly); }
     public static void toggleHideStories() { hideStories = !hideStories; save("hideStories", hideStories); }
     public static void toggleHideChannelViews() { hideChannelViews = !hideChannelViews; save("hideChannelViews", hideChannelViews); }
 
@@ -135,10 +140,39 @@ public class VeyraGhost {
         }
     }
 
+    // Explicit user actions (opening the menu, marking a chat read) let the next receipt through.
+    // The window is generous because forum topics and large lists are processed asynchronously.
     public static void allowSendReadOnce(long dialogId) {
         if (dialogId != 0) {
-            allowedReadDialogs.put(dialogId, System.currentTimeMillis() + 3000L);
+            allowedReadDialogs.put(dialogId, System.currentTimeMillis() + 10000L);
         }
+    }
+
+    // Chats marked by the "Mark all as read" button: the receipt goes out, unless the user chose to keep
+    // that button local, in which case it is blocked even when Ghost Mode itself is off.
+    public static void prepareMarkAllRead(long dialogId) {
+        if (dialogId == 0) {
+            return;
+        }
+        if (markAllReadLocalOnly) {
+            allowedReadDialogs.remove(dialogId);
+            forcedLocalDialogs.put(dialogId, System.currentTimeMillis() + 15000L);
+        } else {
+            forcedLocalDialogs.remove(dialogId);
+            allowedReadDialogs.put(dialogId, System.currentTimeMillis() + 15000L);
+        }
+    }
+
+    private static boolean isForcedLocal(long dialogId) {
+        Long expire = forcedLocalDialogs.get(dialogId);
+        if (expire == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() <= expire) {
+            return true;
+        }
+        forcedLocalDialogs.remove(dialogId);
+        return false;
     }
 
     public static boolean consumeSendReadAllowed(long dialogId) {
@@ -191,6 +225,9 @@ public class VeyraGhost {
     }
 
     public static boolean shouldHideRead(long dialogId) {
+        if (isForcedLocal(dialogId)) {
+            return true;
+        }
         if (!ghostMode || !hideRead) {
             return false;
         }
@@ -198,6 +235,9 @@ public class VeyraGhost {
     }
 
     public static boolean shouldHideRead(int account, long dialogId) {
+        if (isForcedLocal(dialogId)) {
+            return true;
+        }
         if (isReadExempt(account, dialogId)) {
             return false;
         }
@@ -205,11 +245,11 @@ public class VeyraGhost {
     }
 
     public static boolean shouldHideSecretRead(long encryptedDialogId) {
-        return hideSecretRead && shouldHideRead(encryptedDialogId);
+        return isForcedLocal(encryptedDialogId) || hideSecretRead && shouldHideRead(encryptedDialogId);
     }
 
     public static boolean shouldHideSecretRead(int account, long encryptedDialogId) {
-        return hideSecretRead && shouldHideRead(account, encryptedDialogId);
+        return isForcedLocal(encryptedDialogId) || hideSecretRead && shouldHideRead(account, encryptedDialogId);
     }
 
     public static boolean shouldHideReadReactions() {

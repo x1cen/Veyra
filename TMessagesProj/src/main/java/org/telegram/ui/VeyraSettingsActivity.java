@@ -16,6 +16,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.veyra.client.VeyraDatabase;
 import org.veyra.client.VeyraGhost;
+import org.veyra.client.VeyraLocalRead;
 import org.veyra.client.VeyraScope;
 import org.veyra.client.VeyraUIConfig;
 
@@ -165,6 +166,18 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.shadow());
     }
 
+    private void showSyncWithTelegramAlert() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle("Sync with Telegram");
+        builder.setMessage("Forget the chats this device marked as read locally and reload the real read state from Telegram? Chats you read in Ghost Mode will show as unread again.");
+        builder.setPositiveButton("Sync", (dialog, which) -> VeyraLocalRead.syncWithTelegram());
+        builder.setNegativeButton("Cancel", null);
+        showDialog(builder.create());
+    }
+
     private void buildGhost(List<VeyraSettingsRow> r) {
         r.add(VeyraSettingsRow.header("Online Status"));
         r.add(VeyraSettingsRow.toggle(
@@ -225,6 +238,10 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.toggle("Voice & Video Playback", "Don't report played voice and video messages. Mentions and view-once media are always reported",
                 () -> VeyraGhost.hideMediaReceipts, val -> VeyraGhost.toggleHideMediaReceipts(), false
         ).enabledWhen(() -> VeyraGhost.hideRead));
+        r.add(VeyraSettingsRow.toggle("Mark All as Read Stays Local", "The Mark all as read button only clears unread badges on this device. Telegram is not told",
+                () -> VeyraGhost.markAllReadLocalOnly, val -> VeyraGhost.toggleMarkAllReadLocalOnly(), true
+        ));
+        r.add(VeyraSettingsRow.button("Sync with Telegram", false, false, this::showSyncWithTelegramAlert));
         r.add(VeyraSettingsRow.shadow());
 
         r.add(VeyraSettingsRow.header("Scope"));
@@ -256,22 +273,24 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
 
     private void buildChats(List<VeyraSettingsRow> r) {
         r.add(VeyraSettingsRow.header("Messages"));
-        r.add(VeyraSettingsRow.toggle(
+        r.add(VeyraSettingsRow.toggleWithAction(
                 "Message Edit History Log",
-                "Log and view previous versions of edited messages",
+                VeyraUIConfig.editHistoryEnabled ? "Enabled. Tap to configure scope" : "Disabled. Tap to enable",
                 () -> VeyraUIConfig.editHistoryEnabled,
                 val -> {
                     VeyraUIConfig.toggleEditHistory();
                     reloadRows();
                 },
-                true
+                true,
+                () -> {
+                    if (VeyraUIConfig.editHistoryEnabled) {
+                        presentFragment(new VeyraScopeSettingsActivity(VeyraScope.SCOPE_HISTORY));
+                    } else {
+                        VeyraUIConfig.toggleEditHistory();
+                        reloadRows();
+                    }
+                }
         ));
-        r.add(VeyraSettingsRow.detail(
-                "History Scope",
-                () -> VeyraScope.HISTORY.limitEnabled ? "Limited" : "Everywhere",
-                false,
-                () -> presentFragment(new VeyraScopeSettingsActivity(VeyraScope.SCOPE_HISTORY))
-        ).enabledWhen(() -> VeyraUIConfig.editHistoryEnabled));
         r.add(VeyraSettingsRow.toggle(
                 "Ignore Blocked Messages in Groups",
                 "Blur media and collapse messages from blocked users",
@@ -282,11 +301,23 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.shadow());
 
         r.add(VeyraSettingsRow.header("Anti-Delete"));
-        r.add(VeyraSettingsRow.detail(
-                "Anti-Delete Scope",
-                () -> VeyraScope.ANTI_DELETE.limitEnabled ? "Limited" : "Everywhere",
+        r.add(VeyraSettingsRow.toggleWithAction(
+                "Anti-Delete Messages",
+                VeyraUIConfig.antiDeleteEnabled ? "Enabled. Tap to configure scope" : "Disabled. Tap to enable",
+                () -> VeyraUIConfig.antiDeleteEnabled,
+                val -> {
+                    VeyraUIConfig.toggleAntiDelete();
+                    reloadRows();
+                },
                 false,
-                () -> presentFragment(new VeyraScopeSettingsActivity(VeyraScope.SCOPE_ANTI_DELETE))
+                () -> {
+                    if (VeyraUIConfig.antiDeleteEnabled) {
+                        presentFragment(new VeyraScopeSettingsActivity(VeyraScope.SCOPE_ANTI_DELETE));
+                    } else {
+                        VeyraUIConfig.toggleAntiDelete();
+                        reloadRows();
+                    }
+                }
         ));
         r.add(VeyraSettingsRow.shadow());
 

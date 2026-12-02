@@ -1629,9 +1629,6 @@ public class MessagesController extends BaseController implements NotificationCe
         revokeTimePmLimit = mainPreferences.getInt("revokeTimePmLimit", 2147483647);
         canRevokePmInbox = mainPreferences.getBoolean("canRevokePmInbox", canRevokePmInbox);
         preloadFeaturedStickers = mainPreferences.getBoolean("preloadFeaturedStickers", false);
-        youtubePipType = mainPreferences.getString("youtubePipType", "disabled");
-        keepAliveService = mainPreferences.getBoolean("keepAliveService", false);
-        backgroundConnection = mainPreferences.getBoolean("backgroundConnection", false);
         promoDialogId = 0;
         nextPromoInfoCheckTime = Integer.MAX_VALUE;
         promoDialogType = 0;
@@ -11617,6 +11614,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         continue;
                     }
                 }
+                org.veyra.client.VeyraLocalRead.apply(currentAccount, d);
                 new_dialogs_dict.put(d.id, d);
 
                 if (allowCheck && loadType == DIALOGS_LOAD_TYPE_CACHE && (d.read_outbox_max_id == 0 || d.read_inbox_max_id == 0) && d.top_message != 0) {
@@ -12237,6 +12235,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         }
                     }
                 }
+                org.veyra.client.VeyraLocalRead.apply(currentAccount, d);
                 new_dialogs_dict.put(d.id, d);
                 dialogsToUpdate.put(d.id, d.unread_count);
 
@@ -12680,6 +12679,9 @@ public class MessagesController extends BaseController implements NotificationCe
                 ? org.veyra.client.VeyraGhost.shouldHideSecretRead(currentAccount, task.dialogId)
                 : org.veyra.client.VeyraGhost.shouldHideRead(currentAccount, task.dialogId);
         if (ghostBlocked) {
+            if (task.replyId == 0 && !DialogObject.isEncryptedDialog(task.dialogId)) {
+                org.veyra.client.VeyraLocalRead.record(currentAccount, task.dialogId, task.maxId);
+            }
             if (task.replyId != 0) {
                 boolean hasNewer = false;
                 for (int i = deferredGhostRepliesTasks.size() - 1; i >= 0; i--) {
@@ -12714,6 +12716,9 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             }
             return;
+        }
+        if (task.replyId == 0 && task.monoForumPeerId == 0 && !DialogObject.isEncryptedDialog(task.dialogId)) {
+            org.veyra.client.VeyraLocalRead.remove(currentAccount, task.dialogId);
         }
         if (task.replyId != 0 && task.monoForumPeerId == 0) {
             TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
@@ -12791,6 +12796,19 @@ public class MessagesController extends BaseController implements NotificationCe
             a--;
             size--;
         }
+    }
+
+    // Veyra "Sync with Telegram": drop everything held back locally and reload the real read state.
+    public void resyncReadStateFromServer() {
+        Utilities.stageQueue.postRunnable(() -> {
+            deferredGhostReadTasks.clear();
+            deferredGhostRepliesTasks.clear();
+            AndroidUtilities.runOnUIThread(() -> {
+                dialogs_read_inbox_max.clear();
+                loadDialogs(0, 0, 100, false);
+                loadDialogs(1, 0, 100, false);
+            });
+        });
     }
 
     public void markDialogAsReadNow(long dialogId, long replyId) {
