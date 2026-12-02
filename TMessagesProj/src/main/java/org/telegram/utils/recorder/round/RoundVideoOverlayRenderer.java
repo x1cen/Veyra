@@ -57,8 +57,6 @@ final class RoundVideoOverlayRenderer {
     private static final int TEXTURE_NORMAL = 0;
     private static final int TEXTURE_BUFFER_WATERMARK = 8;
 
-    private static WatermarkAtlas cachedWatermark360;
-    private static WatermarkAtlas cachedWatermark480;
 
     private static final String TEXTURE_VERTEX_SHADER =
             "attribute vec4 aPosition;\n" +
@@ -250,7 +248,6 @@ final class RoundVideoOverlayRenderer {
     private final TransitionProgram transitionProgram;
     private final GaussianBlurProgram gaussianBlurProgram;
     private final GaussianBlurProgram switchGaussianBlurProgram;
-    private final Program watermarkProgram;
     private final FloatBuffer vertexBuffer;
     private final FloatBuffer textureBuffer;
     private FloatBuffer cameraTextureBuffer;
@@ -264,7 +261,6 @@ final class RoundVideoOverlayRenderer {
     private final int[] frameBuffers = new int[8];
     private final int[] textures = new int[10];
 
-    private int logoFrame;
     private int historyReadTexture = TEXTURE_BLUR;
     private int historyWriteTexture = TEXTURE_BLUR_TEMP;
     private int switchOldBackgroundTexture = TEXTURE_BLUR;
@@ -301,7 +297,6 @@ final class RoundVideoOverlayRenderer {
         switchGaussianBlurProgram = new GaussianBlurProgram(
                 SWITCH_GAUSSIAN_BLUR_FRAGMENT_SHADER
         );
-        watermarkProgram = new Program(TEXTURE_VERTEX_SHADER, WATERMARK_FRAGMENT_SHADER);
 
         float[] textureData = new float[TEXTURE_BUFFER_WATERMARK + LOGO_FRAME_COUNT * 24];
         setTextureCoordinates(textureData, TEXTURE_NORMAL, 0f, 1f, 1f, 0f);
@@ -311,8 +306,6 @@ final class RoundVideoOverlayRenderer {
         updateCameraTextureBuffers();
 
         GLES20.glGenTextures(textures.length, textures, 0);
-        // Veyra: the text watermark is drawn even when composition (blur) is disabled.
-        createWatermarkAtlas(vertexData, textureData);
         if (compositionEnabled) {
             createColorTexture(TEXTURE_BLUR, BLUR_SIZE, BLUR_SIZE, GLES20.GL_LINEAR);
             createColorTexture(TEXTURE_BLUR_TEMP, BLUR_SIZE, BLUR_SIZE, GLES20.GL_LINEAR);
@@ -392,7 +385,6 @@ final class RoundVideoOverlayRenderer {
         } else {
             renderRawCameraToOutput(cameraTexture, textureMatrix, outputWidth, outputHeight);
         }
-        renderWatermarks();
     }
 
     void renderPreview(
@@ -502,7 +494,6 @@ final class RoundVideoOverlayRenderer {
         GLES20.glUniform1f(transitionProgram.newBlurHandle, newBlur);
         GLES20.glUniform1f(transitionProgram.mixHandle, mix);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-        renderWatermarks();
     }
 
     void finishCameraSwitch(long frameTimeNs) {
@@ -526,7 +517,6 @@ final class RoundVideoOverlayRenderer {
         transitionProgram.release();
         gaussianBlurProgram.release();
         switchGaussianBlurProgram.release();
-        if (watermarkProgram != null) watermarkProgram.release();
         GLES20.glDeleteTextures(textures.length, textures, 0);
         GLES20.glDeleteFramebuffers(frameBuffers.length, frameBuffers, 0);
     }
@@ -577,25 +567,6 @@ final class RoundVideoOverlayRenderer {
         bindTexture(1, backgroundTexture);
         bindTexture(2, TEXTURE_MASK);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-    }
-
-    private void renderWatermarks() {
-        if (!org.veyra.client.VeyraUIConfig.roundVideoWatermark) return;
-        if (watermarkProgram == null) return;
-        GLES20.glEnable(GLES20.GL_BLEND);
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
-
-        int frame = logoFrame++ % LOGO_FRAME_COUNT;
-        bindProgram(
-                watermarkProgram,
-                TEXTURE_BUFFER_WATERMARK + frame * 24,
-                VERTEX_WATERMARK
-        );
-        bindTexture(0, TEXTURE_WATERMARK);
-        // Veyra: draw only the text quad (first 6 vertices); the Telegram logo quad is skipped.
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6);
-
-        GLES20.glDisable(GLES20.GL_BLEND);
     }
 
     private void renderRawCamera(
@@ -909,116 +880,6 @@ final class RoundVideoOverlayRenderer {
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4);
     }
 
-    private void createWatermarkAtlas(float[] vertexData, float[] textureData) {
-        configureTexture(TEXTURE_WATERMARK, GLES20.GL_LINEAR);
-        WatermarkAtlas atlas = getWatermarkAtlas(outputSize);
-        for (int frame = 0; frame < LOGO_FRAME_COUNT; frame++) {
-            int x = frame % 8;
-            int y = frame / 8;
-            int textureOffset = TEXTURE_BUFFER_WATERMARK + frame * 24;
-            setTriangleTextureCoordinates(
-                    textureData,
-                    textureOffset,
-                    0f,
-                    atlas.logoAtlasHeight / (float) atlas.height,
-                    atlas.textSize / (float) atlas.width,
-                    1f
-            );
-            setTriangleTextureCoordinates(
-                    textureData,
-                    textureOffset + 12,
-                    atlas.frameSize * x / (float) atlas.width,
-                    atlas.frameSize * y / (float) atlas.height,
-                    atlas.frameSize * (x + 1) / (float) atlas.width,
-                    atlas.frameSize * (y + 1) / (float) atlas.height
-            );
-        }
-
-        float textScale = atlas.textSize / (float) outputSize;
-        setTriangleVertexCoordinates(
-                vertexData,
-                VERTEX_WATERMARK,
-                1f - textScale * 2f,
-                -1f,
-                1f,
-                -1f + textScale * 2f
-        );
-        float logoScale = atlas.frameSize / (float) outputSize;
-        setTriangleVertexCoordinates(
-                vertexData,
-                VERTEX_WATERMARK + 18,
-                -1f,
-                -1f,
-                -1f + logoScale * 2f,
-                -1f + logoScale * 2f
-        );
-        ByteBuffer pixels = atlas.pixels.duplicate();
-        pixels.position(0);
-        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
-        GLES20.glTexImage2D(
-                GLES20.GL_TEXTURE_2D,
-                0,
-                GLES20.GL_ALPHA,
-                atlas.width,
-                atlas.height,
-                0,
-                GLES20.GL_ALPHA,
-                GLES20.GL_UNSIGNED_BYTE,
-                pixels
-        );
-        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4);
-    }
-
-    private static synchronized WatermarkAtlas getWatermarkAtlas(int outputSize) {
-        WatermarkAtlas cached = outputSize == 360
-                ? cachedWatermark360
-                : outputSize == 480 ? cachedWatermark480 : null;
-        if (cached != null) return cached;
-
-        int textSize = Math.round(outputSize * 372f / 1536f);
-        int logoSize = Math.round(outputSize * 0.2f);
-        int logoOffset = Math.round(outputSize * 28f / 1536f);
-        int frameSize = logoSize - logoOffset * 2;
-        int logoAtlasWidth = frameSize * 8;
-        int logoAtlasHeight = frameSize * 4;
-        int atlasWidth = Math.max(logoAtlasWidth, textSize);
-        int atlasHeight = logoAtlasHeight + textSize;
-
-        // Veyra: the Telegram plane logo is not rendered; its atlas region stays empty.
-        Bitmap atlasBitmap = Bitmap.createBitmap(atlasWidth, atlasHeight, Bitmap.Config.ALPHA_8);
-        Canvas canvas = new Canvas(atlasBitmap);
-
-        Bitmap text = AndroidUtilities.getBitmapFromRaw(R.raw.round_blur_overlay_text);
-        if (text != null) {
-            Bitmap scaled = Bitmap.createScaledBitmap(text, textSize, textSize, true);
-            Bitmap alpha = scaled.extractAlpha();
-            canvas.drawBitmap(alpha, 0f, logoAtlasHeight, null);
-            alpha.recycle();
-            scaled.recycle();
-            text.recycle();
-        }
-
-        if (atlasBitmap.getRowBytes() != atlasWidth) {
-            atlasBitmap.recycle();
-            throw new IllegalStateException("Unexpected watermark atlas stride");
-        }
-        ByteBuffer pixels = ByteBuffer.allocateDirect(atlasWidth * atlasHeight);
-        atlasBitmap.copyPixelsToBuffer(pixels);
-        pixels.position(0);
-        WatermarkAtlas result = new WatermarkAtlas(
-                atlasWidth,
-                atlasHeight,
-                textSize,
-                frameSize,
-                logoAtlasHeight,
-                pixels
-        );
-        atlasBitmap.recycle();
-        if (outputSize == 360) cachedWatermark360 = result;
-        else if (outputSize == 480) cachedWatermark480 = result;
-        return result;
-    }
-
     private void configureTexture(int textureIndex, int filter) {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[textureIndex]);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, filter);
@@ -1261,31 +1122,6 @@ final class RoundVideoOverlayRenderer {
         GaussianBlurProgram(@NonNull String fragmentShader) {
             super(TEXTURE_VERTEX_SHADER, fragmentShader);
             offsetHandle = GLES20.glGetUniformLocation(program, "texOffset");
-        }
-    }
-
-    private static final class WatermarkAtlas {
-        final int width;
-        final int height;
-        final int textSize;
-        final int frameSize;
-        final int logoAtlasHeight;
-        final ByteBuffer pixels;
-
-        WatermarkAtlas(
-                int width,
-                int height,
-                int textSize,
-                int frameSize,
-                int logoAtlasHeight,
-                @NonNull ByteBuffer pixels
-        ) {
-            this.width = width;
-            this.height = height;
-            this.textSize = textSize;
-            this.frameSize = frameSize;
-            this.logoAtlasHeight = logoAtlasHeight;
-            this.pixels = pixels;
         }
     }
 

@@ -100,6 +100,26 @@ android {
         manifest.srcFile '../TMessagesProj/config/release/AndroidManifest_standalone.xml'
     }
 
+    // Veyra: one APK per architecture plus a universal one when TARGET_ARCH asks for it.
+    // File names and version codes of the outputs are set by TelegramBuildAppPlugin.
+    splits {
+        abi {
+            def targetArch = System.getenv("TARGET_ARCH") ?: (project.hasProperty("targetArch") ? project.property("targetArch") : "")
+            if (targetArch == "all" || targetArch == "auto" || targetArch == "arm64-v8a,armeabi-v7a") {
+                enable true
+                reset()
+                if (targetArch == "arm64-v8a,armeabi-v7a") {
+                    include "arm64-v8a", "armeabi-v7a"
+                } else {
+                    include "arm64-v8a", "armeabi-v7a", "x86_64"
+                }
+                universalApk true
+            } else {
+                enable false
+            }
+        }
+    }
+
     flavorDimensions = ["minApi"]
 
     productFlavors {
