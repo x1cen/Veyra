@@ -29,17 +29,19 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
 
     private static final int MAX_CHATS = 300;
 
-    // Chat tabs, in display order. ALL is always shown; the others only when they have chats.
-    private static final int TAB_ALL = 0;
+    // Chat tabs, in display order; a tab is shown only when it has chats. Every chat is in exactly one tab:
+    // chats whose type isn't known yet (not loaded on this device) go to Other.
+    private static final int TAB_OTHER = 0;
     private static final int TAB_PRIVATE = 1;
     private static final int TAB_CONTACTS = 2;
     private static final int TAB_GROUPS = 3;
     private static final int TAB_CHANNELS = 4;
     private static final int TAB_BOTS = 5;
     private static final int TAB_SECRET = 6;
-    private static final String[] TAB_TITLES = {"All", "Private", "Contacts", "Groups", "Channels", "Bots", "Secret"};
+    private static final int[] TAB_ORDER = {1, 2, 3, 4, 5, 6, 0};
+    private static final String[] TAB_TITLES = {"Other", "Private", "Contacts", "Groups", "Channels", "Bots", "Secret"};
 
-    private int selectedTab = TAB_ALL;
+    private int selectedTab = -1; // -1: the first tab that has chats
 
     private VeyraDatabase.DetailedStats stats;
     private boolean loading;
@@ -126,25 +128,21 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
             for (int i = 0; i < s.dialogs.size(); i++) {
                 long did = normalizeDialogId(s.dialogs.get(i).dialogId);
                 allIds.add(did);
-                int tab = allTabs[i] = tabOf(did);
-                if (tab != TAB_ALL) {
-                    tabCounts[tab]++;
-                }
+                tabCounts[allTabs[i] = tabOf(did)]++;
             }
-            if (selectedTab != TAB_ALL && tabCounts[selectedTab] == 0) {
-                selectedTab = TAB_ALL; // the tab emptied out (e.g. after clearing)
+            ArrayList<Integer> ids = new ArrayList<>();
+            for (int k = 0; k < TAB_ORDER.length; k++) {
+                if (tabCounts[TAB_ORDER[k]] > 0) ids.add(TAB_ORDER[k]);
+            }
+            if (selectedTab < 0 || tabCounts[selectedTab] == 0) {
+                selectedTab = ids.get(0); // first visit, or the tab emptied out (e.g. after clearing)
             }
             for (int i = 0; i < s.dialogs.size(); i++) {
                 long did = allIds.get(i);
-                if (selectedTab == TAB_ALL || allTabs[i] == selectedTab) {
+                if (allTabs[i] == selectedTab) {
                     shown.add(s.dialogs.get(i));
                     shownIds.add(did);
                 }
-            }
-            ArrayList<Integer> ids = new ArrayList<>();
-            ids.add(TAB_ALL);
-            for (int t = 1; t < TAB_TITLES.length; t++) {
-                if (tabCounts[t] > 0) ids.add(t);
             }
             int[] tabIds = new int[ids.size()];
             String[] tabTitles = new String[ids.size()];
@@ -374,23 +372,23 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         return "Chat " + did;
     }
 
-    // Which tab a chat belongs to; chats that aren't loaded yet only appear under All.
+    // Which tab a chat belongs to; chats that aren't loaded yet go to Other.
     private int tabOf(long did) {
         if (DialogObject.isEncryptedDialog(did)) {
             return TAB_SECRET;
         }
         if (did > 0) {
             TLRPC.User user = VeyraScope.findUser(currentAccount, did);
-            if (user == null) return TAB_ALL;
+            if (user == null) return TAB_OTHER;
             if (user.bot) return TAB_BOTS;
             return user.contact && !UserObject.isUserSelf(user) ? TAB_CONTACTS : TAB_PRIVATE;
         }
         if (did < 0) {
             TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
-            if (chat == null) return TAB_ALL;
+            if (chat == null) return TAB_OTHER;
             return org.telegram.messenger.ChatObject.isChannelAndNotMegaGroup(chat) ? TAB_CHANNELS : TAB_GROUPS;
         }
-        return TAB_ALL;
+        return TAB_OTHER;
     }
 
     // User or chat behind the dialog for the avatar; for secret chats the other user.
