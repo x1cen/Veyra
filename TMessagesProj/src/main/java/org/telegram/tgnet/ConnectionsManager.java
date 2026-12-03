@@ -1071,12 +1071,20 @@ public class ConnectionsManager extends BaseController {
                 native_onHostNameResolved(hostName, address, resolvedDomain.getAddress());
             } else {
                 ResolveHostByNameTask task = resolvingHostnameTasks.get(hostName);
+                // Veyra: after a failed lookup, report failure only when the back-off window ends, so an
+                // unresolvable proxy host isn't retried thousands of times per second.
+                long veyraDnsDelay = task == null ? org.veyra.client.VeyraDnsBackoff.remainingDelay(hostName) : 0;
+                if (veyraDnsDelay > 0) {
+                    AndroidUtilities.runOnUIThread(() -> native_onHostNameResolved(hostName, address, ""), veyraDnsDelay);
+                    return;
+                }
                 if (task == null) {
                     task = new ResolveHostByNameTask(hostName);
                     try {
                         task.executeOnExecutor(DNS_THREAD_POOL_EXECUTOR, null, null, null);
                     } catch (Throwable e) {
                         FileLog.e(e);
+                        org.veyra.client.VeyraDnsBackoff.onFailed(hostName); // Veyra: see getHostByName
                         native_onHostNameResolved(hostName, address, "");
                         return;
                     }
@@ -1395,11 +1403,13 @@ public class ConnectionsManager extends BaseController {
         @Override
         protected void onPostExecute(final ResolvedDomain result) {
             if (result != null) {
+                org.veyra.client.VeyraDnsBackoff.onResolved(currentHostName); // Veyra: see getHostByName
                 dnsCache.put(currentHostName, result);
                 for (int a = 0, N = addresses.size(); a < N; a++) {
                     native_onHostNameResolved(currentHostName, addresses.get(a), result.getAddress());
                 }
             } else {
+                org.veyra.client.VeyraDnsBackoff.onFailed(currentHostName); // Veyra: see getHostByName
                 for (int a = 0, N = addresses.size(); a < N; a++) {
                     native_onHostNameResolved(currentHostName, addresses.get(a), "");
                 }
