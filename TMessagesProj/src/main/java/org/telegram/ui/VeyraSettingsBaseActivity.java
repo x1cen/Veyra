@@ -201,6 +201,9 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                 case 6:
                     view = new CacheControlActivity.UserCell(mContext, null);
                     break;
+                case 7:
+                    view = new TabsCell(mContext);
+                    break;
                 default:
                     view = new ShadowSectionCell(mContext);
                     break;
@@ -283,6 +286,10 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                         userCell.setEnabled(row.isEnabled());
                         break;
                     }
+                    case 7: {
+                        ((TabsCell) holder.itemView).set(row);
+                        break;
+                    }
                 }
             } else if (holder.getItemViewType() == 1) {
                 ((HeaderCell) holder.itemView).setText(row.title);
@@ -307,9 +314,64 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                     return 5;
                 case CHAT:
                     return 6;
+                case TABS:
+                    return 7;
                 default:
                     return 0;
             }
+        }
+    }
+
+    // Telegram's own tab strip (as in Storage Usage), used standalone: it animates its indicator and reports
+    // the tapped tab. Tabs are only rebuilt when the set of tabs changes, so the selection animation survives
+    // the row rebind that follows a tab change.
+    public static class TabsCell extends FrameLayout {
+        private final org.telegram.ui.Components.ViewPagerFixed.TabsView tabsView;
+        private String signature;
+        private VeyraSettingsRow row;
+
+        public TabsCell(Context context) {
+            super(context);
+            tabsView = new org.telegram.ui.Components.ViewPagerFixed.TabsView(context, true, 3, null);
+            tabsView.setDelegate(new org.telegram.ui.Components.ViewPagerFixed.TabsView.TabsViewDelegate() {
+                @Override
+                public void onPageSelected(int page, boolean forward) {
+                    int id = tabsView.getPageIdByPosition(page);
+                    if (row != null && row.onTabSelected != null && id >= 0) {
+                        row.selectedTab = id;
+                        row.onTabSelected.accept(id);
+                    }
+                }
+            });
+            addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP));
+            View divider = new View(context);
+            divider.setBackgroundColor(Theme.getColor(Theme.key_divider));
+            addView(divider, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1f / AndroidUtilities.density, Gravity.BOTTOM));
+        }
+
+        public void set(VeyraSettingsRow row) {
+            this.row = row;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < row.tabIds.length; i++) {
+                sb.append(row.tabIds[i]).append(':').append(row.tabTitles[i]).append(';');
+            }
+            String sig = sb.toString();
+            if (sig.equals(signature)) {
+                return;
+            }
+            signature = sig;
+            tabsView.removeTabs();
+            for (int i = 0; i < row.tabIds.length; i++) {
+                tabsView.addTab(row.tabIds[i], row.tabTitles[i]);
+            }
+            tabsView.finishAddingTabs();
+            // Jump straight to the selected tab (progress 1 = no animation), e.g. after a tab disappeared.
+            tabsView.selectTabWithId(row.selectedTab, 1f);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(48), MeasureSpec.EXACTLY));
         }
     }
 

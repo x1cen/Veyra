@@ -29,6 +29,18 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
 
     private static final int MAX_CHATS = 300;
 
+    // Chat tabs, in display order. ALL is always shown; the others only when they have chats.
+    private static final int TAB_ALL = 0;
+    private static final int TAB_PRIVATE = 1;
+    private static final int TAB_CONTACTS = 2;
+    private static final int TAB_GROUPS = 3;
+    private static final int TAB_CHANNELS = 4;
+    private static final int TAB_BOTS = 5;
+    private static final int TAB_SECRET = 6;
+    private static final String[] TAB_TITLES = {"All", "Private", "Contacts", "Groups", "Channels", "Bots", "Secret"};
+
+    private int selectedTab = TAB_ALL;
+
     private VeyraDatabase.DetailedStats stats;
     private boolean loading;
     private int loadToken;
@@ -105,16 +117,57 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.shadow());
 
         if (s != null && !s.dialogs.isEmpty()) {
-            // Same look as Telegram's Storage Usage > Chats: avatar, name and size, largest first.
+            // Same look as Telegram's Storage Usage > Chats: tabs on top, then avatar, name and size, largest first.
+            int[] tabCounts = new int[TAB_TITLES.length];
+            ArrayList<VeyraDatabase.DialogUsage> shown = new ArrayList<>();
+            ArrayList<Long> shownIds = new ArrayList<>();
+            ArrayList<Long> allIds = new ArrayList<>();
+            int[] allTabs = new int[s.dialogs.size()];
+            for (int i = 0; i < s.dialogs.size(); i++) {
+                long did = normalizeDialogId(s.dialogs.get(i).dialogId);
+                allIds.add(did);
+                int tab = allTabs[i] = tabOf(did);
+                if (tab != TAB_ALL) {
+                    tabCounts[tab]++;
+                }
+            }
+            if (selectedTab != TAB_ALL && tabCounts[selectedTab] == 0) {
+                selectedTab = TAB_ALL; // the tab emptied out (e.g. after clearing)
+            }
+            for (int i = 0; i < s.dialogs.size(); i++) {
+                long did = allIds.get(i);
+                if (selectedTab == TAB_ALL || allTabs[i] == selectedTab) {
+                    shown.add(s.dialogs.get(i));
+                    shownIds.add(did);
+                }
+            }
+            ArrayList<Integer> ids = new ArrayList<>();
+            ids.add(TAB_ALL);
+            for (int t = 1; t < TAB_TITLES.length; t++) {
+                if (tabCounts[t] > 0) ids.add(t);
+            }
+            int[] tabIds = new int[ids.size()];
+            String[] tabTitles = new String[ids.size()];
+            for (int i = 0; i < tabIds.length; i++) {
+                tabIds[i] = ids.get(i);
+                tabTitles[i] = TAB_TITLES[tabIds[i]];
+            }
+
             r.add(VeyraSettingsRow.header("Chats"));
-            int n = Math.min(MAX_CHATS, s.dialogs.size());
+            r.add(VeyraSettingsRow.tabs(tabIds, tabTitles, selectedTab, id -> {
+                if (selectedTab != id) {
+                    selectedTab = id;
+                    reloadRows();
+                }
+            }));
+            int n = Math.min(MAX_CHATS, shown.size());
             for (int i = 0; i < n; i++) {
-                final VeyraDatabase.DialogUsage u = s.dialogs.get(i);
-                final long did = normalizeDialogId(u.dialogId);
+                final VeyraDatabase.DialogUsage u = shown.get(i);
+                final long did = shownIds.get(i);
                 r.add(VeyraSettingsRow.chat(did, chatObject(did), dialogName(did), usageValue(u), () -> showChatOptions(u, did)));
             }
-            if (s.dialogs.size() > n) {
-                r.add(VeyraSettingsRow.detail("More chats", (s.dialogs.size() - n) + " more not shown", false));
+            if (shown.size() > n) {
+                r.add(VeyraSettingsRow.detail("More chats", (shown.size() - n) + " more not shown", false));
             }
             r.add(VeyraSettingsRow.shadow());
         }
@@ -319,6 +372,25 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
             FileLog.e(t);
         }
         return "Chat " + did;
+    }
+
+    // Which tab a chat belongs to; chats that aren't loaded yet only appear under All.
+    private int tabOf(long did) {
+        if (DialogObject.isEncryptedDialog(did)) {
+            return TAB_SECRET;
+        }
+        if (did > 0) {
+            TLRPC.User user = VeyraScope.findUser(currentAccount, did);
+            if (user == null) return TAB_ALL;
+            if (user.bot) return TAB_BOTS;
+            return user.contact && !UserObject.isUserSelf(user) ? TAB_CONTACTS : TAB_PRIVATE;
+        }
+        if (did < 0) {
+            TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
+            if (chat == null) return TAB_ALL;
+            return org.telegram.messenger.ChatObject.isChannelAndNotMegaGroup(chat) ? TAB_CHANNELS : TAB_GROUPS;
+        }
+        return TAB_ALL;
     }
 
     // User or chat behind the dialog for the avatar; for secret chats the other user.

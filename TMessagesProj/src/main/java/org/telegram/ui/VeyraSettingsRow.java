@@ -9,7 +9,7 @@ import java.util.function.Supplier;
 // RecyclerView/Adapter boilerplate in every section activity.
 public class VeyraSettingsRow {
 
-    public enum Type { HEADER, TOGGLE, DETAIL, BUTTON, SHADOW, CATEGORY, CHAT }
+    public enum Type { HEADER, TOGGLE, DETAIL, BUTTON, SHADOW, CATEGORY, CHAT, TABS }
 
     public Type type;
     public String title;
@@ -28,6 +28,11 @@ public class VeyraSettingsRow {
     // CHAT rows: avatar + name + value on the right, like Telegram's Storage Usage chat list.
     public long dialogId;
     public org.telegram.tgnet.TLObject chatObject;
+    // TABS rows: a Telegram tab strip; onTabSelected gets the id of the tapped tab.
+    public int[] tabIds;
+    public String[] tabTitles;
+    public int selectedTab;
+    public java.util.function.IntConsumer onTabSelected;
 
     public boolean isEnabled() {
         return enabledSupplier == null || enabledSupplier.getAsBoolean();
@@ -133,6 +138,16 @@ public class VeyraSettingsRow {
         row.title = title;
         row.subtitle = value;
         row.onClick = onClick;
+        return row;
+    }
+
+    public static VeyraSettingsRow tabs(int[] ids, String[] titles, int selected, java.util.function.IntConsumer onTabSelected) {
+        VeyraSettingsRow row = new VeyraSettingsRow();
+        row.type = Type.TABS;
+        row.tabIds = ids;
+        row.tabTitles = titles;
+        row.selectedTab = selected;
+        row.onTabSelected = onTabSelected;
         return row;
     }
 
