@@ -759,7 +759,7 @@ public final class VeyraEditHistoryManager {
 
     public static void logReaction(int account, long dialogId, int messageId, int date, String reaction,
                                    int newCount, long userId, long selfUserId) {
-        if (!VeyraUIConfig.isChatTypeAllowedForReactionHistory(dialogId) || !VeyraUIConfig.isHistoryInScope(account, dialogId, userId) || TextUtils.isEmpty(reaction)) {
+        if (!VeyraUIConfig.isChatTypeAllowedForReactionHistory(dialogId) || !VeyraScope.REACTIONS.isMessageInScope(account, dialogId, userId, true) || TextUtils.isEmpty(reaction)) {
             return;
         }
         // Ignore own reactions unless enabled in settings
@@ -843,7 +843,7 @@ public final class VeyraEditHistoryManager {
 
     public static void logReactionRemoved(int account, long dialogId, int messageId, int date, String reaction,
                                           long userId, long selfUserId) {
-        if (!VeyraUIConfig.isChatTypeAllowedForReactionHistory(dialogId) || !VeyraUIConfig.isHistoryInScope(account, dialogId, userId) || TextUtils.isEmpty(reaction)) {
+        if (!VeyraUIConfig.isChatTypeAllowedForReactionHistory(dialogId) || !VeyraScope.REACTIONS.isMessageInScope(account, dialogId, userId, true) || TextUtils.isEmpty(reaction)) {
             return;
         }
         long currentSelfId = org.telegram.messenger.UserConfig.getInstance(account).getClientUserId();
@@ -875,6 +875,161 @@ public final class VeyraEditHistoryManager {
         } catch (Exception e) {
             FileLog.e(e);
         }
+    }
+
+    // Stable text key for a reaction: the emoji itself, "d:<document id>" for custom emoji, a star for paid.
+    public static String reactionKey(TLRPC.Reaction reaction) {
+        if (reaction instanceof TLRPC.TL_reactionEmoji) {
+            return ((TLRPC.TL_reactionEmoji) reaction).emoticon;
+        } else if (reaction instanceof TLRPC.TL_reactionCustomEmoji) {
+            return "d:" + ((TLRPC.TL_reactionCustomEmoji) reaction).document_id;
+        } else if (reaction instanceof TLRPC.TL_reactionPaid) {
+            return "\u2B50";
+        }
+        return null;
+    }
+
+    // Returns the custom emoji document id of a key made by reactionKey, or 0.
+    public static long customEmojiId(String key) {
+        if (key != null && key.startsWith("d:")) {
+            try {
+                return Long.parseLong(key.substring(2));
+            } catch (NumberFormatException ignore) {
+            }
+        }
+        return 0;
+    }
+
+    private static boolean samePeerReaction(TLRPC.MessagePeerReaction a, TLRPC.MessagePeerReaction b) {
+        return a != null && b != null && a.peer_id != null && b.peer_id != null
+                && MessageObject.getPeerId(a.peer_id) == MessageObject.getPeerId(b.peer_id)
+                && org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble.equalsTLReaction(a.reaction, b.reaction);
+    }
+
+    /**
+     * Logs reactions that disappeared between two reaction states of a message. Called from
+     * MessagesStorage.updateMessageReactions (storage queue) with the stored and the new state.
+     * The reactor is known when they're in recent_reactions (small chats, or our own reaction);
+     * otherwise one row records how many of that reaction were removed (user_id 0).
+     */
+    public static void logReactionsChange(int account, long dialogId, int messageId,
+                                          TLRPC.MessageReactions old, TLRPC.MessageReactions neu) {
+        if (old == null || neu == null || dialogId == 0 || messageId <= 0 || old.results == null || old.results.isEmpty()) {
+            return;
+        }
+        if (!VeyraUIConfig.isReactionHistoryInScope(account, dialogId)) {
+            return;
+        }
+        long selfId = org.telegram.messenger.UserConfig.getInstance(account).getClientUserId();
+        int date = org.telegram.tgnet.ConnectionsManager.getInstance(account).getCurrentTime();
+        try {
+            for (int a = 0; a < old.results.size(); a++) {
+                TLRPC.ReactionCount was = old.results.get(a);
+                if (was == null || was.reaction == null) {
+                    continue;
+                }
+                TLRPC.ReactionCount now = null;
+                for (int b = 0; b < neu.results.size(); b++) {
+                    TLRPC.ReactionCount rc = neu.results.get(b);
+                    if (rc != null && org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble.equalsTLReaction(was.reaction, rc.reaction)) {
+                        now = rc;
+                        break;
+                    }
+                }
+                int dropped = was.count - (now != null ? now.count : 0);
+                if (dropped <= 0) {
+                    continue;
+                }
+                String key = reactionKey(was.reaction);
+                if (TextUtils.isEmpty(key)) {
+                    continue;
+                }
+                ArrayList<Long> removedBy = new ArrayList<>();
+                if (old.recent_reactions != null) {
+                    for (int b = 0; b < old.recent_reactions.size(); b++) {
+                        TLRPC.MessagePeerReaction pr = old.recent_reactions.get(b);
+                        if (pr == null || pr.peer_id == null
+                                || !org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble.equalsTLReaction(was.reaction, pr.reaction)) {
+                            continue;
+                        }
+                        boolean stillThere = false;
+                        if (neu.recent_reactions != null) {
+                            for (int c = 0; c < neu.recent_reactions.size(); c++) {
+                                if (samePeerReaction(pr, neu.recent_reactions.get(c))) {
+                                    stillThere = true;
+                                    break;
+                                }
+                            }
+                        }
+                        long peerId = MessageObject.getPeerId(pr.peer_id);
+                        if (!stillThere && peerId != 0 && !removedBy.contains(peerId)) {
+                            removedBy.add(peerId);
+                        }
+                    }
+                }
+                // Our own reaction: chosen before, not chosen now (min updates don't carry "chosen").
+                if (!neu.min && was.chosen && (now == null || !now.chosen) && selfId != 0 && !removedBy.contains(selfId)) {
+                    removedBy.add(0, selfId);
+                }
+                // A peer that dropped out of recent_reactions only counts while the total really fell.
+                int logged = 0;
+                for (int b = 0; b < removedBy.size() && logged < dropped; b++) {
+                    long peerId = removedBy.get(b);
+                    if (peerId == selfId && !VeyraUIConfig.reactionHistoryIncludeSelf) {
+                        logged++;
+                        continue;
+                    }
+                    insertRemovedReaction(account, dialogId, messageId, date, key, 1, peerId);
+                    logged++;
+                }
+                if (logged < dropped) {
+                    insertRemovedReaction(account, dialogId, messageId, date, key, dropped - logged, 0);
+                }
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void insertRemovedReaction(int account, long dialogId, int messageId, int date, String reaction, int count, long userId) {
+        if (userId > 0 && !VeyraScope.REACTIONS.isMessageInScope(account, dialogId, userId, true)) {
+            return; // bots are never logged
+        }
+        SQLiteDatabase db = getHelper(account).getWritableDatabase();
+        if (!trimReactions(db, account, dialogId, messageId)) {
+            return;
+        }
+        ContentValues values = new ContentValues();
+        values.put("account", account);
+        values.put("dialog_id", dialogId);
+        values.put("message_id", messageId);
+        values.put("date", date);
+        values.put("reaction", reaction);
+        values.put("count", count);
+        values.put("user_id", userId);
+        values.put("action", "remove");
+        db.insert(REACTION_TABLE_NAME, null, values);
+        markReactionRemoved(account, dialogId, messageId);
+    }
+
+    // Context-menu label for a message's Veyra history screen, or null when there's nothing to show.
+    public static String getHistoryMenuLabel(int account, MessageObject msg) {
+        if (msg == null || msg.getId() <= 0) {
+            return null;
+        }
+        long did = msg.getDialogId();
+        int mid = msg.getId();
+        boolean edits = VeyraUIConfig.editHistoryEnabled && (hasHistory(account, did, mid)
+                || msg.messageOwner != null && !msg.isOutOwner() && !msg.messageOwner.edit_hide
+                    && ((msg.messageOwner.flags & TLRPC.MESSAGE_FLAG_EDITED) != 0 || msg.messageOwner.edit_date != 0)
+                    && VeyraUIConfig.isHistoryInScope(account, did, msg.getFromChatId()));
+        if (edits) {
+            return "Edit History";
+        }
+        if (hasReactionHistory(account, did, mid)) {
+            return "Reaction History";
+        }
+        return null;
     }
 
     // Applies the per-message reaction limit. Returns false when the limit is reached and oldest rows are kept.

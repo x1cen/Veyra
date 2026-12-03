@@ -76,6 +76,7 @@ public class VeyraUIConfig {
             editHistoryEnabled = prefs.getBoolean("editHistoryEnabled", true);
             antiDeleteEnabled = prefs.getBoolean("antiDeleteEnabled", true);
             editHistoryLimit = prefs.getInt("editHistoryLimit", 20);
+            reactionHistoryEnabled = prefs.getBoolean("reactionHistoryEnabled", true);
             hidePhoneNumber = prefs.getBoolean("hidePhoneNumber", false);
         }
     }
@@ -91,6 +92,11 @@ public class VeyraUIConfig {
     public static void toggleEditHistory() {
         editHistoryEnabled = !editHistoryEnabled;
         save("editHistoryEnabled", editHistoryEnabled);
+    }
+
+    public static void toggleReactionHistory() {
+        reactionHistoryEnabled = !reactionHistoryEnabled;
+        save("reactionHistoryEnabled", reactionHistoryEnabled);
     }
 
     public static void toggleAntiDelete() {
@@ -152,13 +158,18 @@ public class VeyraUIConfig {
         return antiDeleteEnabled && VeyraScope.ANTI_DELETE.isMessageInScope(account, dialogId, fromId, true);
     }
 
-    // Scope gate for edit and reaction history logging (same model as anti-delete).
+    // Scope gate for edit history logging (same model as anti-delete).
     public static boolean isHistoryInScope(int account, long dialogId) {
         return VeyraScope.HISTORY.isInScope(account, dialogId, true);
     }
 
     public static boolean isHistoryInScope(int account, long dialogId, long fromId) {
         return VeyraScope.HISTORY.isMessageInScope(account, dialogId, fromId, true);
+    }
+
+    // Reaction history has its own scope; channels and bots are never covered.
+    public static boolean isReactionHistoryInScope(int account, long dialogId) {
+        return reactionHistoryEnabled && VeyraScope.REACTIONS.isInScope(account, dialogId, true);
     }
 
     public static void setTabsTitleType(int val) {

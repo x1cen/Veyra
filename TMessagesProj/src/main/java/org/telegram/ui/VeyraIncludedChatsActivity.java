@@ -97,6 +97,10 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         if (did == 0 || seen.contains(did) || DialogObject.isEncryptedDialog(did)) {
             return;
         }
+        // Chat types this feature never covers (e.g. channels/bots for reaction history) aren't listed.
+        if (scope.isLockedType(currentAccount, did)) {
+            return;
+        }
         TLObject obj = null;
         if (did > 0) {
             TLRPC.User user = VeyraScope.findUser(currentAccount, did);

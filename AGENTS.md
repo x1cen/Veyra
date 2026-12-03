@@ -59,9 +59,10 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - A mark is dropped only when the receipt is really sent, or when the server/cache value is **strictly greater**. The local DB already stores our own mark, so "equal" must not drop it.
 - *Sync with Telegram* calls `MessagesController.resyncReadStateFromServer()`. It refetches via `messages.getPeerDialogs`. Never use `loadDialogs()` for this: it continues pagination from a stored offset.
 
-**Scopes** (`VeyraScope`: `GHOST_READ`, `ANTI_DELETE`, `HISTORY`)
+**Scopes** (`VeyraScope`: `GHOST_READ`, `ANTI_DELETE`, `HISTORY`, `REACTIONS`)
 - Per-feature chat-type options and per-chat overrides; UI in `VeyraScopeSettingsActivity`.
-- Anti-delete and edit history start with *Limit Scope* on and their default chat types ticked.
+- Anti-delete, edit history and reaction history start with *Limit Scope* on and their default chat types ticked.
+- A scope can have *locked* options (constructor `lockedOff`): always off, shown disabled, and chats of that type are never in scope, even with *Limit Scope* off or a manual override, and aren't listed in Included Chats. `REACTIONS` locks Bots, both Channel types and Skip Channels.
 - Their settings rows are toggles that open the scope when tapped while enabled.
 
 **Anti-delete** (`VeyraAntiDelete`, `VeyraUIConfig.antiDeleteEnabled` + scope)
@@ -70,8 +71,12 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 
 **Edit history** (`VeyraEditHistoryManager`, own SQLite DB)
 - Edits are logged from live updates and from `MessagesStorage.logEditsFromStoredMessages`. The second path compares incoming edited messages with the stored copy and covers edits received via getDifference or a history reload.
-- The "Edit History" context-menu entry is added once at the end of `ChatActivity.fillMessageMenu` (before Delete). It respects the scope.
-- Reaction history is part of the same feature.
+- The history context-menu entry is added once at the end of `ChatActivity.fillMessageMenu` (before Delete); `VeyraEditHistoryManager.getHistoryMenuLabel` decides whether it shows and whether it reads "Edit History" or "Reaction History".
+
+**Reaction history** (`VeyraUIConfig.reactionHistoryEnabled` + `VeyraScope.REACTIONS`, same DB as edit history)
+- Logged in `MessagesStorage.updateMessageReactions` via `VeyraEditHistoryManager.logReactionsChange`, which compares the stored reactions with the new ones and records only removals.
+- The reactor is known only while they're in `recent_reactions` (small chats, or our own `chosen` reaction); otherwise one row with `user_id` 0 records how many were removed.
+- Channels and bots are never logged (locked scope options). Shown at the bottom of `VeyraMessageHistoryActivity`.
 
 **Privacy / identity**
 - `VeyraFakeIdentity`: per-account device model, system version, app version, language and fingerprint in `ConnectionsManager`.

@@ -25,7 +25,8 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         switch (scopeId) {
             case VeyraScope.SCOPE_GHOST_READ: return "Read Receipt Scope";
             case VeyraScope.SCOPE_ANTI_DELETE: return "Anti-Delete Scope";
-            case VeyraScope.SCOPE_HISTORY: return "History Scope";
+            case VeyraScope.SCOPE_HISTORY: return "Edit History Scope";
+            case VeyraScope.SCOPE_REACTIONS: return "Reaction History Scope";
             default: return "Scope";
         }
     }
@@ -34,7 +35,8 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         switch (scopeId) {
             case VeyraScope.SCOPE_GHOST_READ: return "Read receipts are hidden";
             case VeyraScope.SCOPE_ANTI_DELETE: return "Deleted messages are kept";
-            case VeyraScope.SCOPE_HISTORY: return "Edits and reactions are logged";
+            case VeyraScope.SCOPE_HISTORY: return "Edits are logged";
+            case VeyraScope.SCOPE_REACTIONS: return "Removed reactions are logged";
             default: return "The feature applies";
         }
     }
@@ -49,7 +51,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Scope"));
         r.add(VeyraSettingsRow.toggle(
                 "Limit Scope",
-                actionVerb() + " everywhere when off. Turn on to restrict to the chats ticked in Included Chats",
+                actionVerb() + (scope.hasLockedOptions() ? " in every supported chat" : " everywhere") + " when off. Turn on to restrict to the chats ticked in Included Chats",
                 () -> scope.limitEnabled,
                 val -> { scope.setLimitEnabled(val); reloadRows(); },
                 false
@@ -104,6 +106,15 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
 
     // Top-level option. Parents reload rows so their sub-options enable/disable right away.
     private VeyraSettingsRow opt(String title, String subtitle, String key, boolean isParent) {
+        if (scope.isLocked(key)) {
+            // Not supported by this feature: shown off and can't be changed.
+            return VeyraSettingsRow.toggle(
+                    title, "Not supported by this feature",
+                    () -> false,
+                    val -> { },
+                    true
+            ).enabledWhen(() -> false);
+        }
         return VeyraSettingsRow.toggle(
                 title, subtitle,
                 () -> scope.isOn(key),
