@@ -173,7 +173,7 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
             }
             VeyraSettingsRow.Type type = r.type;
             return type == VeyraSettingsRow.Type.TOGGLE || type == VeyraSettingsRow.Type.DETAIL ||
-                    type == VeyraSettingsRow.Type.BUTTON || type == VeyraSettingsRow.Type.CATEGORY;
+                    type == VeyraSettingsRow.Type.BUTTON || type == VeyraSettingsRow.Type.CATEGORY || type == VeyraSettingsRow.Type.CHAT;
         }
 
         @NonNull
@@ -197,6 +197,9 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                     break;
                 case 5:
                     view = new CategoryCell(mContext);
+                    break;
+                case 6:
+                    view = new CacheControlActivity.UserCell(mContext, null);
                     break;
                 default:
                     view = new ShadowSectionCell(mContext);
@@ -264,6 +267,22 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                         catCell.setAlpha(enabled ? 1.0f : 0.5f);
                         break;
                     }
+                    case 6: {
+                        CacheControlActivity.UserCell userCell = (CacheControlActivity.UserCell) holder.itemView;
+                        org.telegram.ui.Components.BackupImageView imageView = userCell.getImageView();
+                        if (row.chatObject != null) {
+                            org.telegram.messenger.DialogObject.setDialogPhotoTitle(imageView, row.chatObject);
+                        } else {
+                            org.telegram.ui.Components.AvatarDrawable avatar = imageView.getAvatarDrawable();
+                            avatar.setInfo(row.dialogId, row.title, null);
+                            imageView.setForUserOrChat(null, avatar);
+                        }
+                        boolean forum = row.chatObject instanceof org.telegram.tgnet.TLRPC.Chat && ((org.telegram.tgnet.TLRPC.Chat) row.chatObject).forum;
+                        imageView.setRoundRadius(AndroidUtilities.dp(forum ? 12 : 19));
+                        userCell.setTextAndValue(row.title, row.subtitle, !isBottom);
+                        userCell.setEnabled(row.isEnabled());
+                        break;
+                    }
                 }
             } else if (holder.getItemViewType() == 1) {
                 ((HeaderCell) holder.itemView).setText(row.title);
@@ -286,6 +305,8 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                     return 4;
                 case CATEGORY:
                     return 5;
+                case CHAT:
+                    return 6;
                 default:
                     return 0;
             }

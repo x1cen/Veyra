@@ -5,7 +5,6 @@ import android.os.Bundle;
 import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
@@ -102,13 +101,13 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.shadow());
 
         if (s != null && !s.dialogs.isEmpty()) {
-            r.add(VeyraSettingsRow.header("By Chat"));
+            // Same look as Telegram's Storage Usage > Chats: avatar, name and size, largest first.
+            r.add(VeyraSettingsRow.header("Chats"));
             int n = Math.min(MAX_CHATS, s.dialogs.size());
             for (int i = 0; i < n; i++) {
                 final VeyraDatabase.DialogUsage u = s.dialogs.get(i);
                 final long did = normalizeDialogId(u.dialogId);
-                int[] colors = chatColors(did);
-                r.add(category(colors[0], colors[1], chatIcon(did), dialogName(did), describe(u), true, () -> showChatOptions(u, did)));
+                r.add(VeyraSettingsRow.chat(did, chatObject(did), dialogName(did), usageValue(u), () -> showChatOptions(u, did)));
             }
             if (s.dialogs.size() > n) {
                 r.add(VeyraSettingsRow.detail("More chats", (s.dialogs.size() - n) + " more not shown", false));
@@ -138,15 +137,13 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         return LocaleController.formatNumber(n, ',') + " " + (n == 1 ? one : many);
     }
 
-    private static String describe(VeyraDatabase.DialogUsage u) {
-        ArrayList<String> parts = new ArrayList<>();
-        if (u.deletedCount > 0) parts.add(count(u.deletedCount, "deleted", "deleted"));
-        if (u.mediaFiles > 0) parts.add(count(u.mediaFiles, "file", "files"));
-        if (u.editCount > 0) parts.add(count(u.editCount, "edit", "edits"));
-        if (u.reactionCount > 0) parts.add(count(u.reactionCount, "reaction", "reactions"));
-        String size = u.totalBytes() > 0 ? AndroidUtilities.formatFileSize(u.totalBytes()) : null;
-        String text = android.text.TextUtils.join(" • ", parts);
-        return size != null ? size + " — " + text : text;
+    // Size on the right; chats that only hold records without a measured size show their count instead.
+    private static String usageValue(VeyraDatabase.DialogUsage u) {
+        if (u.totalBytes() > 0) {
+            return AndroidUtilities.formatFileSize(u.totalBytes());
+        }
+        int records = u.deletedCount + u.editCount + u.reactionCount;
+        return count(records, "record", "records");
     }
 
     // ---- per chat ----
@@ -308,17 +305,22 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         return "Chat " + did;
     }
 
-    private int chatIcon(long did) {
-        if (DialogObject.isEncryptedDialog(did)) return R.drawable.msg_secret;
-        if (did > 0) return R.drawable.msg_contacts;
-        TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
-        return ChatObject.isChannelAndNotMegaGroup(chat) ? R.drawable.msg_channel : R.drawable.msg_groups;
-    }
-
-    private int[] chatColors(long did) {
-        if (DialogObject.isEncryptedDialog(did)) return new int[]{0xFF5BC86A, 0xFF41B052};
-        if (did > 0) return new int[]{0xFF4F85F6, 0xFF3568E8};
-        TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
-        return ChatObject.isChannelAndNotMegaGroup(chat) ? new int[]{0xFFF5A623, 0xFFE08E0B} : new int[]{0xFF5BC86A, 0xFF41B052};
+    // User or chat behind the dialog for the avatar; for secret chats the other user.
+    private org.telegram.tgnet.TLObject chatObject(long did) {
+        try {
+            if (DialogObject.isEncryptedDialog(did)) {
+                TLRPC.EncryptedChat enc = getMessagesController().getEncryptedChat(DialogObject.getEncryptedChatId(did));
+                return enc != null ? VeyraScope.findUser(currentAccount, enc.user_id) : null;
+            }
+            if (did > 0) {
+                return VeyraScope.findUser(currentAccount, did);
+            }
+            if (did < 0) {
+                return VeyraScope.findChat(currentAccount, -did);
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        return null;
     }
 }

@@ -9,7 +9,7 @@ import java.util.function.Supplier;
 // RecyclerView/Adapter boilerplate in every section activity.
 public class VeyraSettingsRow {
 
-    public enum Type { HEADER, TOGGLE, DETAIL, BUTTON, SHADOW, CATEGORY }
+    public enum Type { HEADER, TOGGLE, DETAIL, BUTTON, SHADOW, CATEGORY, CHAT }
 
     public Type type;
     public String title;
@@ -25,6 +25,9 @@ public class VeyraSettingsRow {
     public int iconColorTop;
     public int iconColorBottom;
     public BooleanSupplier enabledSupplier;
+    // CHAT rows: avatar + name + value on the right, like Telegram's Storage Usage chat list.
+    public long dialogId;
+    public org.telegram.tgnet.TLObject chatObject;
 
     public boolean isEnabled() {
         return enabledSupplier == null || enabledSupplier.getAsBoolean();
@@ -118,6 +121,17 @@ public class VeyraSettingsRow {
         row.getter = getter;
         row.setter = setter;
         row.needDivider = divider;
+        row.onClick = onClick;
+        return row;
+    }
+
+    public static VeyraSettingsRow chat(long dialogId, org.telegram.tgnet.TLObject chatObject, String title, String value, Runnable onClick) {
+        VeyraSettingsRow row = new VeyraSettingsRow();
+        row.type = Type.CHAT;
+        row.dialogId = dialogId;
+        row.chatObject = chatObject;
+        row.title = title;
+        row.subtitle = value;
         row.onClick = onClick;
         return row;
     }
