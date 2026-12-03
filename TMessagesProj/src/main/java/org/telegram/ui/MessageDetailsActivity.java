@@ -17,7 +17,8 @@ public class MessageDetailsActivity extends JsonViewerActivity {
             }
             JsonObject root = new JsonObject();
             if (messageObject.messageOwner != null) {
-                root.add("message", gson.toJsonTree(messageObject.messageOwner));
+                // Gson rejects TL classes that redeclare a parent field (e.g. TL_iv.textPlain#text).
+                root.add("message", org.veyra.client.VeyraTLJson.toJsonTree(messageObject.messageOwner));
             }
             root.addProperty("dialog_id", messageObject.getDialogId());
             root.addProperty("is_out", messageObject.isOut());

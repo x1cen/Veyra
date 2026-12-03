@@ -1194,20 +1194,20 @@ public class StarGiftSheet extends BottomSheetWithRecyclerListView implements No
                     lastFragment.presentFragment(new JsonViewerActivity(() -> {
                         com.google.gson.JsonObject root = new com.google.gson.JsonObject();
                         if (savedStarGift != null) {
-                            root.add("saved_star_gift", MessageDetailsActivity.gson.toJsonTree(savedStarGift));
+                            root.add("saved_star_gift", org.veyra.client.VeyraTLJson.toJsonTree(savedStarGift));
                         }
                         TL_stars.StarGift g = getGift();
                         if (g != null) {
-                            root.add("star_gift", MessageDetailsActivity.gson.toJsonTree(g));
+                            root.add("star_gift", org.veyra.client.VeyraTLJson.toJsonTree(g));
                         }
                         if (slugStarGift != null && slugStarGift != g) {
-                            root.add("slug_star_gift", MessageDetailsActivity.gson.toJsonTree(slugStarGift));
+                            root.add("slug_star_gift", org.veyra.client.VeyraTLJson.toJsonTree(slugStarGift));
                         }
                         if (walletCollectible != null) {
-                            root.add("wallet_collectible", MessageDetailsActivity.gson.toJsonTree(walletCollectible));
+                            root.add("wallet_collectible", org.veyra.client.VeyraTLJson.toJsonTree(walletCollectible));
                         }
                         if (messageObject != null && messageObject.messageOwner != null) {
-                            root.add("message", MessageDetailsActivity.gson.toJsonTree(messageObject.messageOwner));
+                            root.add("message", org.veyra.client.VeyraTLJson.toJsonTree(messageObject.messageOwner));
                         }
                         return MessageDetailsActivity.prettyGson.toJson(root);
                     }, "View Raw"));

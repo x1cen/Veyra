@@ -17466,8 +17466,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             final TLRPC.UserFull uInfo = userInfo;
             presentFragment(new JsonViewerActivity(() -> {
                 com.google.gson.JsonObject root = new com.google.gson.JsonObject();
-                if (user != null) root.add("user", org.telegram.ui.MessageDetailsActivity.gson.toJsonTree(user));
-                if (uInfo != null) root.add("full_user", org.telegram.ui.MessageDetailsActivity.gson.toJsonTree(uInfo));
+                if (user != null) root.add("user", org.veyra.client.VeyraTLJson.toJsonTree(user));
+                if (uInfo != null) root.add("full_user", org.veyra.client.VeyraTLJson.toJsonTree(uInfo));
                 return org.telegram.ui.MessageDetailsActivity.prettyGson.toJson(root);
             }, "View Raw"));
         } else if (chatId != 0) {
@@ -17475,8 +17475,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             final TLRPC.ChatFull cInfo = chatInfo;
             presentFragment(new JsonViewerActivity(() -> {
                 com.google.gson.JsonObject root = new com.google.gson.JsonObject();
-                if (chat != null) root.add("chat", org.telegram.ui.MessageDetailsActivity.gson.toJsonTree(chat));
-                if (cInfo != null) root.add("full_chat", org.telegram.ui.MessageDetailsActivity.gson.toJsonTree(cInfo));
+                if (chat != null) root.add("chat", org.veyra.client.VeyraTLJson.toJsonTree(chat));
+                if (cInfo != null) root.add("full_chat", org.veyra.client.VeyraTLJson.toJsonTree(cInfo));
                 return org.telegram.ui.MessageDetailsActivity.prettyGson.toJson(root);
             }, "View Raw"));
         } else if (topicId != 0) {

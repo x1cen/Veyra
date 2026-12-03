@@ -165,7 +165,9 @@ public class JsonViewerActivity extends BaseFragment {
             try {
                 jsonStr = provider != null ? provider.getJson() : "{}";
             } catch (Throwable e) {
-                jsonStr = "{\"error\": \"" + e.getMessage() + "\"}";
+                com.google.gson.JsonObject err = new com.google.gson.JsonObject();
+                err.addProperty("error", String.valueOf(e.getMessage()));
+                jsonStr = err.toString();
             }
             if (jsonStr == null) {
                 jsonStr = "{}";
