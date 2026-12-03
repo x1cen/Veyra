@@ -69,6 +69,7 @@ public class VeyraScope {
     public static final int SCOPE_GHOST_READ = 0;
     public static final int SCOPE_ANTI_DELETE = 1;
     public static final int SCOPE_HISTORY = 2;
+    public static final int SCOPE_REACTIONS = 3;
 
     private static final HashMap<Integer, VeyraScope> REGISTRY = new HashMap<>();
 
@@ -101,6 +102,9 @@ public class VeyraScope {
     private final String key;
     private final HashMap<String, Boolean> defaults;
     private final boolean defaultLimit;
+    // Options this feature never supports: always off, can't be changed, and the chats they
+    // describe are never in scope (even with Limit Scope off or a manual override).
+    private final java.util.HashSet<String> locked = new java.util.HashSet<>();
 
     public boolean limitEnabled;
     private final ConcurrentHashMap<String, Boolean> options = new ConcurrentHashMap<>();
@@ -112,6 +116,13 @@ public class VeyraScope {
 
     // defaultLimit: whether "Limit Scope" starts on (the chat-type defaults apply) until the user changes it.
     public VeyraScope(int id, String key, HashMap<String, Boolean> defaults, boolean defaultLimit) {
+        this(id, key, defaults, defaultLimit, new String[0]);
+    }
+
+    public VeyraScope(int id, String key, HashMap<String, Boolean> defaults, boolean defaultLimit, String[] lockedOff) {
+        for (int i = 0; i < lockedOff.length; i++) {
+            locked.add(lockedOff[i]);
+        }
         this.id = id;
         this.key = key;
         this.defaults = defaults;
@@ -148,7 +159,7 @@ public class VeyraScope {
                     migrated = true;
                 }
             }
-            options.put(opt, value);
+            options.put(opt, value && !locked.contains(opt));
         }
         if (migrated) {
             for (int i = 0; i < 5; i++) {
@@ -256,11 +267,43 @@ public class VeyraScope {
     }
 
     public boolean isOn(String opt) {
+        if (locked.contains(opt)) {
+            return false;
+        }
         Boolean v = options.get(opt);
         return v != null && v;
     }
 
+    public boolean isLocked(String opt) {
+        return locked.contains(opt);
+    }
+
+    public boolean hasLockedOptions() {
+        return !locked.isEmpty();
+    }
+
+    // True when the chat is of a type this feature never covers (bots / channels when locked).
+    public boolean isLockedType(int account, long dialogId) {
+        if (locked.isEmpty()) {
+            return false;
+        }
+        int type = classify(account, dialogId);
+        switch (type) {
+            case PEER_BOT:
+                return locked.contains(OPT_BOTS);
+            case PEER_PRIVATE_CHANNEL:
+                return locked.contains(OPT_PRIVATE_CHANNELS);
+            case PEER_PUBLIC_CHANNEL:
+                return locked.contains(OPT_PUBLIC_CHANNELS);
+            default:
+                return false;
+        }
+    }
+
     public void setOn(String opt, boolean val) {
+        if (locked.contains(opt)) {
+            return;
+        }
         options.put(opt, val);
         SharedPreferences p = prefs();
         if (p != null) {
@@ -388,6 +431,9 @@ public class VeyraScope {
     }
 
     public boolean isIncluded(int account, long dialogId, boolean unknownDefault) {
+        if (isLockedType(account, dialogId)) {
+            return false;
+        }
         Boolean o = overrides.get(dialogId);
         if (o != null) {
             return o;
@@ -398,6 +444,9 @@ public class VeyraScope {
     // Tick/untick one chat. Matching the default removes the override, so the chat keeps
     // following Chat Types; anything else is stored as a manual override.
     public void setIncluded(int account, long dialogId, boolean included) {
+        if (isLockedType(account, dialogId)) {
+            return;
+        }
         if (included == isDefaultIncluded(account, dialogId, true)) {
             overrides.remove(dialogId);
         } else {
@@ -467,13 +516,20 @@ public class VeyraScope {
     // true: Ghost keeps hiding (privacy-safe), anti-delete and history keep data (data-safe).
     public boolean isInScope(int account, long dialogId, boolean unknownDefault) {
         if (!limitEnabled) {
-            return true;
+            return !isLockedType(account, dialogId);
         }
         return isIncluded(account, dialogId, unknownDefault);
     }
 
     public boolean isMessageInScope(int account, long dialogId, long fromId, boolean unknownDefault) {
         if (!limitEnabled) {
+            if (isLockedType(account, dialogId)) {
+                return false;
+            }
+            if (fromId > 0 && locked.contains(OPT_BOTS)) {
+                TLRPC.User sender = findUser(account, fromId);
+                return sender == null || !sender.bot;
+            }
             return true;
         }
         if (!isIncluded(account, dialogId, unknownDefault)) {
@@ -503,4 +559,11 @@ public class VeyraScope {
             OPT_PRIVATE_GROUPS, OPT_PRIVATE_GROUPS_SMALL,
             OPT_PUBLIC_GROUPS, OPT_PUBLIC_GROUPS_SMALL,
             OPT_SKIP_GROUPS_OWN_ADMIN, OPT_SKIP_CHANNELS_OWN_ADMIN), true);
+    // Reaction history never covers channels or bots: those options are locked off.
+    public static final VeyraScope REACTIONS = new VeyraScope(SCOPE_REACTIONS, "reactions", defs(
+            OPT_PRIVATE,
+            OPT_PRIVATE_GROUPS, OPT_PRIVATE_GROUPS_SMALL,
+            OPT_PUBLIC_GROUPS, OPT_PUBLIC_GROUPS_SMALL,
+            OPT_SKIP_GROUPS_OWN_ADMIN), true, new String[]{
+            OPT_BOTS, OPT_PRIVATE_CHANNELS, OPT_PUBLIC_CHANNELS, OPT_SKIP_CHANNELS_OWN_ADMIN});
 }

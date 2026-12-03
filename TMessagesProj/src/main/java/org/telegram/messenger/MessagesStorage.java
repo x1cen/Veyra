@@ -4741,6 +4741,7 @@ public class MessagesStorage extends BaseController {
                         org.veyra.client.VeyraScope.GHOST_READ.remove(did);
                         org.veyra.client.VeyraScope.ANTI_DELETE.remove(did);
                         org.veyra.client.VeyraScope.HISTORY.remove(did);
+                        org.veyra.client.VeyraScope.REACTIONS.remove(did);
                     }
                 } catch (Throwable ignored) {}
             } catch (Exception e) {
@@ -5617,6 +5618,8 @@ public class MessagesStorage extends BaseController {
                 if (dialogId == selfId && pastReactions != null) {
                     onReactionsUpdate(topicId, pastReactions, reactions);
                 }
+                // Veyra: log reactions that were removed (stored state vs. the new one)
+                org.veyra.client.VeyraEditHistoryManager.logReactionsChange(currentAccount, dialogId, msgId, pastReactions, reactions);
             } catch (Exception e) {
                 checkSQLException(e);
             } finally {

@@ -90,6 +90,24 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
 
     private final ArrayList<VersionEntry> versionEntries = new ArrayList<>();
 
+    // A removed reaction, with the reactor's name resolved off the UI thread (null when unknown).
+    private static class RemovedReaction {
+        final String who;
+        final String key;
+        final int count;
+        final int date;
+
+        RemovedReaction(String who, String key, int count, int date) {
+            this.who = who;
+            this.key = key;
+            this.count = count;
+            this.date = date;
+        }
+    }
+
+    private final ArrayList<RemovedReaction> removedReactions = new ArrayList<>();
+    private boolean hasEditHistory;
+
     public VeyraMessageHistoryActivity(long dialogId, MessageObject messageObject) {
         this(dialogId, messageObject, MODE_ALL);
     }
@@ -144,9 +162,13 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
     private void loadData() {
         if (currentMessageObject == null) return;
         final ArrayList<VersionEntry> versionEntries = new ArrayList<>();
+        final ArrayList<RemovedReaction> reactions = new ArrayList<>();
         Utilities.globalQueue.postRunnable(() -> {
             try {
                 loadDataInternal(versionEntries);
+                if (mode != MODE_MESSAGES) {
+                    loadReactions(reactions);
+                }
             } catch (Throwable e) {
                 FileLog.e(e);
             }
@@ -156,6 +178,12 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
                 }
                 this.versionEntries.clear();
                 this.versionEntries.addAll(versionEntries);
+                this.removedReactions.clear();
+                this.removedReactions.addAll(reactions);
+                hasEditHistory = versionEntries.size() > 1;
+                if (actionBar != null && !hasEditHistory && !reactions.isEmpty()) {
+                    actionBar.setTitle("Reaction History");
+                }
                 if (messagesListView != null && messagesListView.getAdapter() != null) {
                     messagesListView.getAdapter().notifyDataSetChanged();
                 }
@@ -199,6 +227,59 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             VersionEntry cur = versionEntries.get(i);
             applyChangeHighlight(cur.messageObject, prev.rawText, cur.rawText);
         }
+    }
+
+    private void loadReactions(ArrayList<RemovedReaction> out) {
+        List<VeyraEditHistoryManager.ReactionEntry> list = VeyraEditHistoryManager.getReactionHistory(currentAccount, dialogId, currentMessageObject.getId());
+        for (int i = 0; i < list.size(); i++) {
+            VeyraEditHistoryManager.ReactionEntry e = list.get(i);
+            if (!"remove".equals(e.action) || TextUtils.isEmpty(e.reaction)) {
+                continue;
+            }
+            String who = null;
+            if (e.userId > 0) {
+                TLRPC.User u = org.veyra.client.VeyraScope.findUser(currentAccount, e.userId);
+                if (u != null) {
+                    who = UserObject.isUserSelf(u) ? "You" : UserObject.getUserName(u);
+                }
+            } else if (e.userId < 0) {
+                TLRPC.Chat c = org.veyra.client.VeyraScope.findChat(currentAccount, -e.userId);
+                if (c != null) {
+                    who = c.title;
+                }
+            }
+            out.add(new RemovedReaction(who, e.reaction, Math.max(1, e.count), e.date));
+        }
+    }
+
+    private static CharSequence reactionText(RemovedReaction r) {
+        android.graphics.Paint.FontMetricsInt fm = Theme.chat_actionTextPaint != null ? Theme.chat_actionTextPaint.getFontMetricsInt() : null;
+        long documentId = VeyraEditHistoryManager.customEmojiId(r.key);
+        // Custom emoji: a plain placeholder that gets the animated emoji span after replaceEmoji.
+        String emoji = documentId != 0 ? "x" : r.key;
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        int emojiStart;
+        if (r.who != null) {
+            sb.append(r.who).append(" removed ");
+            emojiStart = sb.length();
+            sb.append(emoji);
+        } else if (r.count > 1) {
+            sb.append(String.valueOf(r.count)).append(" \u00D7 ");
+            emojiStart = sb.length();
+            sb.append(emoji).append(" removed");
+        } else {
+            emojiStart = 0;
+            sb.append(emoji).append(" was removed");
+        }
+        if (r.date > 0) {
+            sb.append(" \u2022 ").append(LocaleController.formatDateTime(r.date, false));
+        }
+        CharSequence text = Emoji.replaceEmoji(sb, fm, false);
+        if (documentId != 0 && text instanceof android.text.Spannable) {
+            ((android.text.Spannable) text).setSpan(new org.telegram.ui.Components.AnimatedEmojiSpan(documentId, fm),
+                    emojiStart, emojiStart + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return text;
     }
 
     @Override
@@ -442,11 +523,14 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
 
         @Override
         public int getItemCount() {
-            return versionEntries.size() * 2;
+            return versionEntries.size() * 2 + (removedReactions.isEmpty() ? 0 : 1 + removedReactions.size());
         }
 
         @Override
         public int getItemViewType(int position) {
+            if (position >= versionEntries.size() * 2) {
+                return VIEW_TYPE_DATE;
+            }
             return position % 2 == 0 ? VIEW_TYPE_DATE : VIEW_TYPE_MESSAGE;
         }
 
@@ -506,6 +590,16 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
 
         @Override
         public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
+            int reactionPos = position - versionEntries.size() * 2;
+            if (reactionPos >= 0) {
+                ChatActionCell actionCell = (ChatActionCell) holder.itemView;
+                if (reactionPos == 0) {
+                    actionCell.setCustomText("Removed Reactions");
+                } else {
+                    actionCell.setCustomText(reactionText(removedReactions.get(reactionPos - 1)));
+                }
+                return;
+            }
             VersionEntry entry = versionEntries.get(position / 2);
             if (holder.getItemViewType() == VIEW_TYPE_DATE) {
                 ((ChatActionCell) holder.itemView).setCustomText(getVersionTitle(entry));
@@ -535,7 +629,9 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
     private static String getVersionTitle(VersionEntry entry) {
         String time = entry.date > 0 ? LocaleController.formatDateTime(entry.date, false) : "";
         String label;
-        if (entry.versionIndex == 0) {
+        if (entry.totalVersions == 1) {
+            label = "Message";
+        } else if (entry.versionIndex == 0) {
             label = LocaleController.getString(R.string.OriginalMessage);
         } else if (entry.versionIndex == entry.totalVersions - 1) {
             label = "Current Version";

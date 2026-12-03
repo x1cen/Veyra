@@ -48455,19 +48455,16 @@ public class ChatActivity extends BaseFragment implements
             icons.add(R.drawable.outline_revert_24);
         }
 
-        // Veyra: Edit History is added once for every kind of message that was really sent,
+        // Veyra: Edit/Reaction History is added once for every kind of message that was really sent,
         // not only for the message types that happen to go through one menu branch.
-        if (type >= 1 && type != 20 && selectedObject != null && selectedObject.getId() > 0 && !options.contains(OPTION_VIEW_EDIT_HISTORY)
-                && org.veyra.client.VeyraUIConfig.editHistoryEnabled
-                && (org.veyra.client.VeyraEditHistoryManager.hasHistory(currentAccount, selectedObject.getDialogId(), selectedObject.getId())
-                    || selectedObject.messageOwner != null && !selectedObject.isOutOwner() && !selectedObject.messageOwner.edit_hide
-                        && ((selectedObject.messageOwner.flags & TLRPC.MESSAGE_FLAG_EDITED) != 0 || selectedObject.messageOwner.edit_date != 0)
-                        && org.veyra.client.VeyraUIConfig.isHistoryInScope(currentAccount, selectedObject.getDialogId(), selectedObject.getFromChatId()))) {
+        final String veyraHistoryLabel = type >= 1 && type != 20 && !options.contains(OPTION_VIEW_EDIT_HISTORY)
+                ? org.veyra.client.VeyraEditHistoryManager.getHistoryMenuLabel(currentAccount, selectedObject) : null;
+        if (veyraHistoryLabel != null) {
             int historyIndex = options.indexOf(OPTION_DELETE);
             if (historyIndex < 0) {
                 historyIndex = options.size();
             }
-            items.add(historyIndex, "Edit History");
+            items.add(historyIndex, veyraHistoryLabel);
             options.add(historyIndex, OPTION_VIEW_EDIT_HISTORY);
             icons.add(historyIndex, R.drawable.msg_recent);
         }

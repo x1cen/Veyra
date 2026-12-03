@@ -294,6 +294,24 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                     }
                 }
         ));
+        r.add(VeyraSettingsRow.toggleWithAction(
+                "Reaction History Log",
+                VeyraUIConfig.reactionHistoryEnabled ? "Removed reactions are kept. Tap to configure scope" : "Disabled. Tap to enable",
+                () -> VeyraUIConfig.reactionHistoryEnabled,
+                val -> {
+                    VeyraUIConfig.toggleReactionHistory();
+                    reloadRows();
+                },
+                true,
+                () -> {
+                    if (VeyraUIConfig.reactionHistoryEnabled) {
+                        presentFragment(new VeyraScopeSettingsActivity(VeyraScope.SCOPE_REACTIONS));
+                    } else {
+                        VeyraUIConfig.toggleReactionHistory();
+                        reloadRows();
+                    }
+                }
+        ));
         r.add(VeyraSettingsRow.toggle(
                 "Ignore Blocked Messages in Groups",
                 "Blur media and collapse messages from blocked users",
