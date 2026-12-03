@@ -48460,9 +48460,15 @@ public class ChatActivity extends BaseFragment implements
         final String veyraHistoryLabel = type >= 1 && type != 20 && !options.contains(OPTION_VIEW_EDIT_HISTORY)
                 ? org.veyra.client.VeyraEditHistoryManager.getHistoryMenuLabel(currentAccount, selectedObject) : null;
         if (veyraHistoryLabel != null) {
-            int historyIndex = options.indexOf(OPTION_DELETE);
-            if (historyIndex < 0) {
-                historyIndex = options.size();
+            // Veyra: always right above the bottom group (Report / View Raw / Delete), whichever comes first,
+            // so the entry sits in the same place in every chat even when Delete isn't offered.
+            int historyIndex = options.size();
+            for (int i = 0; i < options.size(); i++) {
+                int o = options.get(i);
+                if (o == OPTION_REPORT_CHAT || o == OPTION_VIEW_RAW || o == OPTION_DELETE) {
+                    historyIndex = i;
+                    break;
+                }
             }
             items.add(historyIndex, veyraHistoryLabel);
             options.add(historyIndex, OPTION_VIEW_EDIT_HISTORY);

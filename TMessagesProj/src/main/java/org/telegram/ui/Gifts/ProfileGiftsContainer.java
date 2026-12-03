@@ -1017,9 +1017,9 @@ public class ProfileGiftsContainer extends FrameLayout implements NotificationCe
                         parent.fragment.presentFragment(new JsonViewerActivity(() -> {
                             com.google.gson.JsonObject root = new com.google.gson.JsonObject();
                             if (savedStarGift != null) {
-                                root.add("saved_star_gift", MessageDetailsActivity.gson.toJsonTree(savedStarGift));
+                                root.add("saved_star_gift", org.veyra.client.VeyraTLJson.toJsonTree(savedStarGift));
                                 if (savedStarGift.gift != null) {
-                                    root.add("star_gift", MessageDetailsActivity.gson.toJsonTree(savedStarGift.gift));
+                                    root.add("star_gift", org.veyra.client.VeyraTLJson.toJsonTree(savedStarGift.gift));
                                 }
                             }
                             return MessageDetailsActivity.prettyGson.toJson(root);
