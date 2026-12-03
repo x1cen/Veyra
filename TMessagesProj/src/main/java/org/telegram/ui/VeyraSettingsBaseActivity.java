@@ -229,6 +229,8 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                 int bgColor = Theme.getColor(Theme.key_windowBackgroundWhite);
                 int selColor = Theme.getColor(Theme.key_listSelector);
                 holder.itemView.setBackground(Theme.createRadSelectorDrawable(bgColor, selColor, topRad, bottomRad));
+                // Disabled rows look like Telegram's: only the content is dimmed (50%), never the card behind it.
+                holder.itemView.setAlpha(1.0f);
 
                 switch (holder.getItemViewType()) {
                     case 2: {
@@ -248,7 +250,6 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                         boolean enabled = row.isEnabled();
                         textCell.setTextColor(Theme.getColor(row.redText ? Theme.key_text_RedRegular : Theme.key_windowBackgroundWhiteBlackText));
                         textCell.setEnabled(enabled, null);
-                        textCell.setAlpha(enabled ? 1.0f : 0.5f);
                         break;
                     }
                     case 4: {
@@ -257,7 +258,8 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                         detailCell.setTextAndValue(row.title, value, needDivider);
                         boolean enabled = row.isEnabled();
                         detailCell.setEnabled(enabled);
-                        detailCell.setAlpha(enabled ? 1.0f : 0.5f);
+                        detailCell.getTextView().setAlpha(enabled ? 1.0f : 0.5f);
+                        detailCell.getValueTextView().setAlpha(enabled ? 1.0f : 0.5f);
                         break;
                     }
                     case 5: {
@@ -267,7 +269,6 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                         catCell.set(cTop, cBot, row.icon, row.title, row.subtitle, needDivider);
                         boolean enabled = row.isEnabled();
                         catCell.setEnabled(enabled);
-                        catCell.setAlpha(enabled ? 1.0f : 0.5f);
                         break;
                     }
                     case 6: {
@@ -283,7 +284,7 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                         boolean forum = row.chatObject instanceof org.telegram.tgnet.TLRPC.Chat && ((org.telegram.tgnet.TLRPC.Chat) row.chatObject).forum;
                         imageView.setRoundRadius(AndroidUtilities.dp(forum ? 12 : 19));
                         userCell.setTextAndValue(row.title, row.subtitle, !isBottom);
-                        userCell.setEnabled(row.isEnabled());
+                        userCell.setEnabled(row.isEnabled(), null);
                         break;
                     }
                     case 7: {
@@ -327,6 +328,7 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
     // the row rebind that follows a tab change.
     public static class TabsCell extends FrameLayout {
         private final org.telegram.ui.Components.ViewPagerFixed.TabsView tabsView;
+        private final View divider;
         private String signature;
         private VeyraSettingsRow row;
 
@@ -344,13 +346,15 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                 }
             });
             addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP));
-            View divider = new View(context);
+            divider = new View(context);
             divider.setBackgroundColor(Theme.getColor(Theme.key_divider));
             addView(divider, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1f / AndroidUtilities.density, Gravity.BOTTOM));
         }
 
         public void set(VeyraSettingsRow row) {
             this.row = row;
+            divider.setBackgroundColor(Theme.getColor(Theme.key_divider));
+            tabsView.updateColors();
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < row.tabIds.length; i++) {
                 sb.append(row.tabIds[i]).append(':').append(row.tabTitles[i]).append(';');
@@ -431,6 +435,10 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
             gd.setCornerRadius(AndroidUtilities.dp(10));
             iconLayout.setBackground(gd);
             iconView.setImageResource(icon);
+            // Colors are read on every bind so the cell follows theme switches like Telegram's own cells.
+            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            subtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            arrowView.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY));
             titleView.setText(title);
             if (!TextUtils.isEmpty(subtitle)) {
                 subtitleView.setText(subtitle);
@@ -448,6 +456,17 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                     MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(subtitleView.getVisibility() == VISIBLE ? 58 : 50), MeasureSpec.EXACTLY)
             );
+        }
+
+        // Same as Telegram's cells: icon, texts and arrow at 50%, background untouched.
+        @Override
+        public void setEnabled(boolean enabled) {
+            super.setEnabled(enabled);
+            float a = enabled ? 1.0f : 0.5f;
+            iconLayout.setAlpha(a);
+            titleView.setAlpha(a);
+            subtitleView.setAlpha(a);
+            arrowView.setAlpha(a);
         }
 
         @Override
