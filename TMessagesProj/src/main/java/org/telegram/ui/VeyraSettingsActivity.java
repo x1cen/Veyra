@@ -612,10 +612,10 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
-                "Include Preview Builds",
-                "Also offer pre-release builds",
-                () -> VeyraUpdater.getInstance().includePrereleases,
-                val -> VeyraUpdater.getInstance().setIncludePrereleases(!VeyraUpdater.getInstance().includePrereleases),
+                "Beta Channel",
+                "Get beta builds from the dev branch. Off: stable builds from master only",
+                () -> VeyraUpdater.getInstance().betaChannel,
+                val -> VeyraUpdater.getInstance().setBetaChannel(!VeyraUpdater.getInstance().betaChannel),
                 true
         ));
         r.add(VeyraSettingsRow.button("Check for Updates", false, false, this::checkForUpdatesNow));

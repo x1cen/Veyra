@@ -284,7 +284,7 @@ public class VeyraUpdateAlertDialog extends BottomSheet {
         String newVersion = appUpdate.versionCode > 0 ? appUpdate.version + " (build " + appUpdate.versionCode + ")" : appUpdate.version;
         addInfoRow(card, "New version", newVersion);
         addInfoRow(card, "Installed", org.veyra.client.VeyraUpdater.currentVersionLabel());
-        addInfoRow(card, "Release", updater.isPrerelease() ? "Preview" : "Stable");
+        addInfoRow(card, "Release", updater.isPrerelease() ? "Beta" : "Stable");
         if (updater.getFileSize() > 0) {
             addInfoRow(card, "Download size", AndroidUtilities.formatFileSize(updater.getFileSize()));
         }

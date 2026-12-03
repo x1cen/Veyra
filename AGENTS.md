@@ -143,7 +143,10 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 
 ### 7.2 CI (`veyra-build.yml`)
 - Runs only on manual `workflow_dispatch`. Pushing doesn't build. Builds are started by the maintainer.
-- Branch `master` (or `main` / `veyra`) builds all ABIs and a stable release. Other branches build arm64 previews marked pre-release.
+- Release channels (`VEYRA_CHANNEL`):
+  - `master` (or `main` / `veyra`) → **stable**: all ABIs, normal release.
+  - `dev` → **beta**: arm64-v8a + armeabi-v7a + universal, marked pre-release. `dev` is the agents' working branch.
+  - Any other branch → **preview**: arm64 only, pre-release, never offered by the in-app updater.
 - Secrets injected at build time (via `sed` into `BuildVars.java` / `google-services.json`):
   - `APP_ID` / `APP_HASH`;
   - `GOOGLE_API_KEY`;
@@ -151,9 +154,9 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
   - keystore: `VEYRA_KEYSTORE_BASE64`, `VEYRA_RELEASE_*`.
 - Signing mode **Korben Dallas** uses the Veyra keystore. **Multipass** uses the repo's default keystore; such APKs can't update a Veyra-signed install.
 - Release:
-  - Tag: `v<version>`.
+  - Tag: `v<version>` for stable, `v<version>-<channel>.<run_number>` for beta/preview (so they never touch the stable release).
   - Assets: `Veyra.<version>-<abi>.apk`, `Veyra.<version>-universal.apk`, `SHA256SUMS.txt`.
-  - The body starts with `<!-- veyra-build: <run_number> -->`.
+  - The body starts with `<!-- veyra-build: <run_number> -->` and `<!-- veyra-channel: stable|beta|preview -->`.
 - Build-speed settings (keep them; each one was measured):
   - Submodules are fetched in a separate step: shallow, 8 in parallel, with retries. Checkout itself runs with `submodules: false`.
   - Gradle comes from the wrapper. `setup-gradle` only caches; don't pin another `gradle-version` there.
@@ -164,6 +167,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 
 ### 7.3 Updater contract (don't break it)
 - `VeyraUpdater` reads `https://api.github.com/repos/x1cen/Veyra/releases`. A release is newer if its tag version is higher, or the version is equal and its `veyra-build` marker is higher than the installed `veyra_build` resource (= `VEYRA_BUILD_NUMBER` = `github.run_number`).
+- Channel: the *Beta Channel* setting (`VeyraUpdater.betaChannel`). Off: only stable releases. On: stable and beta releases, newest build wins. Preview releases are always skipped. Releases without a channel marker count as stable unless they're pre-releases. The tag suffix after `-` is ignored for version comparison.
 - If you rename assets, the tag format, the `SHA256SUMS.txt` name or the marker, update `VeyraUpdater.pickRelease` in the same change.
 - Before installing, the downloaded APK is verified: SHA-256 from `SHA256SUMS.txt`, same package name, same signing key.
 - The standalone `ApplicationLoaderImpl.isCustomUpdate()` must stay `true`.
