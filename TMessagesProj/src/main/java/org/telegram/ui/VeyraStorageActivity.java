@@ -73,6 +73,7 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         r.add(category(0xFFF05A5A, 0xFFD94141, R.drawable.msg_delete, "Deleted Messages",
                 s == null ? null : count(s.deletedCount, "message", "messages") + " • " + AndroidUtilities.formatFileSize(s.totals.antiDeleteDbBytes),
                 s != null && s.deletedCount > 0,
+                "No deleted messages have been kept yet. Messages deleted in chats covered by Anti-Delete will appear here.",
                 () -> confirm("Clear Deleted Messages",
                         "All messages kept by Anti-Delete are removed from this device, together with their saved media. Edit and reaction history stay.",
                         "Clear",
@@ -80,6 +81,7 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         r.add(category(0xFF55B9F0, 0xFF3F9BD9, R.drawable.msg_gallery, "Media of Deleted Messages",
                 s == null ? null : count(s.mediaFiles, "file", "files") + " • " + AndroidUtilities.formatFileSize(s.totals.mediaBytes),
                 s != null && s.totals.mediaBytes > 0,
+                "No media from deleted messages has been saved yet.",
                 () -> confirm("Delete Saved Media",
                         "Only the media files are deleted. The kept messages stay, but their photos, videos and files can no longer be opened: they were deleted on Telegram's side and cannot be downloaded again.",
                         "Delete",
@@ -87,6 +89,7 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         r.add(category(0xFFF5A623, 0xFFE08E0B, R.drawable.msg_edit, "Edit History",
                 s == null ? null : count(s.editCount, "saved version", "saved versions") + " • " + AndroidUtilities.formatFileSize(s.editBytes),
                 s != null && s.editCount > 0,
+                "No edits have been recorded yet. Earlier versions of edited messages will appear here.",
                 () -> confirm("Clear Edit History",
                         "All saved earlier versions of edited messages are deleted for this account.",
                         "Clear",
@@ -94,6 +97,7 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         r.add(category(0xFF8E7CF0, 0xFF7360D9, R.drawable.msg_reactions2, "Reaction History",
                 s == null ? null : count(s.reactionCount, "record", "records"),
                 s != null && s.reactionCount > 0,
+                "No removed reactions have been recorded yet.",
                 () -> confirm("Clear Reaction History",
                         "All recorded reaction changes are deleted for this account.",
                         "Clear",
@@ -123,14 +127,26 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         return r;
     }
 
-    private static VeyraSettingsRow category(int top, int bottom, int icon, String title, String subtitle, boolean enabled, Runnable onClick) {
-        VeyraSettingsRow row = VeyraSettingsRow.category(top, bottom, icon, title, onClick);
-        row.subtitle = subtitle != null ? subtitle : "Calculating...";
-        if (!enabled) {
-            row.subtitle = subtitle == null ? row.subtitle : "Empty";
-            row.enabledWhen(() -> false);
-        }
+    // Empty categories stay tappable: a tap explains that nothing is stored yet instead of doing nothing.
+    private VeyraSettingsRow category(int top, int bottom, int icon, String title, String subtitle, boolean hasData, String emptyMessage, Runnable onClick) {
+        final boolean calculating = subtitle == null;
+        VeyraSettingsRow row = VeyraSettingsRow.category(top, bottom, icon, title, () -> {
+            if (hasData) {
+                onClick.run();
+            } else {
+                showInfo(calculating ? "Storage usage is still being calculated. Try again in a moment." : emptyMessage);
+            }
+        });
+        row.subtitle = calculating ? "Calculating..." : hasData ? subtitle : "Nothing saved yet";
         return row;
+    }
+
+    private void showInfo(String text) {
+        try {
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, text, 3).show();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
     }
 
     private static String count(int n, String one, String many) {
