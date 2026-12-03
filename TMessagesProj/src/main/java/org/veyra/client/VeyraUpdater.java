@@ -47,6 +47,11 @@ import java.util.regex.Pattern;
 // into the "veyra_build" resource and writes "<!-- veyra-build: N -->" into the release notes, so rebuilds of
 // the same Telegram version are picked up too.
 //
+// Channels: "stable" releases come from master (tag "v13.4.0"), "beta" releases from dev (tag
+// "v13.4.0-beta.N", pre-release). The workflow writes "<!-- veyra-channel: stable|beta -->" into the notes.
+// Stable users only see stable releases; beta users see both and get whichever build is newest. Pre-releases
+// from any other branch ("preview") are never offered.
+//
 // The APK that matches the installed architecture is downloaded, checked against SHA256SUMS.txt of the
 // release, checked to be the same package signed with the same key, and handed to the system installer.
 public class VeyraUpdater {
@@ -58,6 +63,9 @@ public class VeyraUpdater {
     private static final long CHECK_INTERVAL = 6 * 60 * 60 * 1000L;
     private static final long PROMPT_INTERVAL = 24 * 60 * 60 * 1000L;
     private static final Pattern BUILD_MARKER = Pattern.compile("veyra-build:\\s*(\\d+)");
+    private static final Pattern CHANNEL_MARKER = Pattern.compile("veyra-channel:\\s*([A-Za-z]+)");
+    public static final String CHANNEL_STABLE = "stable";
+    public static final String CHANNEL_BETA = "beta";
 
     private static volatile VeyraUpdater instance;
 
@@ -74,7 +82,8 @@ public class VeyraUpdater {
 
     // settings
     public boolean autoCheck;
-    public boolean includePrereleases;
+    // false: stable channel (master), true: beta channel (dev)
+    public boolean betaChannel;
 
     // pending update
     private String version;
@@ -112,7 +121,7 @@ public class VeyraUpdater {
     private void load() {
         SharedPreferences p = prefs();
         autoCheck = p.getBoolean("autoCheck", true);
-        includePrereleases = p.getBoolean("includePrereleases", false);
+        betaChannel = p.getBoolean("betaChannel", false);
         version = p.getString("version", null);
         build = p.getInt("build", 0);
         changelog = p.getString("changelog", null);
@@ -141,7 +150,7 @@ public class VeyraUpdater {
     private void save() {
         SharedPreferences.Editor e = prefs().edit();
         e.putBoolean("autoCheck", autoCheck);
-        e.putBoolean("includePrereleases", includePrereleases);
+        e.putBoolean("betaChannel", betaChannel);
         putOrRemove(e, "version", version);
         e.putInt("build", build);
         putOrRemove(e, "changelog", changelog);
@@ -202,8 +211,8 @@ public class VeyraUpdater {
         }
     }
 
-    public void setIncludePrereleases(boolean value) {
-        includePrereleases = value;
+    public void setBetaChannel(boolean value) {
+        betaChannel = value;
         lastCheck = 0;
         save();
     }
@@ -390,14 +399,14 @@ public class VeyraUpdater {
             return;
         }
         checking = true;
-        final boolean prereleases = includePrereleases;
+        final boolean beta = betaChannel;
         new Thread(() -> {
             Release best = null;
             boolean ok = false;
             try {
                 String json = httpGetString(RELEASES_URL, true);
                 if (json != null) {
-                    best = pickRelease(new JSONArray(json), prereleases);
+                    best = pickRelease(new JSONArray(json), beta);
                     ok = true;
                 }
             } catch (Throwable e) {
@@ -477,20 +486,37 @@ public class VeyraUpdater {
         boolean prerelease;
     }
 
-    private static Release pickRelease(JSONArray releases, boolean prereleases) {
+    // Channel of a release: its marker, or for older releases without one, stable unless it's a pre-release.
+    private static String releaseChannel(JSONObject r, String body) {
+        Matcher m = CHANNEL_MARKER.matcher(body);
+        if (m.find()) {
+            return m.group(1).toLowerCase(Locale.US);
+        }
+        return r.optBoolean("prerelease") ? "preview" : CHANNEL_STABLE;
+    }
+
+    private static Release pickRelease(JSONArray releases, boolean beta) {
         ArrayList<String> abis = preferredAbis();
         Release best = null;
         for (int i = 0; i < releases.length(); i++) {
             JSONObject r = releases.optJSONObject(i);
-            if (r == null || r.optBoolean("draft") || !prereleases && r.optBoolean("prerelease")) {
+            if (r == null || r.optBoolean("draft")) {
+                continue;
+            }
+            String body = r.optString("body", "");
+            String channel = releaseChannel(r, body);
+            if (!CHANNEL_STABLE.equals(channel) && !(beta && CHANNEL_BETA.equals(channel))) {
                 continue;
             }
             String tag = r.optString("tag_name", "");
             String ver = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
+            int dash = ver.indexOf('-');
+            if (dash > 0) {
+                ver = ver.substring(0, dash); // "13.4.0-beta.42" -> "13.4.0"; the build marker orders builds
+            }
             if (TextUtils.isEmpty(ver) || !Character.isDigit(ver.charAt(0))) {
                 continue;
             }
-            String body = r.optString("body", "");
             int b = 0;
             Matcher m = BUILD_MARKER.matcher(body);
             if (m.find()) {
@@ -539,7 +565,7 @@ public class VeyraUpdater {
             rel.sumsUrl = sums;
             rel.releaseUrl = r.optString("html_url", null);
             rel.publishedAt = parseIsoDate(r.optString("published_at", null));
-            rel.prerelease = r.optBoolean("prerelease");
+            rel.prerelease = CHANNEL_BETA.equals(channel);
             if (TextUtils.isEmpty(rel.fileUrl) || TextUtils.isEmpty(rel.fileName)) {
                 continue;
             }
