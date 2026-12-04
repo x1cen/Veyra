@@ -54,6 +54,7 @@ public final class VeyraActionLog {
     // No longer logged; kept so old rows can be recognised and removed.
     public static final int TYPE_READ = 14;
     public static final int TYPE_CHAT_WIPED = 15;
+    public static final int TYPE_ACCOUNT_DELETED = 16;
 
     // Filter groups for the log screen.
     public static final int GROUP_ALL = 0;
@@ -177,6 +178,11 @@ public final class VeyraActionLog {
     // The controller is passed in: putUser also runs inside the MessagesController constructor
     // (addSupportUser), where MessagesController.getInstance would build another controller.
     public static void onUserObject(MessagesController mc, int account, TLRPC.User user) {
+        if (mc != null && user != null && !user.min && user.deleted && user.id > 0 && !isServiceId(user.id)
+                && user.id != UserConfig.getInstance(account).getClientUserId() && hasPrivateChat(mc, user.id)) {
+            onAccountDeleted(mc, account, user);
+            return;
+        }
         if (!isEnabled() || mc == null || user == null || user.min || !isLoggableUser(account, user) || !hasPrivateChat(mc, user.id)) {
             return;
         }
@@ -200,6 +206,58 @@ public final class VeyraActionLog {
             if (changed) {
                 saveProfile(account, uid, p);
             }
+        });
+    }
+
+    // The person deleted their Telegram account. putUser hasn't stored the new object yet, so the
+    // controller still holds the account as it was: VeyraDeletedAccounts remembers its name, username
+    // and photo. Without it (never loaded), the last values this log saw are used. Logged once.
+    private static void onAccountDeleted(MessagesController mc, int account, TLRPC.User user) {
+        final long uid = user.id;
+        TLRPC.User previous = null;
+        try {
+            previous = mc.getUser(uid);
+        } catch (Throwable ignore) {
+        }
+        final boolean usable = previous != null && !previous.deleted;
+        if (usable) {
+            VeyraDeletedAccounts.onUserDeleted(account, user, previous, null, null);
+        }
+        queue.postRunnable(() -> {
+            Profile p = profile(account, uid);
+            if (!usable) {
+                VeyraDeletedAccounts.onUserDeleted(account, user, null, p.get(TYPE_NAME), firstUsername(p.get(TYPE_USERNAME)));
+            }
+            if (isEnabled() && !"1".equals(p.get(TYPE_ACCOUNT_DELETED))) {
+                p.set(TYPE_ACCOUNT_DELETED, "1");
+                saveProfile(account, uid, p);
+                insert(account, uid, now(account, 0), TYPE_ACCOUNT_DELETED, 0, null, null, 0, false);
+            }
+        });
+    }
+
+    // "@a @b" (as stored) -> "a".
+    private static String firstUsername(String stored) {
+        if (TextUtils.isEmpty(stored)) {
+            return null;
+        }
+        String first = stored.trim().split(" ")[0];
+        return first.startsWith("@") ? first.substring(1) : first;
+    }
+
+    // Drops everything logged about one person (VeyraDeletedAccounts, when a deleted account's chat is deleted).
+    public static void forgetUser(int account, long uid) {
+        queue.postRunnable(() -> {
+            run(account, db -> {
+                db.executeFast(String.format(Locale.US, "DELETE FROM veyra_action_log WHERE uid = %d", uid)).stepThis().dispose();
+                db.executeFast(String.format(Locale.US, "DELETE FROM veyra_action_profile WHERE uid = %d", uid)).stepThis().dispose();
+                return null;
+            });
+            LongSparseArray<Profile> map = profiles.get(account);
+            if (map != null) {
+                map.remove(uid);
+            }
+            notifyChanged(account, uid);
         });
     }
 
