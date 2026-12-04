@@ -11900,7 +11900,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     nameTextView.setRightDrawable2(getVerifiedCrossfadeDrawable());
                     nameTextViewRightDrawable2ContentDescription = LocaleController.getString(R.string.AccDescrVerified);
                 } else {
-                    nameTextView.setRightDrawable2(null);
+                    nameTextView.setRightDrawable2(org.veyra.client.VeyraDeletedAccounts.profileIcon(user, nameTextView.getPaint().getColor())); // Veyra: mark of a deleted account (null otherwise)
                     nameTextViewRightDrawable2ContentDescription = null;
                 }
                 if (user != null && !MessagesController.isSupportUser(user) && DialogObject.getEmojiStatusDocumentId(emojiStatus) != 0) {
@@ -13881,6 +13881,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                                         break;
                                     }
                                 }
+                            }
+                            if (username == null) {
+                                username = org.veyra.client.VeyraDeletedAccounts.usernameOf(user); // Veyra: remembered username of a deleted account
                             }
                             value = LocaleController.getString(R.string.Username);
                             if (username != null) {

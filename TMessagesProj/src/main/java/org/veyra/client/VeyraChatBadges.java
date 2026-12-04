@@ -16,8 +16,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 
 // Veyra: small per-chat indicators in the chat header, right after the mute icon next to the title:
-// the other person deleted the chat for both sides (red trash), read receipts are hidden (ghost),
-// deleted messages are kept (shield). Not shown in the chat list, where they made rows busy.
+// the person deleted their account (red person-off mark), the other person deleted the chat for
+// both sides (red trash), read receipts are hidden (ghost), deleted messages are kept (shield).
+// The chat list shows only the deleted-account mark; the others made rows busy.
 // Only used on the UI thread.
 public final class VeyraChatBadges {
 
@@ -57,7 +58,10 @@ public final class VeyraChatBadges {
         if (dialogId == 0) {
             return null;
         }
-        ArrayList<Drawable> icons = new ArrayList<>(3);
+        ArrayList<Drawable> icons = new ArrayList<>(4);
+        if (VeyraDeletedAccounts.isDeletedAccountDialog(account, dialogId)) {
+            add(icons, tinted(R.drawable.msg_user_remove, alertColor));
+        }
         if (isDeletedByPeer(account, dialogId)) {
             add(icons, tinted(R.drawable.msg_delete, alertColor));
         }
@@ -84,6 +88,34 @@ public final class VeyraChatBadges {
 
     private static int gap() {
         return AndroidUtilities.dp(4);
+    }
+
+    // Hook for DialogCell (buildLayout): the chat list shows one mark only, for a deleted account
+    // (the feature icons stay in the chat header). Null when the chat isn't with a deleted account.
+    public static Drawable listIcon(int account, long dialogId, int alertColor) {
+        if (!VeyraDeletedAccounts.isDeletedAccountDialog(account, dialogId)) {
+            return null;
+        }
+        return tinted(R.drawable.msg_user_remove, alertColor);
+    }
+
+    // Width the mark takes in the name line, including the gap before it.
+    public static int listIconWidth() {
+        return AndroidUtilities.dp(6) + iconSize();
+    }
+
+    // Hook for DialogCell (onDraw): draws the mark next to `edge`, the outer side of whatever ends the
+    // name line (mute icon, verified/premium/scam mark, or the name itself), centered on centerY.
+    public static void drawListIcon(Canvas canvas, Drawable icon, boolean rtl, float edge, float centerY) {
+        if (icon == null) {
+            return;
+        }
+        int size = iconSize();
+        int top = Math.round(centerY - size / 2f);
+        int left = Math.round(rtl ? edge - AndroidUtilities.dp(6) - size : edge + AndroidUtilities.dp(6));
+        icon.setBounds(left, top, left + size, top + size);
+        icon.setAlpha(255);
+        icon.draw(canvas);
     }
 
     // Hook for ChatActivity.updateTitleIcons: the title's right icon slot holds the mute icon; this returns

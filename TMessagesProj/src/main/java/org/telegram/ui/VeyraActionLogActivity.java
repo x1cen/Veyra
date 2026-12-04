@@ -464,6 +464,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 return "1".equals(e.newValue) ? "Came online" : "Went offline";
             case VeyraActionLog.TYPE_CHAT_WIPED:
                 return "Deleted the chat for both sides";
+            case VeyraActionLog.TYPE_ACCOUNT_DELETED:
+                return "Deleted their Telegram account";
             default:
                 return "Update";
         }
@@ -530,6 +532,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 return R.drawable.msg_delete;
             case VeyraActionLog.TYPE_CHAT_WIPED:
                 return R.drawable.msg_clear;
+            case VeyraActionLog.TYPE_ACCOUNT_DELETED:
+                return R.drawable.msg_user_remove;
             case VeyraActionLog.TYPE_MESSAGE_EDITED:
                 return R.drawable.msg_edit;
             case VeyraActionLog.TYPE_REACTION_ADDED:
@@ -561,6 +565,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             case VeyraActionLog.TYPE_MESSAGE_DELETED:
             case VeyraActionLog.TYPE_MESSAGES_DELETED:
             case VeyraActionLog.TYPE_CHAT_WIPED:
+            case VeyraActionLog.TYPE_ACCOUNT_DELETED:
                 return COLOR_RED;
             case VeyraActionLog.TYPE_MESSAGE_EDITED:
                 return COLOR_ORANGE;
@@ -940,6 +945,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                         break;
                     case VeyraActionLog.TYPE_CHAT_WIPED:
                         body = "Messages Veyra kept are still in the chat";
+                        break;
+                    case VeyraActionLog.TYPE_ACCOUNT_DELETED:
+                        body = "Veyra keeps their last name, username and photo, this log and kept messages until you delete the chat";
                         break;
                 }
             }
