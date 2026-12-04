@@ -144,7 +144,7 @@ public class DialogOrContactPickerActivity extends BaseFragment {
             @Override
             public void onSearchExpand() {
                 dialogsActivity.getActionBar().openSearchField("", false);
-                contactsActivity.getActionBar().openSearchField("", false);
+                org.veyra.client.VeyraEmbeddedHeader.openSearch(contactsActivity); // Veyra: ContactsActivity has no classic ActionBar since 13.2
                 searchItem.getSearchField().requestFocus();
 
             }
@@ -152,13 +152,13 @@ public class DialogOrContactPickerActivity extends BaseFragment {
             @Override
             public void onSearchCollapse() {
                 dialogsActivity.getActionBar().closeSearchField(false);
-                contactsActivity.getActionBar().closeSearchField(false);
+                org.veyra.client.VeyraEmbeddedHeader.closeSearch(contactsActivity); // Veyra: see openSearch above
             }
 
             @Override
             public void onTextChanged(EditText editText) {
                 dialogsActivity.getActionBar().setSearchFieldText(editText.getText().toString());
-                contactsActivity.getActionBar().setSearchFieldText(editText.getText().toString());
+                org.veyra.client.VeyraEmbeddedHeader.setSearchText(contactsActivity, editText.getText().toString()); // Veyra: see openSearch above
             }
         });
         searchItem.setSearchFieldHint(LocaleController.getString(R.string.Search));
@@ -508,9 +508,12 @@ public class DialogOrContactPickerActivity extends BaseFragment {
             viewPages[a].fragmentView = (FrameLayout) viewPages[a].parentFragment.getFragmentView();
             viewPages[a].actionBar = viewPages[a].parentFragment.getActionBar();
             viewPages[a].addView(viewPages[a].fragmentView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-            AndroidUtilities.removeFromParent(viewPages[a].actionBar);
-            viewPages[a].addView(viewPages[a].actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            viewPages[a].actionBar.setVisibility(View.GONE);
+            // Veyra: ContactsActivity has a SimpleActionBar since 13.2 and getActionBar() is null; adding null
+            // here crashed Blocked Users > Block User. Embed whichever header the fragment has, hidden as before.
+            View veyraHeader = org.veyra.client.VeyraEmbeddedHeader.get(viewPages[a].parentFragment);
+            AndroidUtilities.removeFromParent(veyraHeader);
+            viewPages[a].addView(veyraHeader, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            veyraHeader.setVisibility(View.GONE);
 
             for (int i = 0; i < 2; i++) {
                 RecyclerListView listView = i == 0 ? viewPages[a].listView : viewPages[a].listView2;
