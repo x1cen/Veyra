@@ -186,10 +186,11 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 
 ### 7.3 Updater contract (don't break it)
 - `VeyraUpdater` reads `https://api.github.com/repos/x1cen/Veyra/releases`. A release is newer if its tag version is higher, or the version is equal and its `veyra-build` marker is higher than the installed `veyra_build` resource (= `VEYRA_BUILD_NUMBER` = `github.run_number`).
-- Channel: the *Beta Channel* setting (`VeyraUpdater.betaChannel`). Off: only stable releases. On: stable and beta releases, newest build wins. Preview releases are always skipped. Releases without a channel marker count as stable unless they're pre-releases. The tag suffix after `-` is ignored for version comparison.
+- Channel: the *Beta Channel* setting (`VeyraUpdater.betaChannel`). Turning it off drops a pending beta update at once; every change re-checks, and a check that finishes for the old channel is discarded and re-run. Off: only stable releases. On: stable and beta releases, newest build wins. Preview releases are always skipped. Releases without a channel marker count as stable unless they're pre-releases. The tag suffix after `-` is ignored for version comparison.
 - If you rename assets, the tag format, the `SHA256SUMS.txt` name or the marker, update `VeyraUpdater.pickRelease` in the same change.
 - Before installing, the downloaded APK is verified: SHA-256 from `SHA256SUMS.txt`, same package name, same signing key.
 - The standalone `ApplicationLoaderImpl.isCustomUpdate()` must stay `true`.
+- The update button lives in `UpdateLayoutWrapper` (bottom of the main tabs), which takes its size and blue background from the button's visibility. `VeyraUpdateLayout` must `requestLayout()` the container on every show/hide, or an empty bar stays behind.
 
 ## 8. Verifying changes
 
