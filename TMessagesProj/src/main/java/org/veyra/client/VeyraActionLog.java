@@ -321,6 +321,7 @@ public final class VeyraActionLog {
                 map.remove(uid);
             }
             deletePhotos(account, uid);
+            VeyraActionWatch.setWatched(account, uid, false);
             notifyChanged(account, uid);
         });
     }
@@ -848,6 +849,87 @@ public final class VeyraActionLog {
         });
     }
 
+    // The newest entries of everyone, newest first (the dashboard's feed). Result on the UI thread.
+    public static void loadRecent(int account, int limit, Callback<ArrayList<Entry>> callback) {
+        queue.postRunnable(() -> {
+            ArrayList<Entry> result = run(account, db -> {
+                ArrayList<Entry> out = new ArrayList<>();
+                SQLiteCursor c = null;
+                try {
+                    c = db.queryFinalized("SELECT id, uid, date, type, mid, old_value, new_value, extra FROM veyra_action_log WHERE type != " + TYPE_READ + " ORDER BY date DESC, id DESC LIMIT " + Math.max(1, limit));
+                    while (c.next()) {
+                        out.add(readEntry(c));
+                    }
+                } finally {
+                    if (c != null) c.dispose();
+                }
+                return out;
+            });
+            final ArrayList<Entry> list = result != null ? result : new ArrayList<>();
+            AndroidUtilities.runOnUIThread(() -> callback.run(list));
+        });
+    }
+
+    // Every entry of an account, newest first (export of all logs). Result on the UI thread.
+    public static void loadAll(int account, Callback<ArrayList<Entry>> callback) {
+        loadRecent(account, Integer.MAX_VALUE, callback);
+    }
+
+    // Per-person totals for the dashboard's leaderboard.
+    public static final class PersonStats {
+        public long uid;
+        public int total;
+        public int deleted;
+        public int edited;
+        public int reactions;
+        public int profile;
+        public int typed;
+        public int first;
+        public int last;
+    }
+
+    public static void loadPeople(int account, Callback<ArrayList<PersonStats>> callback) {
+        queue.postRunnable(() -> {
+            ArrayList<PersonStats> result = run(account, db -> {
+                ArrayList<PersonStats> out = new ArrayList<>();
+                SQLiteCursor c = null;
+                try {
+                    c = db.queryFinalized(String.format(Locale.US, "SELECT uid, COUNT(*), "
+                            + "SUM(CASE WHEN type = %d THEN 1 WHEN type = %d THEN MAX(extra, 1) ELSE 0 END), "
+                            + "SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), "
+                            + "SUM(CASE WHEN type IN (%d, %d) THEN 1 ELSE 0 END), "
+                            + "SUM(CASE WHEN type IN (%d, %d, %d, %d, %d, %d, %d, %d, %d) THEN 1 ELSE 0 END), "
+                            + "SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), "
+                            + "MIN(date), MAX(date) FROM veyra_action_log WHERE type != %d GROUP BY uid",
+                            TYPE_MESSAGE_DELETED, TYPE_MESSAGES_DELETED,
+                            TYPE_MESSAGE_EDITED,
+                            TYPE_REACTION_ADDED, TYPE_REACTION_REMOVED,
+                            TYPE_NAME, TYPE_USERNAME, TYPE_PHOTO, TYPE_PHONE, TYPE_BIO, TYPE_PREMIUM, TYPE_CONTACT, TYPE_EMOJI_STATUS, TYPE_BIRTHDAY,
+                            TYPE_TYPED_NOT_SENT,
+                            TYPE_READ));
+                    while (c.next()) {
+                        PersonStats p = new PersonStats();
+                        p.uid = c.longValue(0);
+                        p.total = c.intValue(1);
+                        p.deleted = c.intValue(2);
+                        p.edited = c.intValue(3);
+                        p.reactions = c.intValue(4);
+                        p.profile = c.intValue(5);
+                        p.typed = c.intValue(6);
+                        p.first = c.intValue(7);
+                        p.last = c.intValue(8);
+                        out.add(p);
+                    }
+                } finally {
+                    if (c != null) c.dispose();
+                }
+                return out;
+            });
+            final ArrayList<PersonStats> list = result != null ? result : new ArrayList<>();
+            AndroidUtilities.runOnUIThread(() -> callback.run(list));
+        });
+    }
+
     public static void count(int account, long uid, Callback<Integer> callback) {
         queue.postRunnable(() -> {
             Integer n = run(account, db -> {
@@ -992,6 +1074,17 @@ public final class VeyraActionLog {
             st.bindInteger(7, extra);
             st.step();
             st.dispose();
+            if (VeyraActionWatch.isWatched(account, uid)) {
+                Entry e = new Entry();
+                e.uid = uid;
+                e.date = date;
+                e.type = type;
+                e.mid = mid;
+                e.oldValue = oldValue;
+                e.newValue = newValue;
+                e.extra = extra;
+                VeyraActionWatch.onEvent(account, e);
+            }
             if (++insertsSincePrune >= 100) {
                 insertsSincePrune = 0;
                 db.executeFast(String.format(Locale.US,

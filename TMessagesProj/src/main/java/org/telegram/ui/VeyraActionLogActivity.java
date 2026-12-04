@@ -23,6 +23,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -57,6 +58,7 @@ import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.TypefaceSpan;
 import org.veyra.client.VeyraActionLog;
 import org.veyra.client.VeyraActionStats;
+import org.veyra.client.VeyraActionWatch;
 import org.veyra.client.VeyraEditHistoryManager;
 import org.veyra.client.VeyraUIConfig;
 
@@ -78,6 +80,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private static final int MENU_SETTINGS = 5;
     private static final int MENU_RANGE = 6;
     private static final int MENU_JUMP = 7;
+    private static final int MENU_SEARCH = 8;
+    private static final int MENU_WATCH = 9;
+    private static final int MENU_UNWATCH = 10;
+    private static final int MENU_EXPORT_CSV = 11;
+    private static final int MENU_EXPORT_JSON = 12;
+    private static final int MENU_DASHBOARD = 13;
 
     // Tab id of the Stats page (the others are VeyraActionLog.GROUP_*).
     private static final int TAB_STATS = 100;
@@ -97,12 +105,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private static final int VIEW_HISTORY = 3;
 
     // Event colors: destructive, changes to messages, profile, presence.
-    private static final int COLOR_RED = 0xFFE5534B;
-    private static final int COLOR_ORANGE = 0xFFF09F1B;
-    private static final int COLOR_BLUE = 0xFF4F85F6;
-    private static final int COLOR_GREEN = 0xFF3FB950;
-    private static final int COLOR_PURPLE = 0xFF8E7CF0;
-    private static final int COLOR_TEAL = 0xFF2BB5A6;
+    static final int COLOR_RED = 0xFFE5534B;
+    static final int COLOR_ORANGE = 0xFFF09F1B;
+    static final int COLOR_BLUE = 0xFF4F85F6;
+    static final int COLOR_GREEN = 0xFF3FB950;
+    static final int COLOR_PURPLE = 0xFF8E7CF0;
+    static final int COLOR_TEAL = 0xFF2BB5A6;
 
     private final long userId;
 
@@ -120,6 +128,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private final ArrayList<Object> rows = new ArrayList<>();
     private int currentTab = VeyraActionLog.GROUP_ALL;
     private boolean loaded;
+    private ActionBarMenuItem otherItem;
+    // Search text (lower case), null when not searching.
+    private String query;
 
     // The period shown; 0 = open on that side (unix seconds).
     private int rangePreset = RANGE_ALL;
@@ -572,6 +583,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             if (currentTab != VeyraActionLog.GROUP_ALL && VeyraActionLog.groupOf(item.entry.type) != currentTab) {
                 continue;
             }
+            if (query != null && !itemText(item).toLowerCase().contains(query)) {
+                continue;
+            }
             long day = dayKey(item.date());
             if (day != lastDay) {
                 if (previous != null) {
@@ -588,10 +602,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (previous != null) {
             previous.lastOfDay = true;
         }
-        if (shown > 0 && currentTab == VeyraActionLog.GROUP_ALL) {
+        if (shown > 0 && currentTab == VeyraActionLog.GROUP_ALL && query == null) {
             rows.add(0, buildSummary());
         }
-        if (currentTab == VeyraActionLog.GROUP_PROFILE) {
+        if (currentTab == VeyraActionLog.GROUP_PROFILE && query == null) {
             ProfileHistory history = buildHistory();
             if (history != null) {
                 rows.add(0, history);
@@ -606,6 +620,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     emptyView.setText("Action Log is off.\nTurn it on in Veyra Settings > Message History.");
                 } else if (all.isEmpty()) {
                     emptyView.setText("Nothing logged yet.\nDeleted and edited messages and profile changes will show up here.");
+                } else if (query != null) {
+                    emptyView.setText("Nothing found.");
                 } else if (rangeFrom > 0 || rangeTo > 0) {
                     emptyView.setText("Nothing in this period.\nTap the calendar to choose another one.");
                 } else {
@@ -634,14 +650,14 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         actionBar.setSubtitle(userName() + info);
     }
 
-    private static long dayKey(int date) {
+    static long dayKey(int date) {
         Calendar c = Calendar.getInstance();
         c.setTimeInMillis(date * 1000L);
         return c.get(Calendar.YEAR) * 1000L + c.get(Calendar.DAY_OF_YEAR);
     }
 
     // "Today, 4 December 2026", "Yesterday, …", "Monday, 1 December 2026".
-    private static String dayTitle(int date) {
+    static String dayTitle(int date) {
         long today = dayKey((int) (System.currentTimeMillis() / 1000));
         long day = dayKey(date);
         String prefix;
@@ -656,12 +672,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     }
 
     // "4 December 2026"
-    private static String fullDate(int date) {
+    static String fullDate(int date) {
         return LocaleController.getInstance().getChatFullDate().format(date * 1000L);
     }
 
     // "4 December 2026, 14:05"
-    private static String dateTime(int date) {
+    static String dateTime(int date) {
         return fullDate(date) + ", " + time(date);
     }
 
@@ -876,13 +892,53 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     showRangePicker();
                 } else if (id == MENU_JUMP) {
                     pickJumpDate();
+                } else if (id == MENU_WATCH || id == MENU_UNWATCH) {
+                    boolean watch = id == MENU_WATCH;
+                    VeyraActionWatch.setWatched(currentAccount, userId, watch);
+                    updateWatchItems();
+                    BulletinFactory.of(VeyraActionLogActivity.this).createSimpleBulletin(
+                            watch ? R.raw.silent_unmute : R.raw.silent_mute,
+                            watch ? "You'll get a notification for each new event of " + userName() : "Stopped watching " + userName()).show();
+                } else if (id == MENU_EXPORT_CSV || id == MENU_EXPORT_JSON) {
+                    java.util.HashMap<Long, String> names = new java.util.HashMap<>();
+                    names.put(userId, userName());
+                    VeyraActionExport.share(VeyraActionLogActivity.this, visible(), names, id == MENU_EXPORT_JSON, userName());
+                } else if (id == MENU_DASHBOARD) {
+                    presentFragment(new VeyraActionLogDashboardActivity());
                 }
             }
         });
         ActionBarMenu menu = actionBar.createMenu();
+        ActionBarMenuItem searchItem = menu.addItem(MENU_SEARCH, R.drawable.ic_ab_search).setIsSearchField(true).setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
+            @Override
+            public void onSearchCollapse() {
+                query = null;
+                rebuild();
+            }
+
+            @Override
+            public void onTextChanged(EditText editText) {
+                String text = editText.getText().toString().trim().toLowerCase();
+                query = text.isEmpty() ? null : text;
+                if (currentTab == TAB_STATS) {
+                    currentTab = VeyraActionLog.GROUP_ALL;
+                    if (tabsCell != null) {
+                        tabsCell.select(currentTab);
+                    }
+                }
+                rebuild();
+            }
+        });
+        searchItem.setSearchFieldHint("Search this log");
         menu.addItem(MENU_RANGE, R.drawable.msg_calendar2).setContentDescription("Period");
         ActionBarMenuItem other = menu.addItem(MENU_OTHER, R.drawable.ic_ab_other);
+        otherItem = other;
         other.addSubItem(MENU_JUMP, R.drawable.msg_calendar, "Jump to Date");
+        other.addSubItem(MENU_WATCH, R.drawable.msg_notifications, "Watch This Person");
+        other.addSubItem(MENU_UNWATCH, R.drawable.msg_mute, "Stop Watching");
+        other.addSubItem(MENU_EXPORT_CSV, R.drawable.msg_download, "Export as CSV");
+        other.addSubItem(MENU_EXPORT_JSON, R.drawable.msg_download, "Export as JSON");
+        other.addSubItem(MENU_DASHBOARD, R.drawable.msg_contacts, "Everyone's Action Log");
         other.addSubItem(MENU_SHARE, R.drawable.msg_shareout, "Share Log");
         other.addSubItem(MENU_COPY, R.drawable.msg_copy, "Copy Log");
         other.addSubItem(MENU_SETTINGS, R.drawable.msg_settings, "Action Log Settings");
@@ -938,8 +994,18 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         statsScroll.addView(statsLayout, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         frame.addView(statsScroll, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
 
+        updateWatchItems();
         rebuild();
         return fragmentView;
+    }
+
+    private void updateWatchItems() {
+        if (otherItem == null) {
+            return;
+        }
+        boolean watched = VeyraActionWatch.isWatched(currentAccount, userId);
+        otherItem.setSubItemShown(MENU_WATCH, !watched);
+        otherItem.setSubItemShown(MENU_UNWATCH, watched);
     }
 
     private Item itemAt(int position) {
@@ -960,7 +1026,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         return s == null || s.isEmpty();
     }
 
-    static String title(VeyraActionLog.Entry e) {
+    public static String title(VeyraActionLog.Entry e) {
         switch (e.type) {
             case VeyraActionLog.TYPE_MESSAGE_DELETED:
                 return e.extra == 1 ? "Deleted your message" : "Deleted their message";
@@ -1052,7 +1118,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     }
 
     // Plain-text detail, for copying and sharing.
-    static String detail(VeyraActionLog.Entry e) {
+    public static String detail(VeyraActionLog.Entry e) {
         switch (e.type) {
             case VeyraActionLog.TYPE_MESSAGE_DELETED:
             case VeyraActionLog.TYPE_REACTION_ADDED:
@@ -1084,7 +1150,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         return VeyraActionStats.deletedMine(e);
     }
 
-    private static int icon(int type) {
+    static int icon(int type) {
         switch (type) {
             case VeyraActionLog.TYPE_MESSAGE_DELETED:
             case VeyraActionLog.TYPE_MESSAGES_DELETED:
@@ -1129,7 +1195,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
     }
 
-    private static int color(int type) {
+    static int color(int type) {
         switch (type) {
             case VeyraActionLog.TYPE_MESSAGE_DELETED:
             case VeyraActionLog.TYPE_MESSAGES_DELETED:
@@ -1153,7 +1219,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
     }
 
-    private static String time(int date) {
+    static String time(int date) {
         return LocaleController.getInstance().getFormatterDay().format(date * 1000L);
     }
 
