@@ -388,6 +388,14 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
             tabsView.selectTabWithId(row.selectedTab, 1f);
         }
 
+        // Moves the selection without a tab click, e.g. when the screen switches tabs itself.
+        public void select(int id) {
+            if (row != null) {
+                row.selectedTab = id;
+            }
+            tabsView.selectTabWithId(id, 1f);
+        }
+
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(48), MeasureSpec.EXACTLY));
