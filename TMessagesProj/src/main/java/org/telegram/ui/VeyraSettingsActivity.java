@@ -60,6 +60,8 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
 
     private static final int REQUEST_EXPORT_SETTINGS = 0x5645;
     private static final int REQUEST_IMPORT_SETTINGS = 0x5646;
+    private static final int REQUEST_EXPORT_DATABASE = 0x5647;
+    private static final int REQUEST_IMPORT_DATABASE = 0x5648;
 
     private final int section;
     private VeyraDatabase.StorageStats cachedStorageStats;
@@ -149,7 +151,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     private void buildMain(List<VeyraSettingsRow> r) {
         r.add(VeyraSettingsRow.shadow());
         r.add(category(IconBackgroundColors.GREEN, R.drawable.settings_privacy, "Privacy & Security", "Ghost mode, read receipts, phone number", SECTION_PRIVACY));
-        r.add(category(IconBackgroundColors.ORANGE_DEEP, R.drawable.msg_recent, "Message History", "Deleted messages, edits, removed reactions", SECTION_HISTORY));
+        r.add(category(IconBackgroundColors.ORANGE_DEEP, R.drawable.msg_recent, "Message History", "Deleted messages, edits, reactions, Action Log", SECTION_HISTORY));
         VeyraSettingsRow scopes = VeyraSettingsRow.category(IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_folders, "Chat Scopes", () -> presentFragment(new VeyraScopesActivity()));
         scopes.subtitle = "Choose the chats each feature works in";
         r.add(scopes);
@@ -157,7 +159,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(category(IconBackgroundColors.ORANGE, R.drawable.settings_chat, "Chats", "Indicators, blocked users, chat behavior", SECTION_CHATS));
         r.add(category(IconBackgroundColors.RED, R.drawable.msg_media, "Media", "Confirm before sending, playback", SECTION_MEDIA));
         r.add(VeyraSettingsRow.shadow());
-        r.add(category(IconBackgroundColors.BLUE_DEEP, R.drawable.settings_data, "Data & Storage", "Download speed, Veyra storage", SECTION_NETWORK));
+        r.add(category(IconBackgroundColors.BLUE_DEEP, R.drawable.settings_data, "Data & Storage", "Download speed, Veyra storage, database backup", SECTION_NETWORK));
         r.add(category(IconBackgroundColors.GRAY, R.drawable.settings_features, "General", "Calls, updates, backup", SECTION_GENERAL));
         r.add(VeyraSettingsRow.info("Veyra " + VeyraUpdater.currentVersionLabel()));
     }
@@ -330,6 +332,50 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 false
         ));
         r.add(VeyraSettingsRow.info("Long-press a message and choose Edit History or Reaction History to see what changed."));
+
+        r.add(VeyraSettingsRow.header("Action Log"));
+        r.add(VeyraSettingsRow.toggle(
+                "Action Log for Private Chats",
+                "Record deleted, edited and reacted messages and every profile change of the people you chat with",
+                () -> VeyraUIConfig.actionLogEnabled,
+                val -> { VeyraUIConfig.toggleActionLog(); reloadRows(); },
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "Reads",
+                "When they read your messages",
+                () -> VeyraUIConfig.actionLogReads,
+                val -> VeyraUIConfig.toggleActionLogReads(),
+                true
+        ).enabledWhen(() -> VeyraUIConfig.actionLogEnabled));
+        r.add(VeyraSettingsRow.toggle(
+                "Online Status",
+                "When they come online and go offline. Logs a lot",
+                () -> VeyraUIConfig.actionLogOnline,
+                val -> VeyraUIConfig.toggleActionLogOnline(),
+                true
+        ).enabledWhen(() -> VeyraUIConfig.actionLogEnabled));
+        r.add(VeyraSettingsRow.button("Clear All Action Logs", true, false, this::confirmClearActionLogs));
+        r.add(VeyraSettingsRow.info("Open a person's log from the clock icon next to \u22ee in their profile. Bots and Telegram's service accounts are not logged. Stored only on this device."));
+    }
+
+    private void confirmClearActionLogs() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle("Clear All Action Logs");
+        builder.setMessage("Delete the Action Log of every chat in this account? This can't be undone.");
+        builder.setPositiveButton("Clear", (dialog, which) -> org.veyra.client.VeyraActionLog.clear(currentAccount, 0, () -> {
+            try {
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, "Action Logs cleared").show();
+            } catch (Throwable ignore) {
+            }
+        }));
+        builder.setNegativeButton("Cancel", null);
+        AlertDialog alert = builder.create();
+        showDialog(alert);
+        alert.redPositive();
     }
 
     // A feature switch whose row opens the feature's scope while it's on.
@@ -546,6 +592,11 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 this::showClearVeyraDatabaseAlert
         ));
         r.add(VeyraSettingsRow.shadow());
+
+        r.add(VeyraSettingsRow.header("Database Backup"));
+        r.add(VeyraSettingsRow.button("Export Veyra Database", false, true, () -> pickFile(true, REQUEST_EXPORT_DATABASE, "veyra-database-")));
+        r.add(VeyraSettingsRow.button("Import Veyra Database", false, false, () -> pickFile(false, REQUEST_IMPORT_DATABASE, null)));
+        r.add(VeyraSettingsRow.info("One .zip file with kept deleted messages, edit and reaction history and Action Logs of all your accounts, plus your Veyra settings. Import adds to what is already here and never deletes. Media files of kept messages are not included."));
     }
 
     public static long getVeyraDataSize(int account) {
@@ -675,33 +726,163 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     }
 
     private void exportSettings() {
-        try {
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("application/json");
-            intent.putExtra(Intent.EXTRA_TITLE, "veyra-settings-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date()) + ".json");
-            startActivityForResult(intent, REQUEST_EXPORT_SETTINGS);
-        } catch (Throwable t) {
-            FileLog.e(t);
-            BulletinFactory.of(this).createErrorBulletin("No app to save files with").show();
-        }
+        pickFile(true, REQUEST_EXPORT_SETTINGS, "veyra-settings-");
     }
 
     private void importSettings() {
+        pickFile(false, REQUEST_IMPORT_SETTINGS, null);
+    }
+
+    // Opens the system file picker: a new file to save (namePrefix + date) or an existing one to open.
+    private void pickFile(boolean save, int requestCode, String namePrefix) {
         try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            Intent intent = new Intent(save ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("*/*");
-            startActivityForResult(intent, REQUEST_IMPORT_SETTINGS);
+            if (save) {
+                boolean zip = requestCode == REQUEST_EXPORT_DATABASE;
+                intent.setType(zip ? "application/zip" : "application/json");
+                intent.putExtra(Intent.EXTRA_TITLE, namePrefix + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date()) + (zip ? ".zip" : ".json"));
+            } else {
+                intent.setType("*/*");
+            }
+            startActivityForResult(intent, requestCode);
         } catch (Throwable t) {
             FileLog.e(t);
-            BulletinFactory.of(this).createErrorBulletin("No app to open files with").show();
+            BulletinFactory.of(this).createErrorBulletin(save ? "No app to save files with" : "No app to open files with").show();
         }
+    }
+
+    private AlertDialog showProgress() {
+        AlertDialog progress = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
+        progress.setCanCancel(false);
+        showDialog(progress);
+        return progress;
+    }
+
+    private static void dismiss(AlertDialog dialog) {
+        try {
+            dialog.dismiss();
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private void exportDatabase(Uri uri, ContentResolver resolver) {
+        final AlertDialog progress = showProgress();
+        Utilities.globalQueue.postRunnable(() -> {
+            int accounts = -1;
+            try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
+                if (out != null) {
+                    accounts = org.veyra.client.VeyraDatabaseBackup.exportTo(out);
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+            final int n = accounts;
+            AndroidUtilities.runOnUIThread(() -> {
+                dismiss(progress);
+                if (getParentActivity() == null) return;
+                if (n >= 0) {
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, n == 1 ? "Database exported" : "Database of " + n + " accounts exported").show();
+                } else {
+                    BulletinFactory.of(this).createErrorBulletin("Couldn't export the database").show();
+                }
+            });
+        });
+    }
+
+    private void importDatabase(Uri uri, ContentResolver resolver) {
+        final AlertDialog progress = showProgress();
+        Utilities.globalQueue.postRunnable(() -> {
+            org.veyra.client.VeyraDatabaseBackup.BackupFile file = null;
+            String error = null;
+            try (InputStream in = resolver.openInputStream(uri)) {
+                if (in != null) {
+                    file = org.veyra.client.VeyraDatabaseBackup.read(in);
+                }
+            } catch (IllegalArgumentException e) {
+                error = e.getMessage();
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+            final org.veyra.client.VeyraDatabaseBackup.BackupFile backup = file;
+            final String err = error != null ? error : "This file is not a Veyra database backup";
+            AndroidUtilities.runOnUIThread(() -> {
+                dismiss(progress);
+                if (backup == null) {
+                    if (getParentActivity() != null) BulletinFactory.of(this).createErrorBulletin(err).show();
+                    return;
+                }
+                if (getParentActivity() == null) {
+                    backup.discard();
+                    return;
+                }
+                confirmDatabaseImport(backup);
+            });
+        });
+    }
+
+    private void confirmDatabaseImport(org.veyra.client.VeyraDatabaseBackup.BackupFile backup) {
+        int total = backup.accountCount();
+        int matching = backup.matchingAccounts();
+        if (matching == 0) {
+            backup.discard();
+            BulletinFactory.of(this).createErrorBulletin("This backup is from accounts that aren't logged in here").show();
+            return;
+        }
+        String message = "Add the kept messages, edit and reaction history and Action Logs from this backup? Nothing already on this device is deleted.";
+        if (matching < total) {
+            message += "\n\n" + (total - matching) + " of the " + total + " accounts in the backup aren't logged in here and will be skipped.";
+        }
+        final boolean[] handled = {false};
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle("Import Veyra Database");
+        builder.setMessage(message);
+        builder.setPositiveButton("Import", (dialog, which) -> { handled[0] = true; runDatabaseImport(backup, false); });
+        if (backup.hasSettings()) {
+            builder.setNeutralButton("Import with Settings", (dialog, which) -> { handled[0] = true; runDatabaseImport(backup, true); });
+        }
+        builder.setNegativeButton("Cancel", (dialog, which) -> { });
+        AlertDialog alert = builder.create();
+        alert.setOnDismissListener(d -> {
+            if (!handled[0]) {
+                Utilities.globalQueue.postRunnable(backup::discard);
+            }
+        });
+        showDialog(alert);
+    }
+
+    private void runDatabaseImport(org.veyra.client.VeyraDatabaseBackup.BackupFile backup, boolean withSettings) {
+        final AlertDialog progress = showProgress();
+        Utilities.globalQueue.postRunnable(() -> {
+            org.veyra.client.VeyraDatabaseBackup.Result result = null;
+            try {
+                result = org.veyra.client.VeyraDatabaseBackup.apply(backup, withSettings);
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+            final org.veyra.client.VeyraDatabaseBackup.Result r = result;
+            AndroidUtilities.runOnUIThread(() -> {
+                dismiss(progress);
+                cachedStorageStats = null;
+                cachedAllAccountsStats = null;
+                if (getParentActivity() == null) return;
+                if (section == SECTION_NETWORK) refreshStorageStats();
+                reloadRows();
+                if (r == null) {
+                    BulletinFactory.of(this).createErrorBulletin("Import failed").show();
+                } else {
+                    String text = r.accounts == 1 ? "Database imported" : "Imported " + r.accounts + " accounts";
+                    if (r.settingsRestored) text += " with settings";
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, text).show();
+                }
+            });
+        });
     }
 
     @Override
     public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
-        if (requestCode != REQUEST_EXPORT_SETTINGS && requestCode != REQUEST_IMPORT_SETTINGS) {
+        if (requestCode != REQUEST_EXPORT_SETTINGS && requestCode != REQUEST_IMPORT_SETTINGS
+                && requestCode != REQUEST_EXPORT_DATABASE && requestCode != REQUEST_IMPORT_DATABASE) {
             super.onActivityResultFragment(requestCode, resultCode, data);
             return;
         }
@@ -710,6 +891,14 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         }
         final Uri uri = data.getData();
         final ContentResolver resolver = getParentActivity().getContentResolver();
+        if (requestCode == REQUEST_EXPORT_DATABASE) {
+            exportDatabase(uri, resolver);
+            return;
+        }
+        if (requestCode == REQUEST_IMPORT_DATABASE) {
+            importDatabase(uri, resolver);
+            return;
+        }
         if (requestCode == REQUEST_EXPORT_SETTINGS) {
             Utilities.globalQueue.postRunnable(() -> {
                 boolean ok = false;
