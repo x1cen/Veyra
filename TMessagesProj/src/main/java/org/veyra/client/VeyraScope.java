@@ -62,9 +62,21 @@ public class VeyraScope {
     public static final int SIZE_SMALL = 1;
     public static final int SIZE_LARGE = 2;
 
-    // Matches Telegram's chatReadMarkSizeThreshold: the member count above which the
-    // "Seen by" list is no longer shown.
+    // Default of Telegram's chatReadMarkSizeThreshold: the member count above which the
+    // "Seen by" list is no longer shown. The server can change it; see largeGroupThreshold().
     public static final int LARGE_GROUP_MIN_MEMBERS = 100;
+
+    // The server's current threshold, so "Small" and "Large" match when Telegram shows a Seen list.
+    public static int largeGroupThreshold(int account) {
+        try {
+            int v = MessagesController.getInstance(account).config.chatReadMarkSizeThreshold.get();
+            if (v > 0) {
+                return v;
+            }
+        } catch (Throwable ignore) {
+        }
+        return LARGE_GROUP_MIN_MEMBERS;
+    }
 
     public static final int SCOPE_GHOST_READ = 0;
     public static final int SCOPE_ANTI_DELETE = 1;
@@ -106,7 +118,8 @@ public class VeyraScope {
     // describe are never in scope (even with Limit Scope off or a manual override).
     private final java.util.HashSet<String> locked = new java.util.HashSet<>();
 
-    public boolean limitEnabled;
+    // Read from the network, stage and storage threads; written from the UI.
+    public volatile boolean limitEnabled;
     private final ConcurrentHashMap<String, Boolean> options = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Boolean> overrides = new ConcurrentHashMap<>();
 
@@ -495,6 +508,9 @@ public class VeyraScope {
             if (chat == null) {
                 return SIZE_UNKNOWN;
             }
+            if (chat.gigagroup) {
+                return SIZE_LARGE; // broadcast groups never show a Seen list
+            }
             int count = chat.participants_count;
             if (count <= 0) {
                 MessagesController mc = MessagesController.getInstance(account);
@@ -506,7 +522,7 @@ public class VeyraScope {
             if (count <= 0) {
                 return SIZE_UNKNOWN;
             }
-            return count > LARGE_GROUP_MIN_MEMBERS ? SIZE_LARGE : SIZE_SMALL;
+            return count > largeGroupThreshold(account) ? SIZE_LARGE : SIZE_SMALL;
         } catch (Throwable ignore) {
             return SIZE_UNKNOWN;
         }
@@ -535,7 +551,9 @@ public class VeyraScope {
         if (!isIncluded(account, dialogId, unknownDefault)) {
             return false;
         }
-        if (fromId > 0) {
+        // The Bots option filters bot senders in groups. In a bot's own chat the dialog decision
+        // above already covers it, so a chat ticked by hand in Included Chats isn't undone here.
+        if (fromId > 0 && fromId != dialogId) {
             TLRPC.User sender = findUser(account, fromId);
             if (sender != null && sender.bot && !isOn(OPT_BOTS)) {
                 return false;

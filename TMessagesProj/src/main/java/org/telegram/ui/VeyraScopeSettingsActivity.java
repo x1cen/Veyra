@@ -58,8 +58,9 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(VeyraSettingsRow.shadow());
 
-        String small = "Up to " + VeyraScope.LARGE_GROUP_MIN_MEMBERS + " members · shows who has seen a message";
-        String large = "More than " + VeyraScope.LARGE_GROUP_MIN_MEMBERS + " members · no Seen list";
+        int threshold = VeyraScope.largeGroupThreshold(currentAccount);
+        String small = "Up to " + threshold + " members · shows who has seen a message";
+        String large = "More than " + threshold + " members · no Seen list";
 
         r.add(VeyraSettingsRow.header("Chats"));
         r.add(opt("Private Chats", null, VeyraScope.OPT_PRIVATE, false));
