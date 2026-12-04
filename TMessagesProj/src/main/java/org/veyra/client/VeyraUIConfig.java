@@ -48,7 +48,6 @@ public class VeyraUIConfig {
     public static boolean markPeerDeletedChats = true;
     // Action Log of private chats; reads and online changes can be turned off separately.
     public static volatile boolean actionLogEnabled = true;
-    public static volatile boolean actionLogReads = true;
     public static volatile boolean actionLogOnline = false;
 
     static {
@@ -89,7 +88,6 @@ public class VeyraUIConfig {
             showChatFeatureBadges = prefs.getBoolean("showChatFeatureBadges", true);
             markPeerDeletedChats = prefs.getBoolean("markPeerDeletedChats", true);
             actionLogEnabled = prefs.getBoolean("actionLogEnabled", true);
-            actionLogReads = prefs.getBoolean("actionLogReads", true);
             actionLogOnline = prefs.getBoolean("actionLogOnline", false);
         }
     }
@@ -115,11 +113,6 @@ public class VeyraUIConfig {
     public static void toggleActionLog() {
         actionLogEnabled = !actionLogEnabled;
         save("actionLogEnabled", actionLogEnabled);
-    }
-
-    public static void toggleActionLogReads() {
-        actionLogReads = !actionLogReads;
-        save("actionLogReads", actionLogReads);
     }
 
     public static void toggleActionLogOnline() {

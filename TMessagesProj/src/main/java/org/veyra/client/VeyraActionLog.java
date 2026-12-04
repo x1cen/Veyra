@@ -26,7 +26,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 // Veyra: Action Log of private chats. Records what the other person did in the chat and to their
 // profile: deleted, edited and reacted-to messages, name, username, photo, phone, bio, Premium,
-// contact and online changes, reads of your messages, and a wiped chat.
+// contact and online changes, and a wiped chat. Reads of your messages are not logged (too
+// frequent to be worth keeping); old read entries are removed once per account.
 //
 // Storage: two tables in the account's veyra.db, so the log follows the Veyra database (export,
 // import, logout).
@@ -50,6 +51,7 @@ public final class VeyraActionLog {
     public static final int TYPE_PREMIUM = 11;
     public static final int TYPE_CONTACT = 12;
     public static final int TYPE_ONLINE = 13;
+    // No longer logged; kept so old rows can be recognised and removed.
     public static final int TYPE_READ = 14;
     public static final int TYPE_CHAT_WIPED = 15;
 
@@ -63,7 +65,7 @@ public final class VeyraActionLog {
     private static final int MAX_SINGLE_DELETIONS = 10;
     // Older entries of a user are dropped beyond this.
     private static final int MAX_ENTRIES_PER_USER = 5000;
-    // Reads and online changes this close to the previous one of the same kind update it instead.
+    // Online changes this close to the previous one of the same kind replace it.
     private static final int MERGE_WINDOW = 60;
     private static final int PREVIEW_LENGTH = 300;
 
@@ -77,7 +79,6 @@ public final class VeyraActionLog {
             case TYPE_CHAT_WIPED:
                 return GROUP_MESSAGES;
             case TYPE_ONLINE:
-            case TYPE_READ:
                 return GROUP_ACTIVITY;
             default:
                 return GROUP_PROFILE;
@@ -285,23 +286,6 @@ public final class VeyraActionLog {
                         insert(account, uid, when, TYPE_ONLINE, 0, old, online, 0, false);
                     }
                 });
-            } else if (update instanceof TL_update.TL_updateReadHistoryOutbox) {
-                if (!VeyraUIConfig.actionLogReads) return;
-                TL_update.TL_updateReadHistoryOutbox u = (TL_update.TL_updateReadHistoryOutbox) update;
-                if (u.peer == null || u.peer.user_id == 0 || u.max_id <= 0) return;
-                final long uid = u.peer.user_id;
-                if (!isLoggableUserId(mc, account, uid)) return;
-                final int maxId = u.max_id;
-                final int when = now(account, date);
-                queue.postRunnable(() -> {
-                    Profile p = profile(account, uid);
-                    String old = p.get(TYPE_READ);
-                    int oldMax = parseInt(old);
-                    if (maxId <= oldMax) return;
-                    p.set(TYPE_READ, String.valueOf(maxId));
-                    saveProfile(account, uid, p);
-                    insert(account, uid, when, TYPE_READ, maxId, old, String.valueOf(maxId), 0, true);
-                });
             }
         } catch (Throwable t) {
             FileLog.e(t);
@@ -435,7 +419,7 @@ public final class VeyraActionLog {
                 ArrayList<Entry> out = new ArrayList<>();
                 SQLiteCursor c = null;
                 try {
-                    c = db.queryFinalized("SELECT id, uid, date, type, mid, old_value, new_value, extra FROM veyra_action_log WHERE uid = ? ORDER BY date DESC, id DESC", uid);
+                    c = db.queryFinalized("SELECT id, uid, date, type, mid, old_value, new_value, extra FROM veyra_action_log WHERE uid = ? AND type != " + TYPE_READ + " ORDER BY date DESC, id DESC", uid);
                     while (c.next()) {
                         out.add(readEntry(c));
                     }
@@ -455,7 +439,7 @@ public final class VeyraActionLog {
         queue.postRunnable(() -> {
             Integer n = run(account, db -> {
                 try {
-                    return db.executeInt("SELECT COUNT(*) FROM veyra_action_log WHERE uid = ?", uid);
+                    return db.executeInt("SELECT COUNT(*) FROM veyra_action_log WHERE uid = ? AND type != " + TYPE_READ, uid);
                 } catch (Throwable t) {
                     return 0;
                 }
@@ -506,10 +490,18 @@ public final class VeyraActionLog {
         db.executeFast("CREATE TABLE IF NOT EXISTS veyra_action_profile (uid INTEGER, type INTEGER, value TEXT, PRIMARY KEY (uid, type))").stepThis().dispose();
     }
 
+    // Accounts whose old read entries were already removed in this process.
+    private static final boolean[] readsPurged = new boolean[UserConfig.MAX_ACCOUNT_COUNT];
+
     private static <T> T run(int account, DbTask<T> task) {
         return VeyraDatabase.getInstance(account).runLocked(db -> {
             try {
                 ensureTables(db);
+                if (!readsPurged[account]) {
+                    readsPurged[account] = true;
+                    db.executeFast("DELETE FROM veyra_action_log WHERE type = " + TYPE_READ).stepThis().dispose();
+                    db.executeFast("DELETE FROM veyra_action_profile WHERE type = " + TYPE_READ).stepThis().dispose();
+                }
                 return task.run(db);
             } catch (Throwable t) {
                 FileLog.e(t);
