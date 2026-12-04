@@ -4774,7 +4774,7 @@ public class MessagesController extends BaseController implements NotificationCe
             }
         } else {
             if (!fromCache) {
-                org.veyra.client.VeyraActionLog.onUserObject(currentAccount, user); // Veyra: Action Log (name, username, photo, phone changes)
+                org.veyra.client.VeyraActionLog.onUserObject(this, currentAccount, user); // Veyra: Action Log (name, username, photo, phone changes). Pass this: putUser also runs inside the constructor
                 users.put(user.id, user);
                 if (user.id == getUserConfig().getClientUserId()) {
                     getUserConfig().setCurrentUser(user);
@@ -5721,7 +5721,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         }
                     }
                     fullUsers.put(user.id, userFull);
-                    org.veyra.client.VeyraActionLog.onUserFull(currentAccount, userFull); // Veyra: Action Log (bio changes)
+                    org.veyra.client.VeyraActionLog.onUserFull(this, currentAccount, userFull); // Veyra: Action Log (bio changes)
                     final boolean contactBlockedChanged = syncUserContactBlocked(user.id, userFull);
                     getTranslateController().updateDialogFull(user.id);
                     StarsController.getInstance(currentAccount).invalidateProfileGifts(userFull);
@@ -16906,7 +16906,7 @@ public class MessagesController extends BaseController implements NotificationCe
             if (BuildVars.LOGS_ENABLED && baseUpdate != null) {
                 FileLog.d("process update " + baseUpdate.getClass().getSimpleName());
             }
-            org.veyra.client.VeyraActionLog.onUpdate(currentAccount, baseUpdate, date); // Veyra: Action Log (profile, reads, online)
+            org.veyra.client.VeyraActionLog.onUpdate(this, currentAccount, baseUpdate, date); // Veyra: Action Log (profile, reads, online)
             if (baseUpdate instanceof TL_update.TL_updateNewMessage || baseUpdate instanceof TL_update.TL_updateNewChannelMessage || baseUpdate instanceof TL_update.TL_updateNewScheduledMessage) {
                 TLRPC.Message message;
                 if (baseUpdate instanceof TL_update.TL_updateNewMessage) {

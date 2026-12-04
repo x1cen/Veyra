@@ -132,30 +132,39 @@ public final class VeyraActionLog {
 
     // ---- which chats are logged ----
 
+    // Telegram's own accounts: notifications (777000, 42777) and the local support users (333xxx).
+    private static boolean isServiceId(long uid) {
+        return uid == 777000 || uid == 42777 || uid / 1000 == 333;
+    }
+
     // Private chats with real people: no bots, no yourself, no Telegram service account.
     private static boolean isLoggableUser(int account, TLRPC.User user) {
-        if (user == null || user.bot || user.self || user.deleted || user.id <= 0 || user.id == 777000 || user.id == 42777) {
+        if (user == null || user.bot || user.self || user.deleted || user.id <= 0 || isServiceId(user.id)) {
             return false;
         }
         return user.id != UserConfig.getInstance(account).getClientUserId();
     }
 
-    private static boolean isLoggableUserId(int account, long uid) {
-        if (uid <= 0 || uid == 777000 || uid == 42777 || uid == UserConfig.getInstance(account).getClientUserId()) {
+    private static boolean isLoggableUserId(MessagesController mc, int account, long uid) {
+        if (uid <= 0 || isServiceId(uid) || uid == UserConfig.getInstance(account).getClientUserId()) {
             return false;
         }
         TLRPC.User user = null;
         try {
-            user = MessagesController.getInstance(account).getUser(uid);
+            user = mc.getUser(uid);
         } catch (Throwable ignore) {
         }
         return user == null || !user.bot;
     }
 
+    private static boolean isLoggableUserId(int account, long uid) {
+        return isLoggableUserId(MessagesController.getInstance(account), account, uid);
+    }
+
     // Only people you have a chat with; members of groups you merely share aren't followed.
-    private static boolean hasPrivateChat(int account, long uid) {
+    private static boolean hasPrivateChat(MessagesController mc, long uid) {
         try {
-            return MessagesController.getInstance(account).dialogs_dict.get(uid) != null;
+            return mc.dialogs_dict.get(uid) != null;
         } catch (Throwable ignore) {
             return false;
         }
@@ -164,8 +173,10 @@ public final class VeyraActionLog {
     // ---- hooks ----
 
     // MessagesController.putUser: a full (non-min) user object arrived from the server.
-    public static void onUserObject(int account, TLRPC.User user) {
-        if (!isEnabled() || user == null || user.min || !isLoggableUser(account, user) || !hasPrivateChat(account, user.id)) {
+    // The controller is passed in: putUser also runs inside the MessagesController constructor
+    // (addSupportUser), where MessagesController.getInstance would build another controller.
+    public static void onUserObject(MessagesController mc, int account, TLRPC.User user) {
+        if (!isEnabled() || mc == null || user == null || user.min || !isLoggableUser(account, user) || !hasPrivateChat(mc, user.id)) {
             return;
         }
         final long uid = user.id;
@@ -192,16 +203,16 @@ public final class VeyraActionLog {
     }
 
     // MessagesController.loadFullUser: the user's full info (bio) arrived from the server.
-    public static void onUserFull(int account, TLRPC.UserFull full) {
-        if (!isEnabled() || full == null) {
+    public static void onUserFull(MessagesController mc, int account, TLRPC.UserFull full) {
+        if (!isEnabled() || mc == null || full == null) {
             return;
         }
         TLRPC.User user = full.user;
         final long uid = full.id != 0 ? full.id : (user != null ? user.id : 0);
-        if (user != null ? !isLoggableUser(account, user) : !isLoggableUserId(account, uid)) {
+        if (user != null ? !isLoggableUser(account, user) : !isLoggableUserId(mc, account, uid)) {
             return;
         }
-        if (!hasPrivateChat(account, uid)) {
+        if (!hasPrivateChat(mc, uid)) {
             return;
         }
         final String bio = full.about == null ? "" : full.about;
@@ -214,14 +225,14 @@ public final class VeyraActionLog {
     }
 
     // MessagesController.processUpdateArray: every incoming update passes here once.
-    public static void onUpdate(int account, TLRPC.Update update, int date) {
-        if (!isEnabled() || update == null) {
+    public static void onUpdate(MessagesController mc, int account, TLRPC.Update update, int date) {
+        if (!isEnabled() || mc == null || update == null) {
             return;
         }
         try {
             if (update instanceof TL_update.TL_updateUserName) {
                 TL_update.TL_updateUserName u = (TL_update.TL_updateUserName) update;
-                if (!isLoggableUserId(account, u.user_id) || !hasPrivateChat(account, u.user_id)) return;
+                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
                 final String name = fullName(u.first_name, u.last_name);
                 final String username = usernames(null, u.usernames);
                 final long uid = u.user_id;
@@ -233,7 +244,7 @@ public final class VeyraActionLog {
                 });
             } else if (update instanceof TL_update.TL_updateUserPhoto) {
                 TL_update.TL_updateUserPhoto u = (TL_update.TL_updateUserPhoto) update;
-                if (!isLoggableUserId(account, u.user_id) || !hasPrivateChat(account, u.user_id)) return;
+                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
                 if (u.photo != null && u.photo.personal) return;
                 final String photo = String.valueOf(u.photo == null ? 0 : u.photo.photo_id);
                 final long uid = u.user_id;
@@ -243,7 +254,7 @@ public final class VeyraActionLog {
                 });
             } else if (update instanceof TL_update.TL_updateUserPhone) {
                 TL_update.TL_updateUserPhone u = (TL_update.TL_updateUserPhone) update;
-                if (TextUtils.isEmpty(u.phone) || !isLoggableUserId(account, u.user_id) || !hasPrivateChat(account, u.user_id)) return;
+                if (TextUtils.isEmpty(u.phone) || !isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
                 final String phone = u.phone;
                 final long uid = u.user_id;
                 queue.postRunnable(() -> {
@@ -261,7 +272,7 @@ public final class VeyraActionLog {
                 } else {
                     return; // hidden by their privacy settings: nothing to tell
                 }
-                if (!isLoggableUserId(account, u.user_id) || !hasPrivateChat(account, u.user_id)) return;
+                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
                 final long uid = u.user_id;
                 final int when = online.equals("0") && u.status.expires > 0 ? u.status.expires : now(account, date);
                 queue.postRunnable(() -> {
@@ -279,7 +290,7 @@ public final class VeyraActionLog {
                 TL_update.TL_updateReadHistoryOutbox u = (TL_update.TL_updateReadHistoryOutbox) update;
                 if (u.peer == null || u.peer.user_id == 0 || u.max_id <= 0) return;
                 final long uid = u.peer.user_id;
-                if (!isLoggableUserId(account, uid)) return;
+                if (!isLoggableUserId(mc, account, uid)) return;
                 final int maxId = u.max_id;
                 final int when = now(account, date);
                 queue.postRunnable(() -> {
