@@ -21,6 +21,9 @@ import org.telegram.ui.IUpdateLayout;
 import java.io.File;
 
 // Veyra: side menu "Update Veyra" button for releases from GitHub, based on the beta-build UpdateLayout.
+// The container (UpdateLayoutWrapper on the main tabs) sizes and paints itself from this button's
+// visibility, and VISIBLE <-> INVISIBLE doesn't relayout it, so every change requests a layout;
+// otherwise a hidden button leaves an empty coloured bar until the app restarts.
 public class VeyraUpdateLayout extends IUpdateLayout {
 
     private FrameLayout updateLayout;
@@ -119,6 +122,7 @@ public class VeyraUpdateLayout extends IUpdateLayout {
             }
             updateLayout.setVisibility(View.VISIBLE);
             updateLayout.setTag(1);
+            sideMenuContainer.requestLayout();
             if (animated) {
                 updateLayout.animate().translationY(0).setInterpolator(CubicBezierInterpolator.EASE_OUT).setListener(null).setDuration(180).start();
             } else {
@@ -135,12 +139,14 @@ public class VeyraUpdateLayout extends IUpdateLayout {
                     public void onAnimationEnd(Animator animation) {
                         if (updateLayout.getTag() == null) {
                             updateLayout.setVisibility(View.INVISIBLE);
+                            sideMenuContainer.requestLayout();
                         }
                     }
                 }).setDuration(180).start();
             } else {
                 updateLayout.setTranslationY(dp(44));
                 updateLayout.setVisibility(View.INVISIBLE);
+                sideMenuContainer.requestLayout();
             }
         }
     }
