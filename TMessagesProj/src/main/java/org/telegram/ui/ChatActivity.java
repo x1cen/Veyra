@@ -20927,6 +20927,8 @@ public class ChatActivity extends BaseFragment implements
         } else if (currentUser != null && !UserObject.isUserSelf(currentUser)) {
             leftIcon = avatarContainer.getBotVerificationDrawable(DialogObject.getBotVerificationIcon(currentUser), false);
         }
+        // Veyra: feature icons (deleted for both sides, ghost, shield) after the mute icon, as in the chat list
+        rightIcon = org.veyra.client.VeyraChatBadges.headerIcons(currentAccount, dialog_id, rightIcon, getThemedColor(Theme.key_actionBarDefaultSubtitle), getThemedColor(Theme.key_text_RedRegular));
         avatarContainer.setTitleIcons(leftIcon, rightIcon);
         if (!forceToggleMuted && muteItem != null) {
             if (isMuted) {
