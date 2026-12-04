@@ -150,16 +150,16 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
 
     private void buildMain(List<VeyraSettingsRow> r) {
         r.add(VeyraSettingsRow.shadow());
-        r.add(category(IconBackgroundColors.GREEN, R.drawable.settings_privacy, "Privacy & Security", "Ghost mode, read receipts, phone number", SECTION_PRIVACY));
-        r.add(category(IconBackgroundColors.ORANGE_DEEP, R.drawable.msg_recent, "Message History", "Deleted messages, edits, reactions, Action Log", SECTION_HISTORY));
+        r.add(category(IconBackgroundColors.GREEN, R.drawable.settings_privacy, "Privacy & Security", "Ghost mode, phone number, identity", SECTION_PRIVACY));
+        r.add(category(IconBackgroundColors.ORANGE_DEEP, R.drawable.msg_recent, "Message History", "Deleted messages, edits, Action Log", SECTION_HISTORY));
         VeyraSettingsRow scopes = VeyraSettingsRow.category(IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_folders, "Chat Scopes", () -> presentFragment(new VeyraScopesActivity()));
-        scopes.subtitle = "Choose the chats each feature works in";
+        scopes.subtitle = "Where each feature works";
         r.add(scopes);
         r.add(VeyraSettingsRow.shadow());
-        r.add(category(IconBackgroundColors.ORANGE, R.drawable.settings_chat, "Chats", "Indicators, blocked users, chat behavior", SECTION_CHATS));
-        r.add(category(IconBackgroundColors.RED, R.drawable.msg_media, "Media", "Confirm before sending, playback", SECTION_MEDIA));
+        r.add(category(IconBackgroundColors.ORANGE, R.drawable.settings_chat, "Chats", "Indicators, groups, chat behavior", SECTION_CHATS));
+        r.add(category(IconBackgroundColors.RED, R.drawable.msg_media, "Media", "Send confirmation, playback", SECTION_MEDIA));
         r.add(VeyraSettingsRow.shadow());
-        r.add(category(IconBackgroundColors.BLUE_DEEP, R.drawable.settings_data, "Data & Storage", "Download speed, Veyra storage, database backup", SECTION_NETWORK));
+        r.add(category(IconBackgroundColors.BLUE_DEEP, R.drawable.settings_data, "Data & Storage", "Download speed, storage, backup", SECTION_NETWORK));
         r.add(category(IconBackgroundColors.GRAY, R.drawable.settings_features, "General", "Calls, updates, backup", SECTION_GENERAL));
         r.add(VeyraSettingsRow.info("Veyra " + VeyraUpdater.currentVersionLabel()));
     }
@@ -341,13 +341,6 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 val -> { VeyraUIConfig.toggleActionLog(); reloadRows(); },
                 true
         ));
-        r.add(VeyraSettingsRow.toggle(
-                "Reads",
-                "When they read your messages",
-                () -> VeyraUIConfig.actionLogReads,
-                val -> VeyraUIConfig.toggleActionLogReads(),
-                true
-        ).enabledWhen(() -> VeyraUIConfig.actionLogEnabled));
         r.add(VeyraSettingsRow.toggle(
                 "Online Status",
                 "When they come online and go offline. Logs a lot",
