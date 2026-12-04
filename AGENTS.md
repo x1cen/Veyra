@@ -108,7 +108,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 
 **UI / behaviour**
 - Veyra settings hub, reached from `SettingsActivity`. Categories: Privacy & Security, Message History, Chat Scopes, Chats, Media, Data & Storage, General. Explanations go in `VeyraSettingsRow.info(...)` rows.
-- Indicators (`VeyraChatBadges`): feature icons in the chat header (`ChatActivity.updateTitleIcons`) and a red trash mark before the name of chats the other person deleted for both sides (`DialogCell`). Toggles: `VeyraUIConfig.showChatFeatureBadges`, `markPeerDeletedChats`.
+- Indicators (`VeyraChatBadges`): in the chat list only (`DialogCell`), on the name line right after the mute icon (or verified/premium/scam mark, or the name), in the same draw branch as the mute icon: red trash for chats the other person deleted for both sides, ghost for hidden read receipts, shield for kept deleted messages. `buildLayout` reserves their width, `onDraw` draws them. Not shown in the chat header. Toggles: `VeyraUIConfig.showChatFeatureBadges`, `markPeerDeletedChats`.
 - Settings backup (`VeyraSettingsBackup`, General > Backup): JSON export/import of `veyra_ui_config`, `veyra_ghost`, `veyra_scope` and the updater's `autoCheck` / `betaChannel`. Never include `veyra_credentials_*`, local read marks, secret chat requests or the member-count cache.
 - Bottom filter tabs option (`VeyraUIConfig.bottomFilterTabs`). Filter tabs use `WRAP_CONTENT` height as upstream does.
 - Confirm before sending media (`VeyraMediaConfirm`), ask before calling, ignore blocked users in groups, message filter, forwarder, QR helper.

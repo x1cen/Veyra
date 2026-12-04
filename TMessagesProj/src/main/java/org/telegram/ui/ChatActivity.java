@@ -20927,8 +20927,6 @@ public class ChatActivity extends BaseFragment implements
         } else if (currentUser != null && !UserObject.isUserSelf(currentUser)) {
             leftIcon = avatarContainer.getBotVerificationDrawable(DialogObject.getBotVerificationIcon(currentUser), false);
         }
-        // Veyra: icons for active Veyra features in this chat and for chats the other person deleted
-        leftIcon = org.veyra.client.VeyraChatBadges.headerIcons(currentAccount, dialog_id, leftIcon, getThemedColor(Theme.key_actionBarDefaultSubtitle), getThemedColor(Theme.key_text_RedRegular));
         avatarContainer.setTitleIcons(leftIcon, rightIcon);
         if (!forceToggleMuted && muteItem != null) {
             if (isMuted) {

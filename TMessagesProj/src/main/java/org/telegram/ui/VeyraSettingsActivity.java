@@ -410,15 +410,15 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     private void buildChats(List<VeyraSettingsRow> r) {
         r.add(VeyraSettingsRow.header("Indicators"));
         r.add(VeyraSettingsRow.toggle(
-                "Feature Icons in Chat Header",
-                "A ghost when read receipts are hidden, a shield when deleted messages are kept",
+                "Feature Icons in Chat List",
+                "Next to the mute icon: a ghost when read receipts are hidden, a shield when deleted messages are kept",
                 () -> VeyraUIConfig.showChatFeatureBadges,
-                val -> VeyraUIConfig.toggleShowChatFeatureBadges(),
+                val -> { VeyraUIConfig.toggleShowChatFeatureBadges(); refreshChatList(); },
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Mark Chats Deleted by Others",
-                "A red trash icon next to chats the other person deleted for both sides",
+                "A red trash icon next to the mute icon of chats the other person deleted for both sides",
                 () -> VeyraUIConfig.markPeerDeletedChats,
                 val -> { VeyraUIConfig.toggleMarkPeerDeletedChats(); refreshChatList(); },
                 false
