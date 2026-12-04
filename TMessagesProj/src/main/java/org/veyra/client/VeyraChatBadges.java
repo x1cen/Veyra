@@ -15,9 +15,10 @@ import org.telegram.messenger.R;
 import java.util.ArrayList;
 import java.util.HashMap;
 
-// Veyra: small per-chat indicators right after the mute icon, on the name line in the chat list and
-// next to the title in the chat header: the other person deleted the chat for both sides (red trash),
-// read receipts are hidden (ghost), deleted messages are kept (shield). Only used on the UI thread.
+// Veyra: small per-chat indicators in the chat header, right after the mute icon next to the title:
+// the other person deleted the chat for both sides (red trash), read receipts are hidden (ghost),
+// deleted messages are kept (shield). Not shown in the chat list, where they made rows busy.
+// Only used on the UI thread.
 public final class VeyraChatBadges {
 
     private VeyraChatBadges() {
@@ -51,9 +52,8 @@ public final class VeyraChatBadges {
         }
     }
 
-    // Hook for DialogCell (buildLayout): the icons that follow the mute icon in a chat list row, in
-    // order: deleted for both sides (red), read receipts hidden, deleted messages kept. Null when none.
-    public static Drawable[] listIcons(int account, long dialogId, int iconColor, int alertColor) {
+    // The icons in order: deleted for both sides (red), read receipts hidden, deleted messages kept. Null when none.
+    private static Drawable[] icons(int account, long dialogId, int iconColor, int alertColor) {
         if (dialogId == 0) {
             return null;
         }
@@ -86,35 +86,10 @@ public final class VeyraChatBadges {
         return AndroidUtilities.dp(4);
     }
 
-    // Width the icons take in the name line, including the gap before them.
-    public static int listIconsWidth(Drawable[] icons) {
-        if (icons == null || icons.length == 0) {
-            return 0;
-        }
-        return AndroidUtilities.dp(6) + icons.length * iconSize() + (icons.length - 1) * gap();
-    }
-
-    // Hook for DialogCell (onDraw): draws the icons next to `edge`, the outer side of whatever ends the
-    // name line (mute icon, verified/premium/scam mark, or the name itself), centered on centerY.
-    public static void drawListIcons(Canvas canvas, Drawable[] icons, boolean rtl, float edge, float centerY) {
-        if (icons == null || icons.length == 0) {
-            return;
-        }
-        int size = iconSize();
-        int top = Math.round(centerY - size / 2f);
-        float x = rtl ? edge - AndroidUtilities.dp(6) - size : edge + AndroidUtilities.dp(6);
-        for (Drawable d : icons) {
-            int l = Math.round(x);
-            d.setBounds(l, top, l + size, top + size);
-            d.draw(canvas);
-            x += rtl ? -(size + gap()) : size + gap();
-        }
-    }
-
     // Hook for ChatActivity.updateTitleIcons: the title's right icon slot holds the mute icon; this returns
     // the mute icon (may be null) followed by the Veyra icons, or the mute icon unchanged when there are none.
     public static Drawable headerIcons(int account, long dialogId, Drawable muteIcon, int iconColor, int alertColor) {
-        Drawable[] icons = listIcons(account, dialogId, iconColor, alertColor);
+        Drawable[] icons = icons(account, dialogId, iconColor, alertColor);
         if (icons == null) {
             return muteIcon;
         }
@@ -122,7 +97,7 @@ public final class VeyraChatBadges {
     }
 
     // The mute icon at its own size, then the icons as squares of `size`, all centered vertically.
-    // The icons are shared with the chat list, so bounds and alpha are set only while drawing.
+    // The tinted icons are cached and shared, so bounds and alpha are set only while drawing.
     private static final class RowDrawable extends Drawable {
         private final Drawable first;
         private final Drawable[] icons;
@@ -198,7 +173,7 @@ public final class VeyraChatBadges {
         }
     }
 
-    // Tinted copies are cached per icon and color: chat list rows rebuild their layout often.
+    // Tinted copies are cached per icon and color: the title icons are rebuilt often.
     private static final HashMap<Long, Drawable> tintedCache = new HashMap<>();
 
     private static Drawable tinted(int res, int color) {

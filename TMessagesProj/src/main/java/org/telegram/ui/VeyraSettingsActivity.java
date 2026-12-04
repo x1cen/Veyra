@@ -402,25 +402,20 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         );
     }
 
-    private void refreshChatList() {
-        // Chat list cells pick up the indicator change on their next redraw.
-        getNotificationCenter().postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_NAME);
-    }
-
     private void buildChats(List<VeyraSettingsRow> r) {
         r.add(VeyraSettingsRow.header("Indicators"));
         r.add(VeyraSettingsRow.toggle(
-                "Feature Icons in Chat List",
-                "Next to the mute icon: a ghost when read receipts are hidden, a shield when deleted messages are kept",
+                "Feature Icons in Chats",
+                "Next to the chat name at the top of a chat: a ghost when read receipts are hidden, a shield when deleted messages are kept",
                 () -> VeyraUIConfig.showChatFeatureBadges,
-                val -> { VeyraUIConfig.toggleShowChatFeatureBadges(); refreshChatList(); },
+                val -> VeyraUIConfig.toggleShowChatFeatureBadges(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Mark Chats Deleted by Others",
-                "A red trash icon next to the mute icon of chats the other person deleted for both sides",
+                "A red trash icon next to the chat name at the top of chats the other person deleted for both sides",
                 () -> VeyraUIConfig.markPeerDeletedChats,
-                val -> { VeyraUIConfig.toggleMarkPeerDeletedChats(); refreshChatList(); },
+                val -> VeyraUIConfig.toggleMarkPeerDeletedChats(),
                 false
         ));
         r.add(VeyraSettingsRow.info("The trash icon needs Keep Deleted Messages: Veyra can only tell a chat was wiped if it kept its messages."));
