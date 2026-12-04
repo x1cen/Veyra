@@ -98,6 +98,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - `VeyraFakeIdentity`: per-account device model, system version, app version, language and fingerprint in `ConnectionsManager`.
 - Per-account custom API ID/hash: `VeyraUIConfig.getApiId/getApiHash`.
 - Also: hide phone number (`SettingsActivity`, `ProfileActivity`), 8-digit passcode PINs (`PasscodeActivity`), secret-chat request handling (`VeyraSecretChatRequests`), secret media export.
+- Secret-chat requests: held while *auto-accept* is off and shown as a chat-list alert (Accept / Decline); cleared when the requester cancels (`TL_encryptedChatDiscarded`) or the account logs out. If accepting fails (`SecretChatHelper.acceptSecretChat` → `onAcceptFailed`), the request goes back on the list (also with auto-accept on), or the chat is marked discarded when the server says it no longer exists. `acceptRequestedSecretChat` must stay safe to call again for the same chat.
 
 **Ads / limits**
 - `getSponsoredMessages` and `help.getPromoData` are answered locally with empty results in `ConnectionsManager`.
