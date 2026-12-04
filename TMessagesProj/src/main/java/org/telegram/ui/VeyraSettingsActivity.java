@@ -341,6 +341,12 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 val -> { VeyraUIConfig.toggleActionLog(); reloadRows(); },
                 true
         ));
+        r.add(actionLogCategory("Deleted & Edited Messages", "Messages they delete or edit, and a chat deleted for both sides", "actionLogMessages", () -> VeyraUIConfig.actionLogMessages));
+        r.add(actionLogCategory("Reactions", "Reactions they add to or take back from messages", "actionLogReactions", () -> VeyraUIConfig.actionLogReactions));
+        r.add(actionLogCategory("Profile Changes", "Name, username, photo, phone, bio, emoji status, birthday, Premium, contact", "actionLogProfile", () -> VeyraUIConfig.actionLogProfile));
+        r.add(actionLogCategory("Typing Without Sending", "They typed or recorded and stopped without sending anything", "actionLogTyping", () -> VeyraUIConfig.actionLogTyping));
+        r.add(actionLogCategory("Last Seen Hidden or Shown", "They hid their last seen from you, or showed it again", "actionLogLastSeen", () -> VeyraUIConfig.actionLogLastSeen));
+        r.add(actionLogCategory("New Stories", "When they post stories", "actionLogStories", () -> VeyraUIConfig.actionLogStories));
         r.add(VeyraSettingsRow.toggle(
                 "Online Status",
                 "When they come online and go offline. Logs a lot",
@@ -348,8 +354,46 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 val -> VeyraUIConfig.toggleActionLogOnline(),
                 true
         ).enabledWhen(() -> VeyraUIConfig.actionLogEnabled));
+        r.add(VeyraSettingsRow.detail(
+                "Keep Entries For",
+                () -> retentionTitle(VeyraUIConfig.actionLogRetentionDays),
+                true,
+                this::pickActionLogRetention
+        ));
         r.add(VeyraSettingsRow.button("Clear All Action Logs", true, false, this::confirmClearActionLogs));
         r.add(VeyraSettingsRow.info("Open a person's log from the clock icon next to \u22ee in their profile. Bots and Telegram's service accounts are not logged. Stored only on this device."));
+    }
+
+    private VeyraSettingsRow actionLogCategory(String title, String subtitle, String key, java.util.function.BooleanSupplier getter) {
+        return VeyraSettingsRow.toggle(title, subtitle, getter, val -> VeyraUIConfig.setActionLogCategory(key, val), true)
+                .enabledWhen(() -> VeyraUIConfig.actionLogEnabled);
+    }
+
+    private static final int[] RETENTION_DAYS = {0, 30, 90, 365};
+
+    private static String retentionTitle(int days) {
+        switch (days) {
+            case 0: return "Forever";
+            case 365: return "1 Year";
+            default: return days + " Days";
+        }
+    }
+
+    private void pickActionLogRetention() {
+        Context context = getParentActivity();
+        if (context == null) return;
+        CharSequence[] options = new CharSequence[RETENTION_DAYS.length];
+        for (int i = 0; i < options.length; i++) {
+            options[i] = (RETENTION_DAYS[i] == VeyraUIConfig.actionLogRetentionDays ? "\u2713  " : "") + retentionTitle(RETENTION_DAYS[i]);
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(context);
+        b.setTitle("Keep Action Log Entries For");
+        b.setItems(options, (d, which) -> {
+            VeyraUIConfig.setActionLogRetentionDays(RETENTION_DAYS[which]);
+            org.veyra.client.VeyraActionLog.applyRetention();
+            reloadRows();
+        });
+        showDialog(b.create());
     }
 
     private void confirmClearActionLogs() {

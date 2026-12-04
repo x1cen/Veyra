@@ -46,9 +46,17 @@ public class VeyraUIConfig {
     public static boolean showChatFeatureBadges = true;
     // Trash icon next to chats the other person deleted for both sides (kept by anti-delete).
     public static boolean markPeerDeletedChats = true;
-    // Action Log of private chats; reads and online changes can be turned off separately.
+    // Action Log of private chats, with a switch per category of events.
     public static volatile boolean actionLogEnabled = true;
     public static volatile boolean actionLogOnline = false;
+    public static volatile boolean actionLogMessages = true;  // deleted and edited messages, chat deleted for both
+    public static volatile boolean actionLogReactions = true;
+    public static volatile boolean actionLogProfile = true;   // name, username, photo, phone, bio, emoji status, birthday, ...
+    public static volatile boolean actionLogTyping = true;    // typed or recorded but didn't send
+    public static volatile boolean actionLogLastSeen = true;  // last seen hidden / shown again
+    public static volatile boolean actionLogStories = true;   // new stories
+    // Entries older than this many days are deleted; 0 keeps everything.
+    public static volatile int actionLogRetentionDays = 0;
 
     static {
         load();
@@ -89,6 +97,13 @@ public class VeyraUIConfig {
             markPeerDeletedChats = prefs.getBoolean("markPeerDeletedChats", true);
             actionLogEnabled = prefs.getBoolean("actionLogEnabled", true);
             actionLogOnline = prefs.getBoolean("actionLogOnline", false);
+            actionLogMessages = prefs.getBoolean("actionLogMessages", true);
+            actionLogReactions = prefs.getBoolean("actionLogReactions", true);
+            actionLogProfile = prefs.getBoolean("actionLogProfile", true);
+            actionLogTyping = prefs.getBoolean("actionLogTyping", true);
+            actionLogLastSeen = prefs.getBoolean("actionLogLastSeen", true);
+            actionLogStories = prefs.getBoolean("actionLogStories", true);
+            actionLogRetentionDays = prefs.getInt("actionLogRetentionDays", 0);
         }
     }
 
@@ -118,6 +133,24 @@ public class VeyraUIConfig {
     public static void toggleActionLogOnline() {
         actionLogOnline = !actionLogOnline;
         save("actionLogOnline", actionLogOnline);
+    }
+
+    public static void setActionLogCategory(String key, boolean value) {
+        switch (key) {
+            case "actionLogMessages": actionLogMessages = value; break;
+            case "actionLogReactions": actionLogReactions = value; break;
+            case "actionLogProfile": actionLogProfile = value; break;
+            case "actionLogTyping": actionLogTyping = value; break;
+            case "actionLogLastSeen": actionLogLastSeen = value; break;
+            case "actionLogStories": actionLogStories = value; break;
+            default: return;
+        }
+        save(key, value);
+    }
+
+    public static void setActionLogRetentionDays(int days) {
+        actionLogRetentionDays = Math.max(0, days);
+        save("actionLogRetentionDays", actionLogRetentionDays);
     }
 
     public static void toggleMarkPeerDeletedChats() {
