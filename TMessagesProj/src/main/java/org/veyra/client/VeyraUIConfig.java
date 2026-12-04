@@ -42,6 +42,10 @@ public class VeyraUIConfig {
     public static int reactionHistoryLimit = 20;
     public static boolean reactionHistoryDropOldest = true;
     public static boolean hidePhoneNumber = false;
+    // Small icons after the chat title showing which Veyra features are active in that chat.
+    public static boolean showChatFeatureBadges = true;
+    // Trash icon next to chats the other person deleted for both sides (kept by anti-delete).
+    public static boolean markPeerDeletedChats = true;
 
     static {
         load();
@@ -78,6 +82,8 @@ public class VeyraUIConfig {
             editHistoryLimit = prefs.getInt("editHistoryLimit", 20);
             reactionHistoryEnabled = prefs.getBoolean("reactionHistoryEnabled", true);
             hidePhoneNumber = prefs.getBoolean("hidePhoneNumber", false);
+            showChatFeatureBadges = prefs.getBoolean("showChatFeatureBadges", true);
+            markPeerDeletedChats = prefs.getBoolean("markPeerDeletedChats", true);
         }
     }
 
@@ -92,6 +98,16 @@ public class VeyraUIConfig {
     public static void toggleEditHistory() {
         editHistoryEnabled = !editHistoryEnabled;
         save("editHistoryEnabled", editHistoryEnabled);
+    }
+
+    public static void toggleShowChatFeatureBadges() {
+        showChatFeatureBadges = !showChatFeatureBadges;
+        save("showChatFeatureBadges", showChatFeatureBadges);
+    }
+
+    public static void toggleMarkPeerDeletedChats() {
+        markPeerDeletedChats = !markPeerDeletedChats;
+        save("markPeerDeletedChats", markPeerDeletedChats);
     }
 
     public static void toggleReactionHistory() {

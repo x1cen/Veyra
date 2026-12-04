@@ -2321,6 +2321,8 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 }
             }
         }
+        // Veyra: trash mark in front of chats the other person deleted for both sides
+        nameString = org.veyra.client.VeyraChatBadges.decorateDialogName(currentAccount, currentDialogId, nameString, Theme.getColor(Theme.key_text_RedRegular, resourcesProvider));
 
         int timeWidth;
         if (drawTime) {

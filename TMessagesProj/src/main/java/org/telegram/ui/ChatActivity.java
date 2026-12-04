@@ -1700,6 +1700,7 @@ public class ChatActivity extends BaseFragment implements
     private final static int change_colors = 27;
     private final static int tag_message = 28;
     private final static int boost_group = 29;
+    private final static int veyra_chat_features = 921; // Veyra: per-chat feature toggles in the ⋮ menu
 
     private final static int bot_help = 30;
     private final static int bot_settings = 31;
@@ -4000,6 +4001,9 @@ public class ChatActivity extends BaseFragment implements
                     }
                 } else if (id == mute) {
                     toggleMute(false);
+                } else if (id == veyra_chat_features) {
+                    // Veyra: turn Veyra features on or off for this chat only
+                    org.telegram.ui.VeyraChatFeaturesSheet.show(ChatActivity.this, dialog_id, ChatActivity.this::updateTitleIcons);
                 } else if (id == add_shortcut) {
                     try {
                         getMediaDataController().installShortcut(currentUser.id, MediaDataController.SHORTCUT_TYPE_USER_OR_CHAT);
@@ -4498,6 +4502,9 @@ public class ChatActivity extends BaseFragment implements
             }
             if (currentUser != null && currentUser.self && getDialogId() != UserObject.VERIFY) {
                 headerItem.lazilyAddSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
+            }
+            if (chatMode == 0 && !isTopic && org.telegram.ui.VeyraChatFeaturesSheet.isAvailable(currentAccount, dialog_id)) {
+                headerItem.lazilyAddSubItem(veyra_chat_features, R.drawable.outline_shield_plain_24, "Veyra in This Chat"); // Veyra: per-chat feature toggles
             }
             if (!isTopic && !ChatObject.isMonoForum(currentChat)) {
                 clearHistoryItem = headerItem.lazilyAddSubItem(clear_history, R.drawable.msg_clear,
@@ -20920,6 +20927,8 @@ public class ChatActivity extends BaseFragment implements
         } else if (currentUser != null && !UserObject.isUserSelf(currentUser)) {
             leftIcon = avatarContainer.getBotVerificationDrawable(DialogObject.getBotVerificationIcon(currentUser), false);
         }
+        // Veyra: icons for active Veyra features in this chat and for chats the other person deleted
+        leftIcon = org.veyra.client.VeyraChatBadges.headerIcons(currentAccount, dialog_id, leftIcon, getThemedColor(Theme.key_actionBarDefaultSubtitle), getThemedColor(Theme.key_text_RedRegular));
         avatarContainer.setTitleIcons(leftIcon, rightIcon);
         if (!forceToggleMuted && muteItem != null) {
             if (isMuted) {

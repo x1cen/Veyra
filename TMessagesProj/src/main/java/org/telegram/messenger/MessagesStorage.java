@@ -5348,10 +5348,10 @@ public class MessagesStorage extends BaseController {
                     org.veyra.client.VeyraAntiDelete.clearDialog(currentAccount, did);
                     org.veyra.client.VeyraEditHistoryManager.clearDialog(currentAccount, did);
                     if (messagesOnly == 0) {
-                        org.veyra.client.VeyraScope.GHOST_READ.remove(did);
-                        org.veyra.client.VeyraScope.ANTI_DELETE.remove(did);
-                        org.veyra.client.VeyraScope.HISTORY.remove(did);
-                        org.veyra.client.VeyraScope.REACTIONS.remove(did);
+                        org.veyra.client.VeyraScope.GHOST_READ.remove(currentAccount, did);
+                        org.veyra.client.VeyraScope.ANTI_DELETE.remove(currentAccount, did);
+                        org.veyra.client.VeyraScope.HISTORY.remove(currentAccount, did);
+                        org.veyra.client.VeyraScope.REACTIONS.remove(currentAccount, did);
                     }
                 } catch (Throwable ignored) {}
             } catch (Exception e) {
