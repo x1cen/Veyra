@@ -29,7 +29,7 @@ These rules exist because breaking them has already cost builds or features.
 | Path | What |
 |---|---|
 | `TMessagesProj/src/main/java/org/veyra/client/` | Veyra core logic (ghost mode, scopes, anti-delete, edit history, local read state, updater, identity, database, ...) |
-| `TMessagesProj/src/main/java/org/telegram/ui/Veyra*.java` | Veyra screens: `VeyraSettingsActivity`, `VeyraSettingsBaseActivity`, `VeyraSettingsRow`, `VeyraScopeSettingsActivity`, `VeyraIncludedChatsActivity`, `VeyraMessageHistoryActivity`, `VeyraStorageActivity` |
+| `TMessagesProj/src/main/java/org/telegram/ui/Veyra*.java` | Veyra screens: `VeyraSettingsActivity`, `VeyraSettingsBaseActivity`, `VeyraSettingsRow`, `VeyraScopesActivity`, `VeyraScopeSettingsActivity`, `VeyraIncludedChatsActivity`, `VeyraFolderRulesActivity`, `VeyraChatFeaturesSheet`, `VeyraMessageHistoryActivity`, `VeyraStorageActivity` |
 | `TMessagesProj/src/main/java/org/telegram/ui/Components/VeyraUpdate*.java` | In-app updater UI (sheet + side-menu button) |
 | `TMessagesProj_AppStandalone/` | Shipped app module. Its `ApplicationLoaderImpl` wires the Veyra updater; its `build.gradle` holds ABI splits and the `veyra_build` resource |
 | `buildSrc/.../TelegramBuildAppPlugin.kt` | Upstream plugin. Sets APK names and version codes. Veyra extended it for per-ABI split outputs |
@@ -60,9 +60,14 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - *Sync with Telegram* calls `MessagesController.resyncReadStateFromServer()`. It refetches via `messages.getPeerDialogs`. Never use `loadDialogs()` for this: it continues pagination from a stored offset.
 
 **Scopes** (`VeyraScope`: `GHOST_READ`, `ANTI_DELETE`, `HISTORY`, `REACTIONS`)
-- Per-feature chat-type options and per-chat overrides; UI in `VeyraScopeSettingsActivity`.
-- Anti-delete, edit history and reaction history start with *Limit Scope* on and their default chat types ticked.
+- Decision order in `isInScope`: locked type → never; chat turned off by hand → off (also with *Limit Scope* off); *Limit Scope* off → on; chat turned on by hand → on; folder rules (*Never* beats *Always*); chat-type options.
+- `isMessageInScope` checks sender rules first (*Always* / *Never Include* people; not for `GHOST_READ`), then the chat, then the bot-sender filter.
+- Chat types: Private Chats (Contacts / Non-Contacts), Bots, Private and Public Groups (Small / Large), Skip Groups I Manage, Private and Public Channels, Skip Channels I Manage. Small/Large uses the scope's *Large Group Limit* or, by default, the server's `chatReadMarkSizeThreshold`. Member counts are cached (`memberCounts` in `veyra_scope`) and gigagroups always count as large.
 - A scope can have *locked* options (constructor `lockedOff`): always off, shown disabled, and chats of that type are never in scope, even with *Limit Scope* off or a manual override, and aren't listed in Included Chats. `REACTIONS` locks Bots, both Channel types and Skip Channels.
+- *Separate Settings per Account* (`VeyraScope.setPerAccount`): account 0 keeps the original keys, other accounts use `<key>_a<account>`. Every scope call takes the account.
+- Per-chat overrides move with a group upgrade (`migrateChat`, from `MessagesController.putChat`) and are dropped when a chat is deleted (`MessagesStorage`).
+- UI: hub `VeyraScopesActivity` (Settings > Chat Scopes), per feature `VeyraScopeSettingsActivity` (copy from another feature, reset), `VeyraIncludedChatsActivity` (search, type tabs, *Changed* tab, in-scope count), `VeyraFolderRulesActivity`, and the in-chat ⋮ > *Veyra in This Chat* (`VeyraChatFeaturesSheet`, `ChatActivity` id `veyra_chat_features` = 921).
+- Anti-delete, edit history and reaction history start with *Limit Scope* on and their default chat types ticked.
 - Their settings rows are toggles that open the scope when tapped while enabled.
 
 **Anti-delete** (`VeyraAntiDelete`, `VeyraUIConfig.antiDeleteEnabled` + scope)
@@ -91,7 +96,9 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - Folder tags also show for folders without a picked colour (`DialogCellTags`).
 
 **UI / behaviour**
-- Veyra settings hub, reached from `SettingsActivity`.
+- Veyra settings hub, reached from `SettingsActivity`. Categories: Privacy & Security, Message History, Chat Scopes, Chats, Media, Data & Storage, General. Explanations go in `VeyraSettingsRow.info(...)` rows.
+- Indicators (`VeyraChatBadges`): feature icons in the chat header (`ChatActivity.updateTitleIcons`) and a red trash mark before the name of chats the other person deleted for both sides (`DialogCell`). Toggles: `VeyraUIConfig.showChatFeatureBadges`, `markPeerDeletedChats`.
+- Settings backup (`VeyraSettingsBackup`, General > Backup): JSON export/import of `veyra_ui_config`, `veyra_ghost`, `veyra_scope` and the updater's `autoCheck` / `betaChannel`. Never include `veyra_credentials_*`, local read marks, secret chat requests or the member-count cache.
 - Bottom filter tabs option (`VeyraUIConfig.bottomFilterTabs`). Filter tabs use `WRAP_CONTENT` height as upstream does.
 - Confirm before sending media (`VeyraMediaConfirm`), ask before calling, ignore blocked users in groups, message filter, forwarder, QR helper.
 - Download speed boost (`FileLoadOperation`).

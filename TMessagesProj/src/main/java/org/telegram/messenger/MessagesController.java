@@ -4869,6 +4869,7 @@ public class MessagesController extends BaseController implements NotificationCe
         if (chat == null) {
             return;
         }
+        org.veyra.client.VeyraScope.onChatUpdated(currentAccount, chat); // Veyra: member counts for Small/Large groups, scope move on group upgrade
         TLRPC.Chat oldChat = chats.get(chat.id);
         if (oldChat == chat) {
             return;
@@ -5594,6 +5595,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         res.full_chat.inviterId = old.inviterId;
                     }
                     fullChats.put(chatId, res.full_chat);
+                    org.veyra.client.VeyraScope.onChatFullUpdated(chatId, res.full_chat); // Veyra: remember member count
                     getTranslateController().updateDialogFull(-chatId);
 
                     applyDialogNotificationsSettings(-chatId, 0, res.full_chat.notify_settings);
@@ -8499,6 +8501,7 @@ public class MessagesController extends BaseController implements NotificationCe
 
     public void putChatFull(TLRPC.ChatFull chatFull) {
         fullChats.put(chatFull.id, chatFull);
+        org.veyra.client.VeyraScope.onChatFullUpdated(chatFull.id, chatFull); // Veyra: remember member count
         getTranslateController().updateDialogFull(-chatFull.id);
     }
 
@@ -8515,6 +8518,7 @@ public class MessagesController extends BaseController implements NotificationCe
                     fullChats.put(chatId, info);
                     getTranslateController().updateDialogFull(-chatId);
                 }
+                org.veyra.client.VeyraScope.onChatFullUpdated(chatId, info); // Veyra: remember member count
                 putUsers(usersArr, fromCache);
                 putChats(chatsArr, fromCache);
                 if (info.stickerset != null) {

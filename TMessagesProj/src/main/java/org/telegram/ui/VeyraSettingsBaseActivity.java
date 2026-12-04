@@ -31,6 +31,7 @@ import org.telegram.ui.Cells.ShadowSectionCell;
 import org.telegram.ui.Cells.TextCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextDetailSettingsCell;
+import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
@@ -148,6 +149,10 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
         return fragmentView;
     }
 
+    private static boolean isSectionBreak(VeyraSettingsRow row) {
+        return row.type == VeyraSettingsRow.Type.HEADER || row.type == VeyraSettingsRow.Type.SHADOW || row.type == VeyraSettingsRow.Type.INFO;
+    }
+
     protected class RowAdapter extends RecyclerListView.SelectionAdapter {
 
         private final Context mContext;
@@ -204,6 +209,12 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                 case 7:
                     view = new TabsCell(mContext);
                     break;
+                case 8: {
+                    TextInfoPrivacyCell infoCell = new TextInfoPrivacyCell(mContext);
+                    infoCell.setBackgroundColor(0);
+                    view = infoCell;
+                    break;
+                }
                 default:
                     view = new ShadowSectionCell(mContext);
                     break;
@@ -218,9 +229,11 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
             }
             VeyraSettingsRow row = rows.get(position);
 
-            if (row.type != VeyraSettingsRow.Type.HEADER && row.type != VeyraSettingsRow.Type.SHADOW) {
-                boolean isTop = (position == 0 || rows.get(position - 1).type == VeyraSettingsRow.Type.HEADER || rows.get(position - 1).type == VeyraSettingsRow.Type.SHADOW);
-                boolean isBottom = (position == rows.size() - 1 || rows.get(position + 1).type == VeyraSettingsRow.Type.HEADER || rows.get(position + 1).type == VeyraSettingsRow.Type.SHADOW);
+            if (row.type == VeyraSettingsRow.Type.INFO) {
+                ((TextInfoPrivacyCell) holder.itemView).setText(row.title);
+            } else if (row.type != VeyraSettingsRow.Type.HEADER && row.type != VeyraSettingsRow.Type.SHADOW) {
+                boolean isTop = (position == 0 || isSectionBreak(rows.get(position - 1)));
+                boolean isBottom = (position == rows.size() - 1 || isSectionBreak(rows.get(position + 1)));
 
                 int topRad = isTop ? 14 : 0;
                 int bottomRad = isBottom ? 14 : 0;
@@ -317,6 +330,8 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                     return 6;
                 case TABS:
                     return 7;
+                case INFO:
+                    return 8;
                 default:
                     return 0;
             }
