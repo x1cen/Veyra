@@ -24,7 +24,6 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
@@ -288,13 +287,14 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         actionBar.setAllowOverlayTitle(true);
         actionBar.setTitle(LocaleController.getString("EditHistory", R.string.EditHistory));
 
-        TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
-        TLRPC.User user = getMessagesController().getUser(dialogId);
+        TLRPC.Chat chat = dialogId < 0 ? getMessagesController().getChat(-dialogId) : null;
+        TLRPC.User user = dialogId > 0 ? getMessagesController().getUser(dialogId) : null;
         String subtitle = "";
         if (user != null) {
             subtitle = UserObject.getUserName(user);
         } else if (chat != null) {
-            subtitle = chat.title;
+            String sender = getSenderName(chat);
+            subtitle = sender != null ? sender + " \u2022 " + chat.title : chat.title;
         }
         if (!TextUtils.isEmpty(subtitle)) {
             actionBar.setSubtitle(subtitle);
@@ -344,6 +344,26 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
 
         contentView.addView(messagesListView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         return fragmentView;
+    }
+
+    // Who sent the message in a group: a person, "You", or the chat/channel it was posted as.
+    private String getSenderName(TLRPC.Chat chat) {
+        if (currentMessageObject == null) {
+            return null;
+        }
+        long from = currentMessageObject.getFromChatId();
+        if (from > 0) {
+            TLRPC.User u = getMessagesController().getUser(from);
+            if (u != null) {
+                return UserObject.isUserSelf(u) ? "You" : UserObject.getUserName(u);
+            }
+        } else if (from < 0 && from != -chat.id) {
+            TLRPC.Chat c = getMessagesController().getChat(-from);
+            if (c != null) {
+                return c.title;
+            }
+        }
+        return null;
     }
 
     private static String formatTimeDelta(int prevDate, int curDate) {
@@ -606,11 +626,11 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
                 return;
             }
             ChatMessageCell cell = (ChatMessageCell) holder.itemView;
-            TLRPC.Chat chat = dialogId < 0 ? getMessagesController().getChat(-dialogId) : null;
-            TLRPC.User user = dialogId > 0 ? getMessagesController().getUser(dialogId) : null;
-            cell.isChat = chat != null || UserObject.isUserSelf(user) || UserObject.isReplyUser(user);
-            cell.isMegagroup = ChatObject.isChannel(chat) && chat.megagroup;
-            cell.isForum = ChatObject.isForum(chat);
+            // Every version comes from the same sender, so groups use the private-chat layout: no avatar
+            // and no name on each bubble. The sender is shown once in the action bar instead.
+            cell.isChat = false;
+            cell.isMegagroup = false;
+            cell.isForum = false;
             if (entry.messageObject != null) {
                 cell.setMessageObject(entry.messageObject, null, false, false, false);
             }
