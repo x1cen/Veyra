@@ -9,7 +9,7 @@ These rules exist because breaking them has already cost builds or features.
 
 - **Veyra** is a privacy-focused fork of the official Telegram Android client.
 - Upstream is `https://github.com/TelegramMessenger/Telegram-Android` (branch `master`). The old `DrKLO/Telegram` address is obsolete. Do not use it.
-- Current base: see `APP_VERSION_NAME` / `APP_VERSION_CODE` in `gradle.properties` (13.4.1 / 7382 at the time of writing).
+- Current base: see `APP_VERSION_NAME` / `APP_VERSION_CODE` in `gradle.properties` (13.4.3 / 7403 at the time of writing).
 - Application id: `org.veyra.messenger` (`APP_PACKAGE` in `gradle.properties`). The Java namespaces stay `org.telegram.*` as in upstream.
 - The only shipped flavor is **standalone**: module `TMessagesProj_AppStandalone`, task `assembleAfatStandalone`. `TMessagesProj_App`, `_AppHockeyApp`, `_AppHuawei` and `_AppTests` are upstream modules that we keep but don't ship.
 - The repository is public. License: GPL-2.0.
