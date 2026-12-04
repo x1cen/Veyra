@@ -58,22 +58,29 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(VeyraSettingsRow.shadow());
 
-        String small = "Up to " + VeyraScope.LARGE_GROUP_MIN_MEMBERS + " members (shows a Seen list)";
-        String large = "Over " + VeyraScope.LARGE_GROUP_MIN_MEMBERS + " members (no Seen list)";
+        String small = "Up to " + VeyraScope.LARGE_GROUP_MIN_MEMBERS + " members · shows who has seen a message";
+        String large = "More than " + VeyraScope.LARGE_GROUP_MIN_MEMBERS + " members · no Seen list";
 
         r.add(VeyraSettingsRow.header("Chats"));
         r.add(opt("Private Chats", null, VeyraScope.OPT_PRIVATE, false));
         r.add(opt("Bots", null, VeyraScope.OPT_BOTS, false));
         r.add(VeyraSettingsRow.shadow());
 
-        r.add(VeyraSettingsRow.header("Groups"));
-        r.add(opt("Private Groups", "Groups without a public link", VeyraScope.OPT_PRIVATE_GROUPS, true));
-        r.add(subOpt("Small Groups", small, VeyraScope.OPT_PRIVATE_GROUPS_SMALL, VeyraScope.OPT_PRIVATE_GROUPS));
-        r.add(subOpt("Large Groups", large, VeyraScope.OPT_PRIVATE_GROUPS_LARGE, VeyraScope.OPT_PRIVATE_GROUPS));
-        r.add(opt("Public Groups", "Groups with a public @username link", VeyraScope.OPT_PUBLIC_GROUPS, true));
-        r.add(subOpt("Small Groups", small, VeyraScope.OPT_PUBLIC_GROUPS_SMALL, VeyraScope.OPT_PUBLIC_GROUPS));
-        r.add(subOpt("Large Groups", large, VeyraScope.OPT_PUBLIC_GROUPS_LARGE, VeyraScope.OPT_PUBLIC_GROUPS));
-        r.add(opt("Skip Groups I Own or Admin", "Untick groups where you're owner or admin by default", VeyraScope.OPT_SKIP_GROUPS_OWN_ADMIN, false));
+        // Private and public groups get a section each, so their size options read as their own.
+        r.add(VeyraSettingsRow.header("Private Groups"));
+        r.add(opt("All Private Groups", "Joined by invite link, no public @username", VeyraScope.OPT_PRIVATE_GROUPS, true));
+        r.add(subOpt("Small Private Groups", small, VeyraScope.OPT_PRIVATE_GROUPS_SMALL, VeyraScope.OPT_PRIVATE_GROUPS));
+        r.add(subOpt("Large Private Groups", large, VeyraScope.OPT_PRIVATE_GROUPS_LARGE, VeyraScope.OPT_PRIVATE_GROUPS));
+        r.add(VeyraSettingsRow.shadow());
+
+        r.add(VeyraSettingsRow.header("Public Groups"));
+        r.add(opt("All Public Groups", "Anyone can find and join them by @username", VeyraScope.OPT_PUBLIC_GROUPS, true));
+        r.add(subOpt("Small Public Groups", small, VeyraScope.OPT_PUBLIC_GROUPS_SMALL, VeyraScope.OPT_PUBLIC_GROUPS));
+        r.add(subOpt("Large Public Groups", large, VeyraScope.OPT_PUBLIC_GROUPS_LARGE, VeyraScope.OPT_PUBLIC_GROUPS));
+        r.add(VeyraSettingsRow.shadow());
+
+        r.add(VeyraSettingsRow.header("Groups You Manage"));
+        r.add(opt("Skip My Groups", "Leave out groups where you're the owner or an admin. You can still add them in Included Chats", VeyraScope.OPT_SKIP_GROUPS_OWN_ADMIN, false));
         r.add(VeyraSettingsRow.shadow());
 
         r.add(VeyraSettingsRow.header("Channels"));

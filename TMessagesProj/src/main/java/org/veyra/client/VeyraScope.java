@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 // Chat Types:
 //   Private Chats, Bots;
 //   Private Groups / Public Groups (parents), each with Small / Large sub-options that only
-//   count while the parent is on; Skip Groups I Own or Admin;
+//   count while the parent is on; Skip My Groups (owner/admin);
 //   Private Channels / Public Channels; Skip Channels I Own or Admin.
 public class VeyraScope {
 
