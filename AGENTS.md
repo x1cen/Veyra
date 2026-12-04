@@ -29,7 +29,7 @@ These rules exist because breaking them has already cost builds or features.
 | Path | What |
 |---|---|
 | `TMessagesProj/src/main/java/org/veyra/client/` | Veyra core logic (ghost mode, scopes, anti-delete, edit history, local read state, updater, identity, database, ...) |
-| `TMessagesProj/src/main/java/org/telegram/ui/Veyra*.java` | Veyra screens: `VeyraSettingsActivity`, `VeyraSettingsBaseActivity`, `VeyraSettingsRow`, `VeyraScopesActivity`, `VeyraScopeSettingsActivity`, `VeyraIncludedChatsActivity`, `VeyraFolderRulesActivity`, `VeyraChatFeaturesSheet`, `VeyraMessageHistoryActivity`, `VeyraStorageActivity` |
+| `TMessagesProj/src/main/java/org/telegram/ui/Veyra*.java` | Veyra screens: `VeyraSettingsActivity`, `VeyraSettingsBaseActivity`, `VeyraSettingsRow`, `VeyraScopesActivity`, `VeyraScopeSettingsActivity`, `VeyraIncludedChatsActivity`, `VeyraFolderRulesActivity`, `VeyraChatFeaturesSheet`, `VeyraActionLogActivity`, `VeyraMessageHistoryActivity`, `VeyraStorageActivity` |
 | `TMessagesProj/src/main/java/org/telegram/ui/Components/VeyraUpdate*.java` | In-app updater UI (sheet + side-menu button) |
 | `TMessagesProj_AppStandalone/` | Shipped app module. Its `ApplicationLoaderImpl` wires the Veyra updater; its `build.gradle` holds ABI splits and the `veyra_build` resource |
 | `buildSrc/.../TelegramBuildAppPlugin.kt` | Upstream plugin. Sets APK names and version codes. Veyra extended it for per-ABI split outputs |
@@ -82,6 +82,17 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - Logged in `MessagesStorage.updateMessageReactions` via `VeyraEditHistoryManager.logReactionsChange`, which compares the stored reactions with the new ones and records only removals.
 - The reactor is known only while they're in `recent_reactions` (small chats, or our own `chosen` reaction); otherwise one row with `user_id` 0 records how many were removed.
 - Channels and bots are never logged (locked scope options). Shown at the bottom of `VeyraMessageHistoryActivity`.
+
+**Action Log** (`VeyraActionLog`, `VeyraUIConfig.actionLogEnabled` / `actionLogReads` / `actionLogOnline`)
+- Per private chat with a person (no bots, self, 777000, 42777): deleted messages (one entry per message, or one "deleted N" entry above 10), edits, reactions added/removed, name, username, photo, phone, bio, Premium, contact (mutual) changes, reads of your messages, online/offline, chat deleted for both sides.
+- Tables `veyra_action_log` and `veyra_action_profile` in the account's `veyra.db` (via `VeyraDatabase.runLocked`). The profile table keeps the last known values, so changes made while the app was closed are caught; the first value seen is only a baseline.
+- Hooks (all one line): `MessagesController.putUser` (non-min, not from cache), `loadFullUser` (bio), the top of the `processUpdateArray` loop (`onUpdate`: name, photo, phone, status, read outbox), the deleted-messages storage runnable (before the messages are marked), both edit paths (`MessagesController` live edit, `MessagesStorage.logEditsFromStoredMessages`), `MessagesStorage.updateMessageReactions`, `VeyraDatabase.markChatAsPeerDeletedIfAllDeleted`.
+- A contact's name from `putUser` is the name you saved, so names of contacts only come from `TL_updateUserName`.
+- Writes run on the log's own `DispatchQueue`, never on the UI thread. UI: clock icon next to ⋮ in `ProfileActivity` (id `veyra_action_log` = 921) opens `VeyraActionLogActivity`; settings in Message History.
+
+**Veyra database backup** (`VeyraDatabaseBackup`, Data & Storage > Database Backup)
+- Export: a .zip with `manifest.json`, `settings.json` and `accounts/<user id>.db` per logged-in account (kept messages, deleted chats, Action Log, edit and reaction history). Media files of kept messages are not included.
+- Import merges (`INSERT OR IGNORE` / duplicate checks), never deletes, and only into the account with the same user id. Afterwards kept messages are restored into Telegram's storage (`restoreDeletedMessagesToStorage`) and dialogs reload. Zip entries are accepted only by exact name (`accounts/<digits>.db`).
 
 **Privacy / identity**
 - `VeyraFakeIdentity`: per-account device model, system version, app version, language and fingerprint in `ConnectionsManager`.

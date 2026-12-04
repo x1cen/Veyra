@@ -4774,6 +4774,7 @@ public class MessagesController extends BaseController implements NotificationCe
             }
         } else {
             if (!fromCache) {
+                org.veyra.client.VeyraActionLog.onUserObject(currentAccount, user); // Veyra: Action Log (name, username, photo, phone changes)
                 users.put(user.id, user);
                 if (user.id == getUserConfig().getClientUserId()) {
                     getUserConfig().setCurrentUser(user);
@@ -5720,6 +5721,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         }
                     }
                     fullUsers.put(user.id, userFull);
+                    org.veyra.client.VeyraActionLog.onUserFull(currentAccount, userFull); // Veyra: Action Log (bio changes)
                     final boolean contactBlockedChanged = syncUserContactBlocked(user.id, userFull);
                     getTranslateController().updateDialogFull(user.id);
                     StarsController.getInstance(currentAccount).invalidateProfileGifts(userFull);
@@ -16904,6 +16906,7 @@ public class MessagesController extends BaseController implements NotificationCe
             if (BuildVars.LOGS_ENABLED && baseUpdate != null) {
                 FileLog.d("process update " + baseUpdate.getClass().getSimpleName());
             }
+            org.veyra.client.VeyraActionLog.onUpdate(currentAccount, baseUpdate, date); // Veyra: Action Log (profile, reads, online)
             if (baseUpdate instanceof TL_update.TL_updateNewMessage || baseUpdate instanceof TL_update.TL_updateNewChannelMessage || baseUpdate instanceof TL_update.TL_updateNewScheduledMessage) {
                 TLRPC.Message message;
                 if (baseUpdate instanceof TL_update.TL_updateNewMessage) {
@@ -17937,6 +17940,7 @@ public class MessagesController extends BaseController implements NotificationCe
                                 oldMessage.message,
                                 oldMessage
                         );
+                        org.veyra.client.VeyraActionLog.onMessageEdited(currentAccount, editDialogId, editMessageId, oldMessage.message, editNewText); // Veyra: Action Log
                     }
                 });
                 AndroidUtilities.runOnUIThread(() -> {
@@ -19743,6 +19747,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 long key = deletedMessages.keyAt(a);
                 ArrayList<Integer> arrayList = deletedMessages.valueAt(a);
                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
+                    org.veyra.client.VeyraActionLog.onMessagesDeleted(currentAccount, key, arrayList); // Veyra: Action Log, before the messages are marked deleted
                     ArrayList<Integer> selfDelList = new ArrayList<>();
                     ArrayList<Integer> retainedList = new ArrayList<>();
                     for (int i = 0; i < arrayList.size(); i++) {

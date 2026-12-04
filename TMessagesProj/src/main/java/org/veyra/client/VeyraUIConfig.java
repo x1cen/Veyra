@@ -46,6 +46,10 @@ public class VeyraUIConfig {
     public static boolean showChatFeatureBadges = true;
     // Trash icon next to chats the other person deleted for both sides (kept by anti-delete).
     public static boolean markPeerDeletedChats = true;
+    // Action Log of private chats; reads and online changes can be turned off separately.
+    public static volatile boolean actionLogEnabled = true;
+    public static volatile boolean actionLogReads = true;
+    public static volatile boolean actionLogOnline = false;
 
     static {
         load();
@@ -84,6 +88,9 @@ public class VeyraUIConfig {
             hidePhoneNumber = prefs.getBoolean("hidePhoneNumber", false);
             showChatFeatureBadges = prefs.getBoolean("showChatFeatureBadges", true);
             markPeerDeletedChats = prefs.getBoolean("markPeerDeletedChats", true);
+            actionLogEnabled = prefs.getBoolean("actionLogEnabled", true);
+            actionLogReads = prefs.getBoolean("actionLogReads", true);
+            actionLogOnline = prefs.getBoolean("actionLogOnline", false);
         }
     }
 
@@ -103,6 +110,21 @@ public class VeyraUIConfig {
     public static void toggleShowChatFeatureBadges() {
         showChatFeatureBadges = !showChatFeatureBadges;
         save("showChatFeatureBadges", showChatFeatureBadges);
+    }
+
+    public static void toggleActionLog() {
+        actionLogEnabled = !actionLogEnabled;
+        save("actionLogEnabled", actionLogEnabled);
+    }
+
+    public static void toggleActionLogReads() {
+        actionLogReads = !actionLogReads;
+        save("actionLogReads", actionLogReads);
+    }
+
+    public static void toggleActionLogOnline() {
+        actionLogOnline = !actionLogOnline;
+        save("actionLogOnline", actionLogOnline);
     }
 
     public static void toggleMarkPeerDeletedChats() {

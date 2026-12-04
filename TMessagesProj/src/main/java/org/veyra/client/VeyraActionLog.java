@@ -1,0 +1,800 @@
+package org.veyra.client;
+
+import android.text.TextUtils;
+import android.util.LongSparseArray;
+
+import org.telegram.SQLite.SQLiteCursor;
+import org.telegram.SQLite.SQLiteDatabase;
+import org.telegram.SQLite.SQLitePreparedStatement;
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.DispatchQueue;
+import org.telegram.messenger.FileLog;
+import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.MessagesStorage;
+import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.NativeByteBuffer;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.tgnet.tl.TL_update;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+// Veyra: Action Log of private chats. Records what the other person did in the chat and to their
+// profile: deleted, edited and reacted-to messages, name, username, photo, phone, bio, Premium,
+// contact and online changes, reads of your messages, and a wiped chat.
+//
+// Storage: two tables in the account's veyra.db, so the log follows the Veyra database (export,
+// import, logout).
+//   veyra_action_log      one row per event (uid = the user's id, mid = message id when there is one);
+//   veyra_action_profile  the last known profile values, so a change is noticed even when it happened
+//                         while the app was closed. The first value seen only sets the baseline.
+// Hooks run on Telegram's threads and only copy plain values; comparing and writing happens on an
+// own queue, never on the UI thread.
+public final class VeyraActionLog {
+
+    public static final int TYPE_MESSAGE_DELETED = 1;
+    public static final int TYPE_MESSAGES_DELETED = 2;
+    public static final int TYPE_MESSAGE_EDITED = 3;
+    public static final int TYPE_REACTION_ADDED = 4;
+    public static final int TYPE_REACTION_REMOVED = 5;
+    public static final int TYPE_NAME = 6;
+    public static final int TYPE_USERNAME = 7;
+    public static final int TYPE_PHOTO = 8;
+    public static final int TYPE_PHONE = 9;
+    public static final int TYPE_BIO = 10;
+    public static final int TYPE_PREMIUM = 11;
+    public static final int TYPE_CONTACT = 12;
+    public static final int TYPE_ONLINE = 13;
+    public static final int TYPE_READ = 14;
+    public static final int TYPE_CHAT_WIPED = 15;
+
+    // Filter groups for the log screen.
+    public static final int GROUP_ALL = 0;
+    public static final int GROUP_MESSAGES = 1;
+    public static final int GROUP_PROFILE = 2;
+    public static final int GROUP_ACTIVITY = 3;
+
+    // A batch with more deleted messages than this is logged as one "deleted N messages" entry.
+    private static final int MAX_SINGLE_DELETIONS = 10;
+    // Older entries of a user are dropped beyond this.
+    private static final int MAX_ENTRIES_PER_USER = 5000;
+    // Reads and online changes this close to the previous one of the same kind update it instead.
+    private static final int MERGE_WINDOW = 60;
+    private static final int PREVIEW_LENGTH = 300;
+
+    public static int groupOf(int type) {
+        switch (type) {
+            case TYPE_MESSAGE_DELETED:
+            case TYPE_MESSAGES_DELETED:
+            case TYPE_MESSAGE_EDITED:
+            case TYPE_REACTION_ADDED:
+            case TYPE_REACTION_REMOVED:
+            case TYPE_CHAT_WIPED:
+                return GROUP_MESSAGES;
+            case TYPE_ONLINE:
+            case TYPE_READ:
+                return GROUP_ACTIVITY;
+            default:
+                return GROUP_PROFILE;
+        }
+    }
+
+    public static final class Entry {
+        public long id;
+        public long uid;
+        public int date;
+        public int type;
+        public int mid;
+        public String oldValue;
+        public String newValue;
+        public int extra;
+    }
+
+    public interface Listener {
+        void onActionLogChanged(int account, long uid);
+    }
+
+    private static final DispatchQueue queue = new DispatchQueue("veyraActionLog");
+    private static final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
+
+    private VeyraActionLog() {
+    }
+
+    public static void addListener(Listener l) {
+        if (l != null && !listeners.contains(l)) {
+            listeners.add(l);
+        }
+    }
+
+    public static void removeListener(Listener l) {
+        listeners.remove(l);
+    }
+
+    private static void notifyChanged(int account, long uid) {
+        if (listeners.isEmpty()) {
+            return;
+        }
+        AndroidUtilities.runOnUIThread(() -> {
+            for (Listener l : listeners) {
+                l.onActionLogChanged(account, uid);
+            }
+        });
+    }
+
+    public static boolean isEnabled() {
+        return VeyraUIConfig.actionLogEnabled;
+    }
+
+    // ---- which chats are logged ----
+
+    // Private chats with real people: no bots, no yourself, no Telegram service account.
+    private static boolean isLoggableUser(int account, TLRPC.User user) {
+        if (user == null || user.bot || user.self || user.deleted || user.id <= 0 || user.id == 777000 || user.id == 42777) {
+            return false;
+        }
+        return user.id != UserConfig.getInstance(account).getClientUserId();
+    }
+
+    private static boolean isLoggableUserId(int account, long uid) {
+        if (uid <= 0 || uid == 777000 || uid == 42777 || uid == UserConfig.getInstance(account).getClientUserId()) {
+            return false;
+        }
+        TLRPC.User user = null;
+        try {
+            user = MessagesController.getInstance(account).getUser(uid);
+        } catch (Throwable ignore) {
+        }
+        return user == null || !user.bot;
+    }
+
+    // Only people you have a chat with; members of groups you merely share aren't followed.
+    private static boolean hasPrivateChat(int account, long uid) {
+        try {
+            return MessagesController.getInstance(account).dialogs_dict.get(uid) != null;
+        } catch (Throwable ignore) {
+            return false;
+        }
+    }
+
+    // ---- hooks ----
+
+    // MessagesController.putUser: a full (non-min) user object arrived from the server.
+    public static void onUserObject(int account, TLRPC.User user) {
+        if (!isEnabled() || user == null || user.min || !isLoggableUser(account, user) || !hasPrivateChat(account, user.id)) {
+            return;
+        }
+        final long uid = user.id;
+        // A contact's name is the one you saved, not theirs: only TL_updateUserName carries their own.
+        final String name = user.contact ? null : fullName(user.first_name, user.last_name);
+        final String username = usernames(user.username, user.usernames);
+        final Long photo = user.photo == null ? Long.valueOf(0) : (user.photo.personal ? null : Long.valueOf(user.photo.photo_id));
+        final String phone = TextUtils.isEmpty(user.phone) ? null : user.phone;
+        final boolean premium = user.premium;
+        final Boolean mutual = user.contact ? Boolean.valueOf(user.mutual_contact) : null;
+        queue.postRunnable(() -> {
+            Profile p = profile(account, uid);
+            boolean changed = false;
+            if (name != null) changed |= compare(account, uid, p, TYPE_NAME, name);
+            changed |= compare(account, uid, p, TYPE_USERNAME, username);
+            if (photo != null) changed |= compare(account, uid, p, TYPE_PHOTO, String.valueOf(photo));
+            if (phone != null) changed |= compare(account, uid, p, TYPE_PHONE, phone);
+            changed |= compare(account, uid, p, TYPE_PREMIUM, premium ? "1" : "0");
+            if (mutual != null) changed |= compare(account, uid, p, TYPE_CONTACT, mutual ? "1" : "0");
+            if (changed) {
+                saveProfile(account, uid, p);
+            }
+        });
+    }
+
+    // MessagesController.loadFullUser: the user's full info (bio) arrived from the server.
+    public static void onUserFull(int account, TLRPC.UserFull full) {
+        if (!isEnabled() || full == null) {
+            return;
+        }
+        TLRPC.User user = full.user;
+        final long uid = full.id != 0 ? full.id : (user != null ? user.id : 0);
+        if (user != null ? !isLoggableUser(account, user) : !isLoggableUserId(account, uid)) {
+            return;
+        }
+        if (!hasPrivateChat(account, uid)) {
+            return;
+        }
+        final String bio = full.about == null ? "" : full.about;
+        queue.postRunnable(() -> {
+            Profile p = profile(account, uid);
+            if (compare(account, uid, p, TYPE_BIO, bio)) {
+                saveProfile(account, uid, p);
+            }
+        });
+    }
+
+    // MessagesController.processUpdateArray: every incoming update passes here once.
+    public static void onUpdate(int account, TLRPC.Update update, int date) {
+        if (!isEnabled() || update == null) {
+            return;
+        }
+        try {
+            if (update instanceof TL_update.TL_updateUserName) {
+                TL_update.TL_updateUserName u = (TL_update.TL_updateUserName) update;
+                if (!isLoggableUserId(account, u.user_id) || !hasPrivateChat(account, u.user_id)) return;
+                final String name = fullName(u.first_name, u.last_name);
+                final String username = usernames(null, u.usernames);
+                final long uid = u.user_id;
+                queue.postRunnable(() -> {
+                    Profile p = profile(account, uid);
+                    boolean changed = compare(account, uid, p, TYPE_NAME, name);
+                    changed |= compare(account, uid, p, TYPE_USERNAME, username);
+                    if (changed) saveProfile(account, uid, p);
+                });
+            } else if (update instanceof TL_update.TL_updateUserPhoto) {
+                TL_update.TL_updateUserPhoto u = (TL_update.TL_updateUserPhoto) update;
+                if (!isLoggableUserId(account, u.user_id) || !hasPrivateChat(account, u.user_id)) return;
+                if (u.photo != null && u.photo.personal) return;
+                final String photo = String.valueOf(u.photo == null ? 0 : u.photo.photo_id);
+                final long uid = u.user_id;
+                queue.postRunnable(() -> {
+                    Profile p = profile(account, uid);
+                    if (compare(account, uid, p, TYPE_PHOTO, photo)) saveProfile(account, uid, p);
+                });
+            } else if (update instanceof TL_update.TL_updateUserPhone) {
+                TL_update.TL_updateUserPhone u = (TL_update.TL_updateUserPhone) update;
+                if (TextUtils.isEmpty(u.phone) || !isLoggableUserId(account, u.user_id) || !hasPrivateChat(account, u.user_id)) return;
+                final String phone = u.phone;
+                final long uid = u.user_id;
+                queue.postRunnable(() -> {
+                    Profile p = profile(account, uid);
+                    if (compare(account, uid, p, TYPE_PHONE, phone)) saveProfile(account, uid, p);
+                });
+            } else if (update instanceof TL_update.TL_updateUserStatus) {
+                if (!VeyraUIConfig.actionLogOnline) return;
+                TL_update.TL_updateUserStatus u = (TL_update.TL_updateUserStatus) update;
+                final String online;
+                if (u.status instanceof TLRPC.TL_userStatusOnline) {
+                    online = "1";
+                } else if (u.status instanceof TLRPC.TL_userStatusOffline) {
+                    online = "0";
+                } else {
+                    return; // hidden by their privacy settings: nothing to tell
+                }
+                if (!isLoggableUserId(account, u.user_id) || !hasPrivateChat(account, u.user_id)) return;
+                final long uid = u.user_id;
+                final int when = online.equals("0") && u.status.expires > 0 ? u.status.expires : now(account, date);
+                queue.postRunnable(() -> {
+                    Profile p = profile(account, uid);
+                    String old = p.get(TYPE_ONLINE);
+                    if (online.equals(old)) return;
+                    p.set(TYPE_ONLINE, online);
+                    saveProfile(account, uid, p);
+                    if (old != null) {
+                        insert(account, uid, when, TYPE_ONLINE, 0, old, online, 0, false);
+                    }
+                });
+            } else if (update instanceof TL_update.TL_updateReadHistoryOutbox) {
+                if (!VeyraUIConfig.actionLogReads) return;
+                TL_update.TL_updateReadHistoryOutbox u = (TL_update.TL_updateReadHistoryOutbox) update;
+                if (u.peer == null || u.peer.user_id == 0 || u.max_id <= 0) return;
+                final long uid = u.peer.user_id;
+                if (!isLoggableUserId(account, uid)) return;
+                final int maxId = u.max_id;
+                final int when = now(account, date);
+                queue.postRunnable(() -> {
+                    Profile p = profile(account, uid);
+                    String old = p.get(TYPE_READ);
+                    int oldMax = parseInt(old);
+                    if (maxId <= oldMax) return;
+                    p.set(TYPE_READ, String.valueOf(maxId));
+                    saveProfile(account, uid, p);
+                    insert(account, uid, when, TYPE_READ, maxId, old, String.valueOf(maxId), 0, true);
+                });
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    // MessagesController, storage queue: messages are about to be marked deleted by an update.
+    // dialogId is 0 when Telegram didn't say which private chat or basic group they belong to.
+    public static void onMessagesDeleted(int account, long dialogId, List<Integer> ids) {
+        if (!isEnabled() || ids == null || ids.isEmpty() || dialogId < 0) {
+            return;
+        }
+        HashMap<Long, ArrayList<TLRPC.Message>> byUser = new HashMap<>();
+        SQLiteCursor cursor = null;
+        try {
+            SQLiteDatabase db = MessagesStorage.getInstance(account).getDatabase();
+            if (db == null) return;
+            String list = TextUtils.join(",", ids);
+            String sql = dialogId != 0
+                    ? String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND uid = %d", list, dialogId)
+                    : String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND is_channel = 0 AND uid > 0", list);
+            cursor = db.queryFinalized(sql);
+            while (cursor.next()) {
+                long uid = cursor.longValue(0);
+                TLRPC.Message msg = readMessage(cursor, 1);
+                if (msg == null || msg.isDeleted || uid <= 0 || VeyraAntiDelete.isSelfDeleted(account, uid, msg.id)) {
+                    continue;
+                }
+                ArrayList<TLRPC.Message> arr = byUser.get(uid);
+                if (arr == null) {
+                    arr = new ArrayList<>();
+                    byUser.put(uid, arr);
+                }
+                arr.add(msg);
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        } finally {
+            if (cursor != null) cursor.dispose();
+        }
+        if (byUser.isEmpty()) {
+            return;
+        }
+        final int when = now(account, 0);
+        for (java.util.Map.Entry<Long, ArrayList<TLRPC.Message>> e : byUser.entrySet()) {
+            final long uid = e.getKey();
+            if (!isLoggableUserId(account, uid)) continue;
+            final ArrayList<TLRPC.Message> msgs = e.getValue();
+            if (msgs.size() > MAX_SINGLE_DELETIONS) {
+                int mine = 0;
+                for (int i = 0; i < msgs.size(); i++) {
+                    if (msgs.get(i).out) mine++;
+                }
+                final String summary = msgs.size() + ":" + mine;
+                queue.postRunnable(() -> insert(account, uid, when, TYPE_MESSAGES_DELETED, 0, null, summary, msgs.size(), false));
+            } else {
+                for (int i = 0; i < msgs.size(); i++) {
+                    final TLRPC.Message m = msgs.get(i);
+                    final String preview = preview(m);
+                    final int out = m.out ? 1 : 0;
+                    queue.postRunnable(() -> insert(account, uid, when, TYPE_MESSAGE_DELETED, m.id, preview, null, out, false));
+                }
+            }
+        }
+    }
+
+    // An incoming message changed its text (live edit update or a reload of history).
+    public static void onMessageEdited(int account, long dialogId, int mid, String oldText, String newText) {
+        if (!isEnabled() || dialogId <= 0 || TextUtils.equals(oldText, newText) || !isLoggableUserId(account, dialogId)) {
+            return;
+        }
+        final String o = trim(oldText);
+        final String n = trim(newText);
+        final int when = now(account, 0);
+        queue.postRunnable(() -> {
+            Entry last = lastEntry(account, dialogId, TYPE_MESSAGE_EDITED, mid);
+            if (last != null && TextUtils.equals(last.newValue, n)) {
+                return; // the same edit seen through both paths
+            }
+            insert(account, dialogId, when, TYPE_MESSAGE_EDITED, mid, o, n, 0, false);
+        });
+    }
+
+    // MessagesStorage.updateMessageReactions, storage queue. In a private chat every reaction that
+    // isn't yours ("chosen") is the other person's.
+    public static void onReactionsChanged(int account, long dialogId, int mid, TLRPC.MessageReactions before, TLRPC.MessageReactions after) {
+        if (!isEnabled() || dialogId <= 0 || before == null || !isLoggableUserId(account, dialogId)) {
+            return;
+        }
+        HashSet<String> was = peerReactions(before);
+        HashSet<String> now = peerReactions(after);
+        if (was.equals(now)) {
+            return;
+        }
+        ArrayList<String> added = new ArrayList<>();
+        ArrayList<String> removed = new ArrayList<>();
+        for (String k : now) if (!was.contains(k)) added.add(k);
+        for (String k : was) if (!now.contains(k)) removed.add(k);
+        String preview = null;
+        TLRPC.Message msg = loadMessage(account, dialogId, mid);
+        if (msg != null) {
+            preview = preview(msg);
+        }
+        final String p = preview;
+        final int when = now(account, 0);
+        queue.postRunnable(() -> {
+            for (String k : added) insert(account, dialogId, when, TYPE_REACTION_ADDED, mid, p, k, 0, false);
+            for (String k : removed) insert(account, dialogId, when, TYPE_REACTION_REMOVED, mid, p, k, 0, false);
+        });
+    }
+
+    // VeyraDatabase: the other person deleted the whole chat for both sides.
+    public static void onChatWiped(int account, long dialogId) {
+        if (!isEnabled() || dialogId <= 0 || !isLoggableUserId(account, dialogId)) {
+            return;
+        }
+        final int when = now(account, 0);
+        queue.postRunnable(() -> insert(account, dialogId, when, TYPE_CHAT_WIPED, 0, null, null, 0, false));
+    }
+
+    // ---- reading ----
+
+    public interface Callback<T> {
+        void run(T result);
+    }
+
+    // Newest first. Result on the UI thread.
+    public static void load(int account, long uid, Callback<ArrayList<Entry>> callback) {
+        queue.postRunnable(() -> {
+            ArrayList<Entry> result = run(account, db -> {
+                ArrayList<Entry> out = new ArrayList<>();
+                SQLiteCursor c = null;
+                try {
+                    c = db.queryFinalized("SELECT id, uid, date, type, mid, old_value, new_value, extra FROM veyra_action_log WHERE uid = ? ORDER BY date DESC, id DESC", uid);
+                    while (c.next()) {
+                        out.add(readEntry(c));
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                } finally {
+                    if (c != null) c.dispose();
+                }
+                return out;
+            });
+            final ArrayList<Entry> list = result != null ? result : new ArrayList<>();
+            AndroidUtilities.runOnUIThread(() -> callback.run(list));
+        });
+    }
+
+    public static void count(int account, long uid, Callback<Integer> callback) {
+        queue.postRunnable(() -> {
+            Integer n = run(account, db -> {
+                try {
+                    return db.executeInt("SELECT COUNT(*) FROM veyra_action_log WHERE uid = ?", uid);
+                } catch (Throwable t) {
+                    return 0;
+                }
+            });
+            final int value = n != null ? n : 0;
+            AndroidUtilities.runOnUIThread(() -> callback.run(value));
+        });
+    }
+
+    public static void clear(int account, long uid, Runnable done) {
+        queue.postRunnable(() -> {
+            run(account, db -> {
+                try {
+                    if (uid == 0) {
+                        db.executeFast("DELETE FROM veyra_action_log").stepThis().dispose();
+                    } else {
+                        db.executeFast(String.format(Locale.US, "DELETE FROM veyra_action_log WHERE uid = %d", uid)).stepThis().dispose();
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+                return null;
+            });
+            notifyChanged(account, uid);
+            if (done != null) AndroidUtilities.runOnUIThread(done);
+        });
+    }
+
+    // Called when the Veyra database of an account was replaced or wiped.
+    public static void resetCache(int account) {
+        queue.postRunnable(() -> profiles.remove(account));
+    }
+
+    // Runs after every write that is already queued, e.g. before the database file is copied.
+    public static void flush(Runnable after) {
+        queue.postRunnable(after);
+    }
+
+    // ---- storage ----
+
+    private interface DbTask<T> {
+        T run(SQLiteDatabase db) throws Exception;
+    }
+
+    public static void ensureTables(SQLiteDatabase db) throws Exception {
+        db.executeFast("CREATE TABLE IF NOT EXISTS veyra_action_log (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, date INTEGER, type INTEGER, mid INTEGER, old_value TEXT, new_value TEXT, extra INTEGER)").stepThis().dispose();
+        db.executeFast("CREATE INDEX IF NOT EXISTS veyra_action_log_uid_date ON veyra_action_log (uid, date)").stepThis().dispose();
+        db.executeFast("CREATE TABLE IF NOT EXISTS veyra_action_profile (uid INTEGER, type INTEGER, value TEXT, PRIMARY KEY (uid, type))").stepThis().dispose();
+    }
+
+    private static <T> T run(int account, DbTask<T> task) {
+        return VeyraDatabase.getInstance(account).runLocked(db -> {
+            try {
+                ensureTables(db);
+                return task.run(db);
+            } catch (Throwable t) {
+                FileLog.e(t);
+                return null;
+            }
+        });
+    }
+
+    private static int insertsSincePrune;
+
+    private static void insert(int account, long uid, int date, int type, int mid, String oldValue, String newValue, int extra, boolean merge) {
+        if (!isEnabled()) {
+            return;
+        }
+        run(account, db -> {
+            if (merge) {
+                SQLiteCursor c = null;
+                try {
+                    c = db.queryFinalized("SELECT id, date, type FROM veyra_action_log WHERE uid = ? ORDER BY date DESC, id DESC LIMIT 1", uid);
+                    if (c.next() && c.intValue(2) == type && Math.abs(date - c.intValue(1)) <= MERGE_WINDOW) {
+                        long id = c.longValue(0);
+                        c.dispose();
+                        c = null;
+                        if (type == TYPE_ONLINE) {
+                            // online → offline → online within a minute: the last state is all that matters
+                            db.executeFast(String.format(Locale.US, "DELETE FROM veyra_action_log WHERE id = %d", id)).stepThis().dispose();
+                        } else {
+                            SQLitePreparedStatement st = db.executeFast("UPDATE veyra_action_log SET date = ?, mid = ?, new_value = ? WHERE id = ?");
+                            st.bindInteger(1, date);
+                            st.bindInteger(2, mid);
+                            bind(st, 3, newValue);
+                            st.bindLong(4, id);
+                            st.step();
+                            st.dispose();
+                            return null;
+                        }
+                    }
+                } finally {
+                    if (c != null) c.dispose();
+                }
+            }
+            SQLitePreparedStatement st = db.executeFast("INSERT INTO veyra_action_log (uid, date, type, mid, old_value, new_value, extra) VALUES (?, ?, ?, ?, ?, ?, ?)");
+            st.bindLong(1, uid);
+            st.bindInteger(2, date);
+            st.bindInteger(3, type);
+            st.bindInteger(4, mid);
+            bind(st, 5, oldValue);
+            bind(st, 6, newValue);
+            st.bindInteger(7, extra);
+            st.step();
+            st.dispose();
+            if (++insertsSincePrune >= 100) {
+                insertsSincePrune = 0;
+                db.executeFast(String.format(Locale.US,
+                        "DELETE FROM veyra_action_log WHERE uid = %d AND id NOT IN (SELECT id FROM veyra_action_log WHERE uid = %d ORDER BY date DESC, id DESC LIMIT %d)",
+                        uid, uid, MAX_ENTRIES_PER_USER)).stepThis().dispose();
+            }
+            return null;
+        });
+        notifyChanged(account, uid);
+    }
+
+    private static void bind(SQLitePreparedStatement st, int index, String value) throws Exception {
+        if (value == null) {
+            st.bindNull(index);
+        } else {
+            st.bindString(index, value);
+        }
+    }
+
+    private static Entry lastEntry(int account, long uid, int type, int mid) {
+        return run(account, db -> {
+            SQLiteCursor c = null;
+            try {
+                c = db.queryFinalized("SELECT id, uid, date, type, mid, old_value, new_value, extra FROM veyra_action_log WHERE uid = ? AND type = ? AND mid = ? ORDER BY id DESC LIMIT 1", uid, type, mid);
+                return c.next() ? readEntry(c) : null;
+            } finally {
+                if (c != null) c.dispose();
+            }
+        });
+    }
+
+    private static Entry readEntry(SQLiteCursor c) throws Exception {
+        Entry e = new Entry();
+        e.id = c.longValue(0);
+        e.uid = c.longValue(1);
+        e.date = c.intValue(2);
+        e.type = c.intValue(3);
+        e.mid = c.intValue(4);
+        e.oldValue = c.isNull(5) ? null : c.stringValue(5);
+        e.newValue = c.isNull(6) ? null : c.stringValue(6);
+        e.extra = c.intValue(7);
+        return e;
+    }
+
+    // ---- last known profile ----
+
+    private static final class Profile {
+        final HashMap<Integer, String> values = new HashMap<>();
+        final HashSet<Integer> dirty = new HashSet<>();
+
+        String get(int type) {
+            return values.get(type);
+        }
+
+        void set(int type, String value) {
+            values.put(type, value);
+            dirty.add(type);
+        }
+    }
+
+    // Only touched on the log queue.
+    private static final HashMap<Integer, LongSparseArray<Profile>> profiles = new HashMap<>();
+
+    private static Profile profile(int account, long uid) {
+        LongSparseArray<Profile> map = profiles.get(account);
+        if (map == null) {
+            map = new LongSparseArray<>();
+            final LongSparseArray<Profile> target = map;
+            run(account, db -> {
+                SQLiteCursor c = null;
+                try {
+                    c = db.queryFinalized("SELECT uid, type, value FROM veyra_action_profile");
+                    while (c.next()) {
+                        long id = c.longValue(0);
+                        Profile p = target.get(id);
+                        if (p == null) {
+                            p = new Profile();
+                            target.put(id, p);
+                        }
+                        p.values.put(c.intValue(1), c.isNull(2) ? "" : c.stringValue(2));
+                    }
+                } finally {
+                    if (c != null) c.dispose();
+                }
+                return null;
+            });
+            profiles.put(account, map);
+        }
+        Profile p = map.get(uid);
+        if (p == null) {
+            p = new Profile();
+            map.put(uid, p);
+        }
+        return p;
+    }
+
+    // Logs a change of one profile value. The first value ever seen is only remembered.
+    private static boolean compare(int account, long uid, Profile p, int type, String value) {
+        String v = value == null ? "" : value;
+        String old = p.get(type);
+        if (v.equals(old)) {
+            return false;
+        }
+        p.set(type, v);
+        if (old != null) {
+            insert(account, uid, now(account, 0), type, 0, old, v, 0, false);
+        }
+        return true;
+    }
+
+    private static void saveProfile(int account, long uid, Profile p) {
+        if (p.dirty.isEmpty()) {
+            return;
+        }
+        run(account, db -> {
+            SQLitePreparedStatement st = db.executeFast("INSERT OR REPLACE INTO veyra_action_profile (uid, type, value) VALUES (?, ?, ?)");
+            try {
+                for (Integer type : p.dirty) {
+                    st.requery();
+                    st.bindLong(1, uid);
+                    st.bindInteger(2, type);
+                    bind(st, 3, p.values.get(type));
+                    st.step();
+                }
+            } finally {
+                st.dispose();
+            }
+            return null;
+        });
+        p.dirty.clear();
+    }
+
+    // ---- helpers ----
+
+    private static int now(int account, int fallback) {
+        try {
+            return org.telegram.tgnet.ConnectionsManager.getInstance(account).getCurrentTime();
+        } catch (Throwable ignore) {
+            return fallback > 0 ? fallback : (int) (System.currentTimeMillis() / 1000);
+        }
+    }
+
+    private static int parseInt(String s) {
+        if (s == null) return 0;
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static String fullName(String first, String last) {
+        String f = first == null ? "" : first.trim();
+        String l = last == null ? "" : last.trim();
+        return (f + " " + l).trim();
+    }
+
+    private static String usernames(String single, ArrayList<TLRPC.TL_username> list) {
+        StringBuilder sb = new StringBuilder();
+        if (list != null) {
+            for (int i = 0; i < list.size(); i++) {
+                TLRPC.TL_username u = list.get(i);
+                if (u != null && u.active && !TextUtils.isEmpty(u.username)) {
+                    if (sb.length() > 0) sb.append(' ');
+                    sb.append('@').append(u.username);
+                }
+            }
+        }
+        if (sb.length() == 0 && !TextUtils.isEmpty(single)) {
+            sb.append('@').append(single);
+        }
+        return sb.toString();
+    }
+
+    private static String trim(String text) {
+        if (text == null) return "";
+        return text.length() > PREVIEW_LENGTH ? text.substring(0, PREVIEW_LENGTH) + "…" : text;
+    }
+
+    // Short text for a message: its text, or the kind of media it has.
+    public static String preview(TLRPC.Message m) {
+        if (m == null) return "";
+        String kind = null;
+        try {
+            if (m.media instanceof TLRPC.TL_messageMediaPhoto) kind = "Photo";
+            else if (MessageObject.isRoundVideoMessage(m)) kind = "Video message";
+            else if (MessageObject.isVoiceMessage(m)) kind = "Voice message";
+            else if (MessageObject.isStickerMessage(m) || MessageObject.isAnimatedStickerMessage(m)) kind = "Sticker";
+            else if (MessageObject.isGifMessage(m)) kind = "GIF";
+            else if (MessageObject.isVideoMessage(m)) kind = "Video";
+            else if (MessageObject.isMusicMessage(m)) kind = "Music";
+            else if (m.media instanceof TLRPC.TL_messageMediaDocument) kind = "File";
+            else if (m.media instanceof TLRPC.TL_messageMediaGeo || m.media instanceof TLRPC.TL_messageMediaVenue || m.media instanceof TLRPC.TL_messageMediaGeoLive) kind = "Location";
+            else if (m.media instanceof TLRPC.TL_messageMediaContact) kind = "Contact";
+            else if (m.media instanceof TLRPC.TL_messageMediaPoll) kind = "Poll";
+        } catch (Throwable ignore) {
+        }
+        String text = m.message == null ? "" : m.message.trim();
+        if (kind != null) {
+            return text.isEmpty() ? "[" + kind + "]" : "[" + kind + "] " + trim(text);
+        }
+        return trim(text);
+    }
+
+    private static HashSet<String> peerReactions(TLRPC.MessageReactions reactions) {
+        HashSet<String> out = new HashSet<>();
+        if (reactions == null || reactions.results == null) {
+            return out;
+        }
+        for (int i = 0; i < reactions.results.size(); i++) {
+            TLRPC.ReactionCount rc = reactions.results.get(i);
+            if (rc == null) continue;
+            int theirs = rc.count - (rc.chosen ? 1 : 0);
+            String key = VeyraEditHistoryManager.reactionKey(rc.reaction);
+            if (theirs > 0 && key != null) {
+                out.add(key);
+            }
+        }
+        return out;
+    }
+
+    private static TLRPC.Message readMessage(SQLiteCursor cursor, int column) {
+        try {
+            NativeByteBuffer data = cursor.byteBufferValue(column);
+            if (data == null) return null;
+            TLRPC.Message msg = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+            data.reuse();
+            return msg;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // Storage queue only.
+    private static TLRPC.Message loadMessage(int account, long dialogId, int mid) {
+        SQLiteCursor c = null;
+        try {
+            SQLiteDatabase db = MessagesStorage.getInstance(account).getDatabase();
+            if (db == null) return null;
+            c = db.queryFinalized(String.format(Locale.US, "SELECT data FROM messages_v2 WHERE uid = %d AND mid = %d", dialogId, mid));
+            return c.next() ? readMessage(c, 0) : null;
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (c != null) c.dispose();
+        }
+    }
+}
