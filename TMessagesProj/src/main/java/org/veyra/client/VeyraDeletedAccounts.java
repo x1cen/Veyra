@@ -343,8 +343,9 @@ public final class VeyraDeletedAccounts {
         refresh(account);
     }
 
-    // Logout / Veyra database wipe of an account.
+    // Logout of an account (also forgets whom you watched in the Action Log).
     public static void clearAccount(int account) {
+        VeyraActionWatch.clearAccount(account);
         ensureLoaded();
         ArrayList<Long> uids = new ArrayList<>();
         for (Identity i : byKey.values()) {

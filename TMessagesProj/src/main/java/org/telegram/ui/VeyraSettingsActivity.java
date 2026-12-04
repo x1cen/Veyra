@@ -360,8 +360,17 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 true,
                 this::pickActionLogRetention
         ));
+        r.add(VeyraSettingsRow.detail(
+                "Everyone's Action Log",
+                () -> {
+                    int watched = org.veyra.client.VeyraActionWatch.count(currentAccount);
+                    return watched > 0 ? watched + " watched" : "";
+                },
+                true,
+                () -> presentFragment(new VeyraActionLogDashboardActivity())
+        ));
         r.add(VeyraSettingsRow.button("Clear All Action Logs", true, false, this::confirmClearActionLogs));
-        r.add(VeyraSettingsRow.info("Open a person's log from the clock icon next to \u22ee in their profile. Bots and Telegram's service accounts are not logged. Stored only on this device."));
+        r.add(VeyraSettingsRow.info("Open a person's log from the clock icon next to \u22ee in their profile; there you can also watch them (a notification for each new event) or export the log as CSV or JSON. Bots and Telegram's service accounts are not logged. Stored only on this device."));
     }
 
     private VeyraSettingsRow actionLogCategory(String title, String subtitle, String key, java.util.function.BooleanSupplier getter) {
