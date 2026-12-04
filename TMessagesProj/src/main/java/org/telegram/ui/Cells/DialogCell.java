@@ -593,7 +593,6 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
     private boolean drawNameLock;
     private int nameMuteLeft;
     private int nameMutedIconLeft;
-    private android.graphics.drawable.Drawable[] veyraIcons; // Veyra: feature icons after the mute icon (VeyraChatBadges)
     private int nameLockLeft;
     private int nameLockTop;
 
@@ -2434,15 +2433,6 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             int w = dp(6) + getScamDrawable(drawScam).getIntrinsicWidth();
             nameWidth -= w;
             nameAdditionalsForChannelSubscriber += w;
-            if (LocaleController.isRTL) {
-                nameLeft += w;
-            }
-        }
-        // Veyra: room for the Veyra feature icons that follow the mute icon on the name line
-        veyraIcons = dialogsType == 2 ? null : org.veyra.client.VeyraChatBadges.listIcons(currentAccount, currentDialogId, Theme.getColor(Theme.key_chats_muteIcon, resourcesProvider), Theme.getColor(Theme.key_text_RedRegular, resourcesProvider));
-        if (veyraIcons != null) {
-            int w = org.veyra.client.VeyraChatBadges.listIconsWidth(veyraIcons);
-            nameWidth -= w;
             if (LocaleController.isRTL) {
                 nameLeft += w;
             }
@@ -4618,24 +4608,6 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 final ScamDrawable scamDrawable = getScamDrawable(drawScam);
                 setDrawableBounds(scamDrawable, nameMuteLeft, y);
                 scamDrawable.draw(canvas);
-            }
-            if (veyraIcons != null) {
-                // Veyra: feature icons right after whatever ends the name line (mute icon first), on the mute icon's line
-                boolean muteShown = dialogsType != 2 && (drawMuted || dialogMutedProgress > 0) && !drawVerified && (drawScam == 0 || drawScam == DRAW_SCAM_SPAM);
-                android.graphics.Rect end = muteShown ? Theme.dialogs_muteDrawable.getBounds() : drawVerified ? Theme.dialogs_verifiedDrawable.getBounds() : drawScam != 0 ? getScamDrawable(drawScam).getBounds() : null;
-                float edge;
-                if (end != null) {
-                    edge = LocaleController.isRTL ? end.left : end.right;
-                } else if (drawPremium) {
-                    edge = LocaleController.isRTL ? nameMuteLeft - dp(2) : nameMuteLeft + dp(20);
-                } else {
-                    edge = LocaleController.isRTL ? nameMuteLeft + dp(6) + Theme.dialogs_muteDrawable.getIntrinsicWidth() : nameMuteLeft - dp(6);
-                }
-                float veyraY = dp(SharedConfig.useThreeLinesLayout ? 13.5f : 17.5f);
-                if ((!(useForceThreeLines || SharedConfig.useThreeLinesLayout) || isForumCell()) && hasTags()) {
-                    veyraY -= dp(isForumCell() ? 8 : 9);
-                }
-                org.veyra.client.VeyraChatBadges.drawListIcons(canvas, veyraIcons, LocaleController.isRTL, edge, veyraY + Theme.dialogs_muteDrawable.getIntrinsicHeight() / 2f);
             }
 
             if (drawReorder || reorderIconProgress != 0) {

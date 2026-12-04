@@ -86,9 +86,6 @@ public final class VeyraChatFeaturesSheet {
                 if (onChanged != null) {
                     onChanged.run();
                 }
-                // The chat list shows these features as icons next to the mute icon: redraw its rows.
-                org.telegram.messenger.NotificationCenter.getInstance(account).postNotificationName(
-                        org.telegram.messenger.NotificationCenter.updateInterfaces, org.telegram.messenger.MessagesController.UPDATE_MASK_ALL);
             });
             layout.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
