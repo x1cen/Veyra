@@ -16908,7 +16908,7 @@ public class MessagesController extends BaseController implements NotificationCe
             if (BuildVars.LOGS_ENABLED && baseUpdate != null) {
                 FileLog.d("process update " + baseUpdate.getClass().getSimpleName());
             }
-            org.veyra.client.VeyraActionLog.onUpdate(this, currentAccount, baseUpdate, date); // Veyra: Action Log (profile, reads, online)
+            org.veyra.client.VeyraActionLog.onUpdate(this, currentAccount, baseUpdate, date, fromGetDifference); // Veyra: Action Log (profile, last seen, typing, stories, read time, online)
             if (baseUpdate instanceof TL_update.TL_updateNewMessage || baseUpdate instanceof TL_update.TL_updateNewChannelMessage || baseUpdate instanceof TL_update.TL_updateNewScheduledMessage) {
                 TLRPC.Message message;
                 if (baseUpdate instanceof TL_update.TL_updateNewMessage) {

@@ -53,6 +53,12 @@ public final class VeyraActionStats {
         public int onlineSeconds;
         public int onlineSessions;
 
+        public int typedNotSent;
+        public int storiesPosted;
+        // How fast they read your messages: all time, filled in by the screen (VeyraActionLog.readDelay).
+        public int readCount;
+        public int readAverage = -1;
+
         public final int[] theirByHour = new int[24];
         public final int[] myByHour = new int[24];
         // [day of week, 0 = first day of the week in this locale][hour]
@@ -67,7 +73,8 @@ public final class VeyraActionStats {
         public int[] bucketOnlineMinutes = new int[0];
 
         public boolean hasData() {
-            return myMessages + theirMessages + deletedTheirs + deletedMine + edits + reactionsAdded + reactionsRemoved + profileChanges + onlineSessions > 0;
+            return myMessages + theirMessages + deletedTheirs + deletedMine + edits + reactionsAdded + reactionsRemoved + profileChanges + onlineSessions
+                    + typedNotSent + storiesPosted > 0;
         }
     }
 
@@ -213,6 +220,12 @@ public final class VeyraActionStats {
                 case VeyraActionLog.TYPE_REACTION_REMOVED:
                     r.reactionsRemoved++;
                     break;
+                case VeyraActionLog.TYPE_TYPED_NOT_SENT:
+                    r.typedNotSent++;
+                    break;
+                case VeyraActionLog.TYPE_STORY:
+                    r.storiesPosted += storyCount(e);
+                    break;
                 case VeyraActionLog.TYPE_ONLINE:
                     if ("1".equals(e.newValue)) {
                         onlineSince = e.date;
@@ -231,6 +244,15 @@ public final class VeyraActionStats {
                     }
                     break;
             }
+        }
+    }
+
+    // Story ids grow by one per story: new - old stories were posted.
+    public static int storyCount(VeyraActionLog.Entry e) {
+        try {
+            return Math.max(1, Integer.parseInt(e.newValue) - Integer.parseInt(e.oldValue));
+        } catch (Exception ignore) {
+            return 1;
         }
     }
 

@@ -231,7 +231,7 @@ public final class VeyraDeletedAccounts {
         if (usable && previous.photo != null) {
             final TLRPC.UserProfilePhoto photo = previous.photo;
             Utilities.globalQueue.postRunnable(() -> {
-                String path = savePhoto(account, uid, photo);
+                String path = savePhoto(account, photo, new File(avatarsDir(), "deleted_" + account + "_" + uid + ".jpg"), true);
                 if (path != null) {
                     id.photoPath = path;
                     save(id);
@@ -243,7 +243,7 @@ public final class VeyraDeletedAccounts {
         }
     }
 
-    private static File avatarsDir() {
+    static File avatarsDir() {
         File dir = new File(ApplicationLoader.getFilesDirFixed(), "veyra_avatars");
         if (!dir.exists()) {
             //noinspection ResultOfMethodCallIgnored
@@ -252,10 +252,10 @@ public final class VeyraDeletedAccounts {
         return dir;
     }
 
-    // Copies the cached avatar (big if downloaded, else small); falls back to the blurred inline thumbnail.
-    private static String savePhoto(int account, long uid, TLRPC.UserProfilePhoto photo) {
+    // Copies the cached avatar (big if downloaded, else small) to `target`; falls back to the blurred
+    // inline thumbnail when allowed. Returns the path, or null if nothing could be saved. Not on the UI thread.
+    static String savePhoto(int account, TLRPC.UserProfilePhoto photo, File target, boolean allowStripped) {
         try {
-            File target = new File(avatarsDir(), "deleted_" + account + "_" + uid + ".jpg");
             FileLoader loader = FileLoader.getInstance(account);
             File[] candidates = {
                     photo.photo_big != null ? loader.getPathToAttach(photo.photo_big, true) : null,
@@ -267,7 +267,7 @@ public final class VeyraDeletedAccounts {
                     return target.getAbsolutePath();
                 }
             }
-            if (photo.stripped_thumb != null) {
+            if (allowStripped && photo.stripped_thumb != null) {
                 Bitmap b = ImageLoader.getStrippedPhotoBitmap(photo.stripped_thumb, null);
                 if (b != null) {
                     try (FileOutputStream out = new FileOutputStream(target)) {

@@ -7,15 +7,21 @@ import org.telegram.SQLite.SQLiteCursor;
 import org.telegram.SQLite.SQLiteDatabase;
 import org.telegram.SQLite.SQLitePreparedStatement;
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.DispatchQueue;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tgnet.tl.TL_account;
+import org.telegram.tgnet.tl.TL_stories;
 import org.telegram.tgnet.tl.TL_update;
+
+import java.io.File;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,8 +32,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 // Veyra: Action Log of private chats. Records what the other person did in the chat and to their
 // profile: deleted, edited and reacted-to messages, name, username, photo, phone, bio, Premium,
-// contact and online changes, and a wiped chat. Reads of your messages are not logged (too
-// frequent to be worth keeping); old read entries are removed once per account.
+// contact, emoji status, birthday, last seen hidden/shown, new stories, typing that ended without a
+// message, online changes, and a wiped chat. Each category can be turned off (VeyraUIConfig.actionLog*);
+// entries older than the retention period are deleted. Reads of your messages are not logged (too
+// frequent to be worth keeping); only how long they take to read is kept, as one running average.
+// Profile photos are saved as small files (files/veyra_avatars/hist_*) for the profile history.
 //
 // Storage: two tables in the account's veyra.db, so the log follows the Veyra database (export,
 // import, logout).
@@ -55,6 +64,22 @@ public final class VeyraActionLog {
     public static final int TYPE_READ = 14;
     public static final int TYPE_CHAT_WIPED = 15;
     public static final int TYPE_ACCOUNT_DELETED = 16;
+    // They typed (or recorded) and stopped without sending; extra = seconds of typing, new_value = kind.
+    public static final int TYPE_TYPED_NOT_SENT = 17;
+    // new_value "0" = last seen hidden by their privacy settings, "1" = visible again.
+    public static final int TYPE_LAST_SEEN = 18;
+    // Values: custom emoji document id, "0" = none.
+    public static final int TYPE_EMOJI_STATUS = 19;
+    // Values: "d.m" or "d.m.yyyy", "" = none.
+    public static final int TYPE_BIRTHDAY = 20;
+    // New stories: old/new value = highest story id seen (ids grow by one per story).
+    public static final int TYPE_STORY = 21;
+    // Profile-table key, not an event: "reads:seconds:lastMaxId" of how fast they read your messages.
+    private static final int KEY_READ_DELAY = 22;
+
+    public static final String TYPING_TEXT = "text";
+    public static final String TYPING_VOICE = "voice";
+    public static final String TYPING_ROUND = "round";
 
     // Filter groups for the log screen.
     public static final int GROUP_ALL = 0;
@@ -80,9 +105,38 @@ public final class VeyraActionLog {
             case TYPE_CHAT_WIPED:
                 return GROUP_MESSAGES;
             case TYPE_ONLINE:
+            case TYPE_TYPED_NOT_SENT:
+            case TYPE_LAST_SEEN:
+            case TYPE_STORY:
                 return GROUP_ACTIVITY;
             default:
                 return GROUP_PROFILE;
+        }
+    }
+
+    // The per-category switches of the settings.
+    public static boolean isTypeEnabled(int type) {
+        switch (type) {
+            case TYPE_MESSAGE_DELETED:
+            case TYPE_MESSAGES_DELETED:
+            case TYPE_MESSAGE_EDITED:
+            case TYPE_CHAT_WIPED:
+                return VeyraUIConfig.actionLogMessages;
+            case TYPE_REACTION_ADDED:
+            case TYPE_REACTION_REMOVED:
+                return VeyraUIConfig.actionLogReactions;
+            case TYPE_ONLINE:
+                return VeyraUIConfig.actionLogOnline;
+            case TYPE_TYPED_NOT_SENT:
+                return VeyraUIConfig.actionLogTyping;
+            case TYPE_LAST_SEEN:
+                return VeyraUIConfig.actionLogLastSeen;
+            case TYPE_STORY:
+                return VeyraUIConfig.actionLogStories;
+            case TYPE_ACCOUNT_DELETED:
+                return true;
+            default:
+                return VeyraUIConfig.actionLogProfile;
         }
     }
 
@@ -194,9 +248,18 @@ public final class VeyraActionLog {
         final String phone = TextUtils.isEmpty(user.phone) ? null : user.phone;
         final boolean premium = user.premium;
         final Boolean mutual = user.contact ? Boolean.valueOf(user.mutual_contact) : null;
+        final String emoji = String.valueOf(DialogObject.getEmojiStatusDocumentId(user.emoji_status));
+        final String lastSeen = lastSeenValue(user.status);
+        final int storyMax = user.stories_max_id != null ? user.stories_max_id.max_id : 0;
+        if (photo != null && photo != 0) {
+            snapshotPhoto(account, uid, user.photo);
+        }
         queue.postRunnable(() -> {
             Profile p = profile(account, uid);
             boolean changed = false;
+            changed |= compare(account, uid, p, TYPE_EMOJI_STATUS, emoji);
+            if (lastSeen != null) changed |= compare(account, uid, p, TYPE_LAST_SEEN, lastSeen);
+            if (storyMax > 0) changed |= storySeen(account, uid, p, storyMax);
             if (name != null) changed |= compare(account, uid, p, TYPE_NAME, name);
             changed |= compare(account, uid, p, TYPE_USERNAME, username);
             if (photo != null) changed |= compare(account, uid, p, TYPE_PHOTO, String.valueOf(photo));
@@ -257,6 +320,7 @@ public final class VeyraActionLog {
             if (map != null) {
                 map.remove(uid);
             }
+            deletePhotos(account, uid);
             notifyChanged(account, uid);
         });
     }
@@ -275,16 +339,20 @@ public final class VeyraActionLog {
             return;
         }
         final String bio = full.about == null ? "" : full.about;
+        final String birthday = birthdayValue(full.birthday);
         queue.postRunnable(() -> {
             Profile p = profile(account, uid);
-            if (compare(account, uid, p, TYPE_BIO, bio)) {
+            boolean changed = compare(account, uid, p, TYPE_BIO, bio);
+            changed |= compare(account, uid, p, TYPE_BIRTHDAY, birthday);
+            if (changed) {
                 saveProfile(account, uid, p);
             }
         });
     }
 
     // MessagesController.processUpdateArray: every incoming update passes here once.
-    public static void onUpdate(MessagesController mc, int account, TLRPC.Update update, int date) {
+    // fromDifference: the update arrived late, through getDifference (its timing says nothing).
+    public static void onUpdate(MessagesController mc, int account, TLRPC.Update update, int date, boolean fromDifference) {
         if (!isEnabled() || mc == null || update == null) {
             return;
         }
@@ -307,6 +375,14 @@ public final class VeyraActionLog {
                 if (u.photo != null && u.photo.personal) return;
                 final String photo = String.valueOf(u.photo == null ? 0 : u.photo.photo_id);
                 final long uid = u.user_id;
+                // The controller still holds the previous photo: keep a copy of both for the profile history.
+                TLRPC.User previous = mc.getUser(uid);
+                if (previous != null && previous.photo != null && !previous.photo.personal) {
+                    snapshotPhoto(account, uid, previous.photo);
+                }
+                if (u.photo != null) {
+                    snapshotPhoto(account, uid, u.photo);
+                }
                 queue.postRunnable(() -> {
                     Profile p = profile(account, uid);
                     if (compare(account, uid, p, TYPE_PHOTO, photo)) saveProfile(account, uid, p);
@@ -321,8 +397,16 @@ public final class VeyraActionLog {
                     if (compare(account, uid, p, TYPE_PHONE, phone)) saveProfile(account, uid, p);
                 });
             } else if (update instanceof TL_update.TL_updateUserStatus) {
-                if (!VeyraUIConfig.actionLogOnline) return;
                 TL_update.TL_updateUserStatus u = (TL_update.TL_updateUserStatus) update;
+                final String seen = lastSeenValue(u.status);
+                if (seen != null && isLoggableUserId(mc, account, u.user_id) && hasPrivateChat(mc, u.user_id)) {
+                    final long seenUid = u.user_id;
+                    queue.postRunnable(() -> {
+                        Profile p = profile(account, seenUid);
+                        if (compare(account, seenUid, p, TYPE_LAST_SEEN, seen)) saveProfile(account, seenUid, p);
+                    });
+                }
+                if (!VeyraUIConfig.actionLogOnline) return;
                 final String online;
                 if (u.status instanceof TLRPC.TL_userStatusOnline) {
                     online = "1";
@@ -344,16 +428,287 @@ public final class VeyraActionLog {
                         insert(account, uid, when, TYPE_ONLINE, 0, old, online, 0, false);
                     }
                 });
+            } else if (update instanceof TL_update.TL_updateUserEmojiStatus) {
+                TL_update.TL_updateUserEmojiStatus u = (TL_update.TL_updateUserEmojiStatus) update;
+                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
+                final String emoji = String.valueOf(DialogObject.getEmojiStatusDocumentId(u.emoji_status));
+                final long uid = u.user_id;
+                queue.postRunnable(() -> {
+                    Profile p = profile(account, uid);
+                    if (compare(account, uid, p, TYPE_EMOJI_STATUS, emoji)) saveProfile(account, uid, p);
+                });
+            } else if (update instanceof TL_update.TL_updateUserTyping) {
+                TL_update.TL_updateUserTyping u = (TL_update.TL_updateUserTyping) update;
+                if (!VeyraUIConfig.actionLogTyping || u.top_msg_id != 0 || !isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
+                String kind;
+                if (u.action instanceof TLRPC.TL_sendMessageTypingAction) {
+                    kind = TYPING_TEXT;
+                } else if (u.action instanceof TLRPC.TL_sendMessageRecordAudioAction) {
+                    kind = TYPING_VOICE;
+                } else if (u.action instanceof TLRPC.TL_sendMessageRecordRoundAction) {
+                    kind = TYPING_ROUND;
+                } else if (u.action instanceof TLRPC.TL_sendMessageCancelAction) {
+                    kind = null;
+                } else {
+                    return; // choosing a sticker, uploading, ...: not typing
+                }
+                onTyping(account, u.user_id, kind, now(account, 0));
+            } else if (update instanceof TL_update.TL_updateReadHistoryOutbox) {
+                TL_update.TL_updateReadHistoryOutbox u = (TL_update.TL_updateReadHistoryOutbox) update;
+                if (fromDifference || !(u.peer instanceof TLRPC.TL_peerUser)) return;
+                final long uid = u.peer.user_id;
+                if (!isLoggableUserId(mc, account, uid) || !hasPrivateChat(mc, uid)) return;
+                onReadOutbox(account, uid, u.max_id, now(account, date));
+            } else if (update instanceof TL_stories.TL_updateStory) {
+                TL_stories.TL_updateStory u = (TL_stories.TL_updateStory) update;
+                if (!(u.peer instanceof TLRPC.TL_peerUser) || !(u.story instanceof TL_stories.TL_storyItem)) return;
+                final long uid = u.peer.user_id;
+                if (!isLoggableUserId(mc, account, uid) || !hasPrivateChat(mc, uid)) return;
+                final int storyId = u.story.id;
+                queue.postRunnable(() -> {
+                    Profile p = profile(account, uid);
+                    if (storySeen(account, uid, p, storyId)) saveProfile(account, uid, p);
+                });
             }
         } catch (Throwable t) {
             FileLog.e(t);
         }
     }
 
+    // ---- new event sources ----
+
+    // "1" = last seen visible (online/offline), "0" = hidden by their privacy settings, null = unknown or
+    // hidden only because you hid yours (by_me): that says nothing about them.
+    private static String lastSeenValue(TLRPC.UserStatus status) {
+        if (status == null) {
+            return null;
+        }
+        if (status instanceof TLRPC.TL_userStatusOnline || status instanceof TLRPC.TL_userStatusOffline) {
+            return "1";
+        }
+        if (status.by_me) {
+            return null;
+        }
+        if (status instanceof TLRPC.TL_userStatusRecently || status instanceof TLRPC.TL_userStatusLastWeek || status instanceof TLRPC.TL_userStatusLastMonth) {
+            return "0";
+        }
+        return null;
+    }
+
+    private static String birthdayValue(TL_account.TL_birthday b) {
+        if (b == null || b.day <= 0 || b.month <= 0) {
+            return "";
+        }
+        return b.day + "." + b.month + ((b.flags & 1) != 0 && b.year > 0 ? "." + b.year : "");
+    }
+
+    // Log queue. Story ids of a person grow by one per story, so the gap is the number of new stories.
+    private static boolean storySeen(int account, long uid, Profile p, int storyId) {
+        int old = parseInt(p.get(TYPE_STORY));
+        if (storyId <= old) {
+            return false;
+        }
+        p.set(TYPE_STORY, String.valueOf(storyId));
+        if (old > 0 && isTypeEnabled(TYPE_STORY)) {
+            insert(account, uid, now(account, 0), TYPE_STORY, 0, String.valueOf(old), String.valueOf(storyId), storyId - old, true);
+        }
+        return true;
+    }
+
+    // -- typing that ends without a message --
+
+    // A typing session ends this long after the last "typing" (Telegram repeats it every ~5 s) ...
+    private static final int TYPING_IDLE = 30;
+    // ... or this long after an explicit "stopped typing".
+    private static final int TYPING_CANCEL_WAIT = 12;
+    // Typing more than this after the previous one starts a new session.
+    private static final int TYPING_GAP = 60;
+
+    private static final class TypingSession {
+        int start;
+        int last;
+        int cancelledAt;
+        String kind;
+    }
+
+    // "<account>_<uid>" -> session. Log queue only.
+    private static final HashMap<String, TypingSession> typing = new HashMap<>();
+
+    private static void onTyping(int account, long uid, String kind, int when) {
+        queue.postRunnable(() -> {
+            String key = account + "_" + uid;
+            TypingSession s = typing.get(key);
+            if (kind == null) {
+                if (s != null) {
+                    s.cancelledAt = when;
+                    scheduleTypingCheck(account, uid, key, s, TYPING_CANCEL_WAIT);
+                }
+                return;
+            }
+            if (s == null || when - s.last > TYPING_GAP) {
+                s = new TypingSession();
+                s.start = when;
+                typing.put(key, s);
+            }
+            s.last = when;
+            s.cancelledAt = 0;
+            // A recording outranks text typing in the same session.
+            if (s.kind == null || TYPING_TEXT.equals(s.kind)) {
+                s.kind = kind;
+            }
+            scheduleTypingCheck(account, uid, key, s, TYPING_IDLE + 2);
+        });
+    }
+
+    private static void scheduleTypingCheck(int account, long uid, String key, TypingSession s, int delaySeconds) {
+        queue.postRunnable(() -> {
+            if (typing.get(key) != s) {
+                return;
+            }
+            int now = now(account, 0);
+            boolean over = s.cancelledAt > 0 ? now - s.cancelledAt >= TYPING_CANCEL_WAIT : now - s.last >= TYPING_IDLE;
+            if (!over) {
+                return; // a later check covers it
+            }
+            typing.remove(key);
+            final int start = s.start;
+            final int length = Math.max(1, s.last - s.start + 5);
+            final String kind = s.kind;
+            // Did a message from them arrive since they started? Then it wasn't abandoned.
+            MessagesStorage.getInstance(account).getStorageQueue().postRunnable(() -> {
+                int count = 1;
+                try {
+                    SQLiteDatabase db = MessagesStorage.getInstance(account).getDatabase();
+                    if (db != null) {
+                        Integer n = db.executeInt(String.format(Locale.US, "SELECT COUNT(*) FROM messages_v2 WHERE uid = %d AND out = 0 AND date >= %d", uid, start - 5));
+                        count = n != null ? n : 1;
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+                if (count == 0) {
+                    queue.postRunnable(() -> insert(account, uid, now(account, 0), TYPE_TYPED_NOT_SENT, 0, null, kind, length, false));
+                }
+            });
+        }, delaySeconds * 1000L);
+    }
+
+    // -- how fast they read your messages --
+
+    // Ignored above this: a read that late is more likely an old chat opened again than a reply time.
+    private static final int MAX_READ_DELAY = 7 * 86400;
+
+    private static void onReadOutbox(int account, long uid, int maxId, int when) {
+        MessagesStorage storage = MessagesStorage.getInstance(account);
+        storage.getStorageQueue().postRunnable(() -> {
+            int sent = 0;
+            SQLiteCursor c = null;
+            try {
+                SQLiteDatabase db = storage.getDatabase();
+                if (db != null) {
+                    c = db.queryFinalized(String.format(Locale.US, "SELECT date FROM messages_v2 WHERE uid = %d AND mid = %d AND out = 1", uid, maxId));
+                    if (c.next()) sent = c.intValue(0);
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            } finally {
+                if (c != null) c.dispose();
+            }
+            final int delay = when - sent;
+            if (sent <= 0 || delay < 0 || delay > MAX_READ_DELAY) {
+                return;
+            }
+            queue.postRunnable(() -> {
+                Profile p = profile(account, uid);
+                long[] v = readDelayValues(p.get(KEY_READ_DELAY));
+                if (maxId <= v[2]) {
+                    return; // already counted
+                }
+                p.set(KEY_READ_DELAY, (v[0] + 1) + ":" + (v[1] + delay) + ":" + maxId);
+                saveProfile(account, uid, p);
+            });
+        });
+    }
+
+    private static long[] readDelayValues(String stored) {
+        long[] v = new long[3];
+        if (!TextUtils.isEmpty(stored)) {
+            String[] parts = stored.split(":");
+            for (int i = 0; i < Math.min(3, parts.length); i++) {
+                try {
+                    v[i] = Long.parseLong(parts[i]);
+                } catch (NumberFormatException ignore) {
+                }
+            }
+        }
+        return v;
+    }
+
+    // {number of reads measured, average seconds} (all time). Result on the UI thread.
+    public static void readDelay(int account, long uid, Callback<int[]> callback) {
+        queue.postRunnable(() -> {
+            long[] v = readDelayValues(profile(account, uid).get(KEY_READ_DELAY));
+            final int[] result = {(int) v[0], v[0] > 0 ? (int) (v[1] / v[0]) : -1};
+            AndroidUtilities.runOnUIThread(() -> callback.run(result));
+        });
+    }
+
+    // -- profile photos, for the profile history --
+
+    // Small copy of a profile photo: files/veyra_avatars/hist_<account>_<uid>_<photo id>.jpg.
+    public static File photoFile(int account, long uid, long photoId) {
+        return new File(VeyraDeletedAccounts.avatarsDir(), "hist_" + account + "_" + uid + "_" + photoId + ".jpg");
+    }
+
+    // Photos saved from a downloaded avatar; a copy made from the blurred thumbnail is replaced later.
+    private static final java.util.Set<String> goodPhotos = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+    // A blurred thumbnail is a few hundred bytes; a downloaded avatar is larger.
+    private static final int STRIPPED_MAX_SIZE = 3000;
+
+    private static void snapshotPhoto(int account, long uid, TLRPC.UserProfilePhoto photo) {
+        if (photo == null || photo.photo_id == 0 || photo.personal || !VeyraUIConfig.actionLogProfile) {
+            return;
+        }
+        final String key = account + "_" + uid + "_" + photo.photo_id;
+        if (goodPhotos.contains(key)) {
+            return;
+        }
+        Utilities.globalQueue.postRunnable(() -> {
+            File target = photoFile(account, uid, photo.photo_id);
+            if (target.exists() && target.length() > STRIPPED_MAX_SIZE) {
+                goodPhotos.add(key);
+                return;
+            }
+            String saved = VeyraDeletedAccounts.savePhoto(account, photo, target, false);
+            if (saved != null) {
+                goodPhotos.add(key);
+            } else if (!target.exists()) {
+                VeyraDeletedAccounts.savePhoto(account, photo, target, true);
+            }
+        });
+    }
+
+    private static void deletePhotos(int account, long uid) {
+        Utilities.globalQueue.postRunnable(() -> {
+            String prefix = uid == 0 ? "hist_" + account + "_" : "hist_" + account + "_" + uid + "_";
+            File[] files = VeyraDeletedAccounts.avatarsDir().listFiles();
+            if (files == null) {
+                return;
+            }
+            for (File f : files) {
+                if (f.getName().startsWith(prefix)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+            goodPhotos.clear();
+        });
+    }
+
     // MessagesController, storage queue: messages are about to be marked deleted by an update.
     // dialogId is 0 when Telegram didn't say which private chat or basic group they belong to.
     public static void onMessagesDeleted(int account, long dialogId, List<Integer> ids) {
-        if (!isEnabled() || ids == null || ids.isEmpty() || dialogId < 0) {
+        if (!isEnabled() || !VeyraUIConfig.actionLogMessages || ids == null || ids.isEmpty() || dialogId < 0) {
             return;
         }
         HashMap<Long, ArrayList<TLRPC.Message>> byUser = new HashMap<>();
@@ -412,7 +767,7 @@ public final class VeyraActionLog {
 
     // An incoming message changed its text (live edit update or a reload of history).
     public static void onMessageEdited(int account, long dialogId, int mid, String oldText, String newText) {
-        if (!isEnabled() || dialogId <= 0 || TextUtils.equals(oldText, newText) || !isLoggableUserId(account, dialogId)) {
+        if (!isEnabled() || !VeyraUIConfig.actionLogMessages || dialogId <= 0 || TextUtils.equals(oldText, newText) || !isLoggableUserId(account, dialogId)) {
             return;
         }
         final String o = trim(oldText);
@@ -430,7 +785,7 @@ public final class VeyraActionLog {
     // MessagesStorage.updateMessageReactions, storage queue. In a private chat every reaction that
     // isn't yours ("chosen") is the other person's.
     public static void onReactionsChanged(int account, long dialogId, int mid, TLRPC.MessageReactions before, TLRPC.MessageReactions after) {
-        if (!isEnabled() || dialogId <= 0 || before == null || !isLoggableUserId(account, dialogId)) {
+        if (!isEnabled() || !VeyraUIConfig.actionLogReactions || dialogId <= 0 || before == null || !isLoggableUserId(account, dialogId)) {
             return;
         }
         HashSet<String> was = peerReactions(before);
@@ -521,6 +876,7 @@ public final class VeyraActionLog {
                 }
                 return null;
             });
+            deletePhotos(account, uid);
             notifyChanged(account, uid);
             if (done != null) AndroidUtilities.runOnUIThread(done);
         });
@@ -550,6 +906,22 @@ public final class VeyraActionLog {
 
     // Accounts whose old read entries were already removed in this process.
     private static final boolean[] readsPurged = new boolean[UserConfig.MAX_ACCOUNT_COUNT];
+    // When old entries were last deleted for the retention period, per account (uptime ms; 0 = not yet).
+    private static final long[] retentionCheckedAt = new long[UserConfig.MAX_ACCOUNT_COUNT];
+    private static final long RETENTION_CHECK_INTERVAL = 6 * 60 * 60 * 1000L;
+
+    // The retention setting changed: apply it now to every account that has a log open.
+    public static void applyRetention() {
+        queue.postRunnable(() -> {
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                retentionCheckedAt[a] = 0;
+                if (UserConfig.getInstance(a).isClientActivated()) {
+                    run(a, db -> null);
+                    notifyChanged(a, 0);
+                }
+            }
+        });
+    }
 
     private static <T> T run(int account, DbTask<T> task) {
         return VeyraDatabase.getInstance(account).runLocked(db -> {
@@ -559,6 +931,15 @@ public final class VeyraActionLog {
                     readsPurged[account] = true;
                     db.executeFast("DELETE FROM veyra_action_log WHERE type = " + TYPE_READ).stepThis().dispose();
                     db.executeFast("DELETE FROM veyra_action_profile WHERE type = " + TYPE_READ).stepThis().dispose();
+                }
+                long uptime = android.os.SystemClock.elapsedRealtime();
+                if (retentionCheckedAt[account] == 0 || uptime - retentionCheckedAt[account] > RETENTION_CHECK_INTERVAL) {
+                    retentionCheckedAt[account] = uptime;
+                    int days = VeyraUIConfig.actionLogRetentionDays;
+                    if (days > 0) {
+                        int limit = (int) (System.currentTimeMillis() / 1000) - days * 86400;
+                        db.executeFast("DELETE FROM veyra_action_log WHERE date < " + limit).stepThis().dispose();
+                    }
                 }
                 return task.run(db);
             } catch (Throwable t) {
@@ -571,7 +952,7 @@ public final class VeyraActionLog {
     private static int insertsSincePrune;
 
     private static void insert(int account, long uid, int date, int type, int mid, String oldValue, String newValue, int extra, boolean merge) {
-        if (!isEnabled()) {
+        if (!isEnabled() || !isTypeEnabled(type)) {
             return;
         }
         run(account, db -> {
@@ -707,7 +1088,8 @@ public final class VeyraActionLog {
         return p;
     }
 
-    // Logs a change of one profile value. The first value ever seen is only remembered.
+    // Logs a change of one profile value. The first value ever seen is only remembered. With the
+    // category off the value is still kept up to date, so turning it on doesn't log old changes.
     private static boolean compare(int account, long uid, Profile p, int type, String value) {
         String v = value == null ? "" : value;
         String old = p.get(type);
