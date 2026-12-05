@@ -112,7 +112,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                 () -> presentFragment(new VeyraIncludedChatsActivity(scopeId))
         ));
         r.add(VeyraSettingsRow.info(limit
-                ? "Rules apply from top to bottom: chats you change by hand, then folders, then chat types. You can also change one chat from its ⋮ menu > Veyra in This Chat."
+                ? "Order: chats changed by hand, then folders, then chat types. To change one chat, open it > ⋮ > Veyra in This Chat."
                 : "Turn on Limit Scope to choose chat types and folders. Chats you turn off by hand in Included Chats stay off."));
 
         int threshold = scope.effectiveThreshold(currentAccount);
@@ -130,19 +130,19 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         }
 
         r.add(VeyraSettingsRow.header("Private Groups"));
-        r.add(opt("Private Groups", "Joined by invite link, no public @username", VeyraScope.OPT_PRIVATE_GROUPS, true, true));
+        r.add(opt("Private Groups", "No public @username", VeyraScope.OPT_PRIVATE_GROUPS, true, true));
         r.add(subOpt("Small Groups", small, VeyraScope.OPT_PRIVATE_GROUPS_SMALL, VeyraScope.OPT_PRIVATE_GROUPS, true));
         r.add(subOpt("Large Groups", large, VeyraScope.OPT_PRIVATE_GROUPS_LARGE, VeyraScope.OPT_PRIVATE_GROUPS, false));
         r.add(VeyraSettingsRow.shadow());
 
         r.add(VeyraSettingsRow.header("Public Groups"));
-        r.add(opt("Public Groups", "Anyone can find and join them by @username", VeyraScope.OPT_PUBLIC_GROUPS, true, true));
+        r.add(opt("Public Groups", "Have a public @username", VeyraScope.OPT_PUBLIC_GROUPS, true, true));
         r.add(subOpt("Small Groups", small, VeyraScope.OPT_PUBLIC_GROUPS_SMALL, VeyraScope.OPT_PUBLIC_GROUPS, true));
         r.add(subOpt("Large Groups", large, VeyraScope.OPT_PUBLIC_GROUPS_LARGE, VeyraScope.OPT_PUBLIC_GROUPS, false));
         r.add(VeyraSettingsRow.shadow());
 
         r.add(VeyraSettingsRow.header("All Groups"));
-        r.add(opt("Skip Groups I Manage", "Leave out groups where you're the owner or an admin", VeyraScope.OPT_SKIP_GROUPS_OWN_ADMIN, false, true));
+        r.add(opt("Skip Groups I Manage", "Groups you own or admin", VeyraScope.OPT_SKIP_GROUPS_OWN_ADMIN, false, true));
         r.add(VeyraSettingsRow.detail(
                 "Large Group Limit",
                 () -> {
@@ -152,13 +152,13 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                 false,
                 this::showThresholdPicker
         ).enabledWhen(() -> scope.isLimitEnabled(currentAccount)));
-        r.add(VeyraSettingsRow.info("By default a group is large when Telegram no longer shows who has seen a message in it."));
+        r.add(VeyraSettingsRow.info("By default, a group is large once Telegram stops showing who read a message."));
 
         if (!scope.isLocked(VeyraScope.OPT_PRIVATE) || !scope.isLocked(VeyraScope.OPT_PRIVATE_CHANNELS)) {
             r.add(VeyraSettingsRow.header("Channels"));
-            r.add(opt("Private Channels", "Channels without a public link", VeyraScope.OPT_PRIVATE_CHANNELS, false, true));
-            r.add(opt("Public Channels", "Channels with a public @username link", VeyraScope.OPT_PUBLIC_CHANNELS, false, true));
-            r.add(opt("Skip Channels I Manage", "Leave out channels where you're the owner or an admin", VeyraScope.OPT_SKIP_CHANNELS_OWN_ADMIN, false, false));
+            r.add(opt("Private Channels", "No public @username", VeyraScope.OPT_PRIVATE_CHANNELS, false, true));
+            r.add(opt("Public Channels", "Have a public @username", VeyraScope.OPT_PUBLIC_CHANNELS, false, true));
+            r.add(opt("Skip Channels I Manage", "Channels you own or admin", VeyraScope.OPT_SKIP_CHANNELS_OWN_ADMIN, false, false));
             r.add(VeyraSettingsRow.shadow());
         }
 
