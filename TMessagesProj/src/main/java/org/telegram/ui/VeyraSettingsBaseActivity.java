@@ -31,6 +31,7 @@ import org.telegram.ui.Cells.ShadowSectionCell;
 import org.telegram.ui.Cells.TextCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextDetailSettingsCell;
+import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
@@ -148,6 +149,10 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
         return fragmentView;
     }
 
+    private static boolean isSectionBreak(VeyraSettingsRow row) {
+        return row.type == VeyraSettingsRow.Type.HEADER || row.type == VeyraSettingsRow.Type.SHADOW || row.type == VeyraSettingsRow.Type.INFO;
+    }
+
     protected class RowAdapter extends RecyclerListView.SelectionAdapter {
 
         private final Context mContext;
@@ -204,6 +209,12 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                 case 7:
                     view = new TabsCell(mContext);
                     break;
+                case 8: {
+                    TextInfoPrivacyCell infoCell = new TextInfoPrivacyCell(mContext);
+                    infoCell.setBackgroundColor(0);
+                    view = infoCell;
+                    break;
+                }
                 default:
                     view = new ShadowSectionCell(mContext);
                     break;
@@ -218,9 +229,11 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
             }
             VeyraSettingsRow row = rows.get(position);
 
-            if (row.type != VeyraSettingsRow.Type.HEADER && row.type != VeyraSettingsRow.Type.SHADOW) {
-                boolean isTop = (position == 0 || rows.get(position - 1).type == VeyraSettingsRow.Type.HEADER || rows.get(position - 1).type == VeyraSettingsRow.Type.SHADOW);
-                boolean isBottom = (position == rows.size() - 1 || rows.get(position + 1).type == VeyraSettingsRow.Type.HEADER || rows.get(position + 1).type == VeyraSettingsRow.Type.SHADOW);
+            if (row.type == VeyraSettingsRow.Type.INFO) {
+                ((TextInfoPrivacyCell) holder.itemView).setText(row.title);
+            } else if (row.type != VeyraSettingsRow.Type.HEADER && row.type != VeyraSettingsRow.Type.SHADOW) {
+                boolean isTop = (position == 0 || isSectionBreak(rows.get(position - 1)));
+                boolean isBottom = (position == rows.size() - 1 || isSectionBreak(rows.get(position + 1)));
 
                 int topRad = isTop ? 14 : 0;
                 int bottomRad = isBottom ? 14 : 0;
@@ -317,6 +330,8 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                     return 6;
                 case TABS:
                     return 7;
+                case INFO:
+                    return 8;
                 default:
                     return 0;
             }
@@ -373,6 +388,14 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
             tabsView.selectTabWithId(row.selectedTab, 1f);
         }
 
+        // Moves the selection without a tab click, e.g. when the screen switches tabs itself.
+        public void select(int id) {
+            if (row != null) {
+                row.selectedTab = id;
+            }
+            tabsView.selectTabWithId(id, 1f);
+        }
+
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(48), MeasureSpec.EXACTLY));
@@ -405,12 +428,19 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
             titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
             titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
             titleView.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
+            titleView.setSingleLine(true);
+            titleView.setEllipsize(TextUtils.TruncateAt.END);
             textLayout.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             subtitleView = new TextView(context);
             subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             subtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
             subtitleView.setVisibility(GONE);
+            // Long subtitles (narrow screens, live values like sizes) wrap to a second line at most and the
+            // row grows with them, instead of running past the row's fixed height.
+            subtitleView.setMaxLines(2);
+            subtitleView.setEllipsize(TextUtils.TruncateAt.END);
+            subtitleView.setLineSpacing(AndroidUtilities.dp(1), 1f);
             textLayout.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
             if (LocaleController.isRTL) {
@@ -452,10 +482,12 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            super.onMeasure(
-                    MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(subtitleView.getVisibility() == VISIBLE ? 58 : 50), MeasureSpec.EXACTLY)
-            );
+            int width = MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY);
+            int minHeight = AndroidUtilities.dp(subtitleView.getVisibility() == VISIBLE ? 58 : 50);
+            super.onMeasure(width, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            // At least the usual height; taller when the subtitle needs two lines (texts keep 10dp above and below).
+            int height = Math.max(minHeight, getMeasuredHeight() + AndroidUtilities.dp(20));
+            super.onMeasure(width, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
         }
 
         // Same as Telegram's cells: icon, texts and arrow at 50%, background untouched.

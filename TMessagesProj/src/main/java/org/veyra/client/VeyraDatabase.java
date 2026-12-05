@@ -299,7 +299,11 @@ public final class VeyraDatabase {
             if (cursor != null) cursor.dispose();
         }
         if (totalChecked > 0 && !hasLiveMessage) {
+            boolean known = isPeerDeletedChatInDb(did);
             saveDeletedChat(did);
+            if (!known && org.telegram.messenger.DialogObject.isUserDialog(did)) {
+                VeyraActionLog.onChatWiped(account, did);
+            }
         }
     }
 
@@ -662,6 +666,21 @@ public final class VeyraDatabase {
         return database;
     }
 
+    // Runs task with the open database under the lock, creating the file if needed (action log).
+    public <T> T runLocked(java.util.function.Function<SQLiteDatabase, T> task) {
+        synchronized (lock) {
+            if (database == null) {
+                try {
+                    init(null);
+                } catch (Throwable ignored) {}
+            }
+            if (database == null) {
+                return null;
+            }
+            return task.apply(database);
+        }
+    }
+
     public ArrayList<Integer> getDeletedMessagesForDialog(long uid) {
         ArrayList<Integer> result = new ArrayList<>();
         synchronized (lock) {
@@ -898,6 +917,12 @@ public final class VeyraDatabase {
                     database.executeFast("DELETE FROM veyra_deleted_index").stepThis().dispose();
                     database.executeFast("DELETE FROM veyra_deleted_messages").stepThis().dispose();
                     database.executeFast("DELETE FROM veyra_deleted_chats").stepThis().dispose();
+                    try {
+                        database.executeFast("DELETE FROM veyra_action_log").stepThis().dispose();
+                        database.executeFast("DELETE FROM veyra_action_profile").stepThis().dispose();
+                    } catch (Throwable ignore) {
+                        // action log tables not created yet
+                    }
                     database.executeFast("PRAGMA journal_size_limit = 0").stepThis().dispose();
                     database.executeFast("VACUUM").stepThis().dispose();
                     database.executeFast("PRAGMA wal_checkpoint(TRUNCATE)").stepThis().dispose();
@@ -917,6 +942,7 @@ public final class VeyraDatabase {
             }
         }
         deleteCollectedFiles(filesToDelete);
+        VeyraActionLog.resetCache(currentAccount);
     }
 
     public static final class StorageStats {

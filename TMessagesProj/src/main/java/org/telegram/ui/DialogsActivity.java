@@ -6316,7 +6316,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         checkActiveGiftAuctionsHintCellVisibility();
     }
 
-    // Veyra: pending secret chat requests, shown only while auto-accept is off.
+    // Veyra: pending secret chat requests: held while auto-accept is off, or put back after an accept failed.
     private void checkSecretChatRequestHintCellVisibility() {
         if (fragmentView == null || topPanelLayout == null) {
             return;
@@ -6324,7 +6324,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         final boolean isVisible = !isInPreviewMode()
             && folderId == 0 && communityId == 0 && initialDialogsType == DIALOGS_TYPE_DEFAULT
-            && !SharedConfig.autoAcceptSecretChats
             && org.veyra.client.VeyraSecretChatRequests.getInstance(currentAccount).hasRequests()
             && (rightSlidingDialogContainer == null || !rightSlidingDialogContainer.hasFragment())
             && !animatorSearchVisible.getValue();

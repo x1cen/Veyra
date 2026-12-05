@@ -593,6 +593,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
     private boolean drawNameLock;
     private int nameMuteLeft;
     private int nameMutedIconLeft;
+    private android.graphics.drawable.Drawable veyraIcon; // Veyra: deleted-account mark after the mute icon (VeyraChatBadges)
     private int nameLockLeft;
     private int nameLockTop;
 
@@ -2435,6 +2436,14 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             nameAdditionalsForChannelSubscriber += w;
             if (LocaleController.isRTL) {
                 nameLeft += w;
+            }
+        }
+        // Veyra: room for the deleted-account mark that follows the mute icon on the name line
+        veyraIcon = dialogsType == 2 ? null : org.veyra.client.VeyraChatBadges.listIcon(currentAccount, currentDialogId, Theme.getColor(Theme.key_text_RedRegular, resourcesProvider));
+        if (veyraIcon != null) {
+            nameWidth -= org.veyra.client.VeyraChatBadges.listIconWidth();
+            if (LocaleController.isRTL) {
+                nameLeft += org.veyra.client.VeyraChatBadges.listIconWidth();
             }
         }
         if (drawBotVerified) {
@@ -4608,6 +4617,24 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 final ScamDrawable scamDrawable = getScamDrawable(drawScam);
                 setDrawableBounds(scamDrawable, nameMuteLeft, y);
                 scamDrawable.draw(canvas);
+            }
+            if (veyraIcon != null) {
+                // Veyra: deleted-account mark right after whatever ends the name line (mute icon first), on the mute icon's line
+                boolean muteShown = dialogsType != 2 && (drawMuted || dialogMutedProgress > 0) && !drawVerified && (drawScam == 0 || drawScam == DRAW_SCAM_SPAM);
+                android.graphics.Rect end = muteShown ? Theme.dialogs_muteDrawable.getBounds() : drawVerified ? Theme.dialogs_verifiedDrawable.getBounds() : drawScam != 0 ? getScamDrawable(drawScam).getBounds() : null;
+                float edge;
+                if (end != null) {
+                    edge = LocaleController.isRTL ? end.left : end.right;
+                } else if (drawPremium) {
+                    edge = LocaleController.isRTL ? nameMuteLeft - dp(2) : nameMuteLeft + dp(20);
+                } else {
+                    edge = LocaleController.isRTL ? nameMuteLeft + dp(6) + Theme.dialogs_muteDrawable.getIntrinsicWidth() : nameMuteLeft - dp(6);
+                }
+                float veyraY = dp(SharedConfig.useThreeLinesLayout ? 13.5f : 17.5f);
+                if ((!(useForceThreeLines || SharedConfig.useThreeLinesLayout) || isForumCell()) && hasTags()) {
+                    veyraY -= dp(isForumCell() ? 8 : 9);
+                }
+                org.veyra.client.VeyraChatBadges.drawListIcon(canvas, veyraIcon, LocaleController.isRTL, edge, veyraY + Theme.dialogs_muteDrawable.getIntrinsicHeight() / 2f);
             }
 
             if (drawReorder || reorderIconProgress != 0) {

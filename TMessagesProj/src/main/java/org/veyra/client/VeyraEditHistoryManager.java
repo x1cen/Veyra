@@ -184,6 +184,19 @@ public final class VeyraEditHistoryManager {
         return helper;
     }
 
+    // Database backup (VeyraDatabaseBackup) reads and merges rows through this connection.
+    public static SQLiteDatabase getWritableDatabase(int account) {
+        return getHelper(account).getWritableDatabase();
+    }
+
+    public static String editTableName() {
+        return TABLE_NAME;
+    }
+
+    public static String reactionTableName() {
+        return REACTION_TABLE_NAME;
+    }
+
     private static synchronized DBHelper getHelper() {
         return getHelper(legacyAccount());
     }
