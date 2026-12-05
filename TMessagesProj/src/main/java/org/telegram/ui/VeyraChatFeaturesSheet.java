@@ -25,8 +25,8 @@ import java.util.ArrayList;
 // Veyra: "Veyra in This Chat" from the chat's ⋮ menu.
 // - Features: turns each enabled scoped feature on or off for the open chat only (the same per-chat
 //   override Included Chats stores); names match the Veyra settings.
-// - This Chat: shortcuts to what Veyra keeps about the chat (its deleted messages, the person's Action
-//   Log and Watch, the Group Action Log).
+// - This Chat: Watch This Person and the chat's deleted messages. The Action Log and the Group Action
+//   Log open from the clock icon in the profile, not from here.
 public final class VeyraChatFeaturesSheet {
 
     private VeyraChatFeaturesSheet() {
@@ -68,13 +68,9 @@ public final class VeyraChatFeaturesSheet {
         return VeyraUIConfig.actionLogEnabled && dialogId > 0 && VeyraActionLogActivity.isAvailable(account, dialogId, false);
     }
 
-    private static boolean hasGroupLog(int account, long dialogId) {
-        return dialogId < 0 && VeyraGroupLogActivity.isAvailable(account, -dialogId);
-    }
-
     public static boolean isAvailable(int account, long dialogId) {
         return dialogId != 0 && (!items(account, dialogId).isEmpty() || VeyraUIConfig.antiDeleteEnabled
-                || hasActionLog(account, dialogId) || hasGroupLog(account, dialogId));
+                || hasActionLog(account, dialogId));
     }
 
     private static String state(VeyraScope scope, int account, long dialogId) {
@@ -106,9 +102,8 @@ public final class VeyraChatFeaturesSheet {
         final Theme.ResourcesProvider rp = fragment.getResourceProvider();
         ArrayList<Item> list = items(account, dialogId);
         final boolean actionLog = hasActionLog(account, dialogId);
-        final boolean groupLog = hasGroupLog(account, dialogId);
         final boolean deleted = VeyraUIConfig.antiDeleteEnabled;
-        if (list.isEmpty() && !actionLog && !groupLog && !deleted) {
+        if (list.isEmpty() && !actionLog && !deleted) {
             return;
         }
         final AlertDialog[] dialogRef = new AlertDialog[1];
@@ -116,7 +111,7 @@ public final class VeyraChatFeaturesSheet {
         layout.setOrientation(LinearLayout.VERTICAL);
 
         if (!list.isEmpty()) {
-            if (actionLog || groupLog || deleted) {
+            if (actionLog || deleted) {
                 addHeader(context, rp, layout, "Features");
             }
             for (int i = 0; i < list.size(); i++) {
@@ -139,25 +134,19 @@ public final class VeyraChatFeaturesSheet {
             }
         }
 
-        if (actionLog || groupLog || deleted) {
+        if (actionLog || deleted) {
             addHeader(context, rp, layout, "This Chat");
             if (actionLog) {
                 final TextCheckCell watch = new TextCheckCell(context, rp);
                 watch.setBackground(Theme.getSelectorDrawable(false));
                 watch.setTextAndValueAndCheck("Watch This Person", watchState(account, dialogId),
-                        VeyraActionWatch.isWatched(account, dialogId), true, true);
+                        VeyraActionWatch.isWatched(account, dialogId), true, deleted);
                 watch.setOnClickListener(v -> {
                     boolean value = !VeyraActionWatch.isWatched(account, dialogId);
                     VeyraActionWatch.setWatched(account, dialogId, value);
-                    watch.setTextAndValueAndCheck("Watch This Person", watchState(account, dialogId), value, true, true);
+                    watch.setTextAndValueAndCheck("Watch This Person", watchState(account, dialogId), value, true, deleted);
                 });
                 layout.addView(watch, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-                addLink(context, rp, layout, "Action Log", R.drawable.msg_recent, groupLog || deleted, dialogRef,
-                        () -> fragment.presentFragment(new VeyraActionLogActivity(dialogId)));
-            }
-            if (groupLog) {
-                addLink(context, rp, layout, "Group Action Log", R.drawable.msg_recent, deleted, dialogRef,
-                        () -> fragment.presentFragment(new VeyraGroupLogActivity(dialogId)));
             }
             if (deleted) {
                 addLink(context, rp, layout, "Deleted Messages in This Chat", R.drawable.msg_delete, false, dialogRef,

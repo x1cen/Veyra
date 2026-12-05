@@ -63,6 +63,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
     private static final int MENU_SCOPE = 6;
     private static final int MENU_CLEAR_LOG = 7;
     private static final int MENU_ALL_GROUPS = 8;
+    private static final int MENU_LOG_THIS = 9;
 
     private static final int RANGE_ALL = 0;
     private static final int RANGE_TODAY = 1;
@@ -91,22 +92,27 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
 
     private ListAdapter adapter;
     private EmptyTextProgressView emptyView;
+    private org.telegram.ui.ActionBar.ActionBarMenuSubItem logThisItem;
+
+    private void updateLogThisItem() {
+        if (logThisItem != null) {
+            logThisItem.setText(VeyraGroupLog.isInScope(currentAccount, gid) ? "Stop Logging This Group" : "Log This Group");
+        }
+    }
 
     // gid: the group's dialog id (negative), or 0 for every group.
     public VeyraGroupLogActivity(long gid) {
         this.gid = gid;
     }
 
-    // Clock icon in a group's profile: the log is on and the group is one it covers (or has entries).
+    // Clock icon in a group's profile, as in a person's profile: every group (not channels) while the
+    // Group Action Log is on. A group outside the scope opens to an empty log with "Log This Group".
     public static boolean isAvailable(int account, long chatId) {
         if (!VeyraGroupLog.isEnabled() || chatId == 0) {
             return false;
         }
         TLRPC.Chat chat = org.telegram.messenger.MessagesController.getInstance(account).getChat(chatId);
-        if (chat == null || ChatObject.isChannelAndNotMegaGroup(chat)) {
-            return false;
-        }
-        return VeyraGroupLog.isInScope(account, -chatId);
+        return chat != null && !ChatObject.isChannelAndNotMegaGroup(chat) && !VeyraScope.GROUP_LOG.isLockedType(account, -chatId);
     }
 
     @Override
@@ -297,6 +303,8 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                 boolean filtered = query != null || filterPerson != 0 || rangePreset != RANGE_ALL || currentTab != VeyraGroupLog.GROUP_ALL;
                 emptyView.setText(filtered ? "Nothing found." : !VeyraGroupLog.isEnabled()
                         ? "Group Action Log is off.\nTurn it on in Settings > Veyra > Message History."
+                        : gid != 0 && !VeyraGroupLog.isInScope(currentAccount, gid)
+                        ? "This group isn't logged.\nTurn it on in \u22ee > Log This Group."
                         : "Nothing logged yet.\nJoins, leaves, renames, pins, deleted and edited messages show up here.");
             }
         }
@@ -451,6 +459,13 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                     presentFragment(new VeyraScopeSettingsActivity(VeyraScope.SCOPE_GROUP_LOG));
                 } else if (id == MENU_CLEAR_LOG) {
                     confirmClear();
+                } else if (id == MENU_LOG_THIS) {
+                    boolean on = !VeyraGroupLog.isInScope(currentAccount, gid);
+                    VeyraScope.GROUP_LOG.setIncluded(currentAccount, gid, on);
+                    updateLogThisItem();
+                    rebuild();
+                    BulletinFactory.of(VeyraGroupLogActivity.this).createSimpleBulletin(R.raw.contact_check,
+                            on ? "This group is logged from now on" : "This group is no longer logged").show();
                 } else if (id == MENU_ALL_GROUPS) {
                     presentFragment(new VeyraGroupLogActivity(0));
                 }
@@ -477,6 +492,8 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         other.addSubItem(MENU_BY_PERSON, R.drawable.msg_openprofile, "Filter by Person");
         other.addSubItem(MENU_CLEAR_FILTERS, R.drawable.msg_clear, "Clear Filters");
         if (gid != 0) {
+            logThisItem = other.addSubItem(MENU_LOG_THIS, R.drawable.msg_recent, "Log This Group");
+            updateLogThisItem();
             other.addSubItem(MENU_ALL_GROUPS, R.drawable.msg_groups, "All Groups");
         }
         other.addSubItem(MENU_SCOPE, R.drawable.msg_settings, "Groups to Log");
