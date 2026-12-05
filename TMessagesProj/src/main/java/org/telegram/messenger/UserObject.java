@@ -77,6 +77,8 @@ public class UserObject {
     @NonNull
     public static String getUserName(TLRPC.User user) {
         if (user == null || isDeleted(user)) {
+            String veyraName = org.veyra.client.VeyraDeletedAccounts.nameOf(user); // Veyra: keep the name of a deleted account
+            if (veyraName != null) return veyraName;
             return LocaleController.getString(R.string.HiddenName);
         }
         String name = AndroidUtilities.removeRTL(AndroidUtilities.removeDiacritics(ContactsController.formatName(user.first_name, user.last_name)));
@@ -87,6 +89,8 @@ public class UserObject {
         if (user == null) {
             return null;
         }
+        String veyraUsername = user.deleted ? org.veyra.client.VeyraDeletedAccounts.usernameOf(user) : null; // Veyra: keep the username of a deleted account
+        if (veyraUsername != null) return veyraUsername;
         if (!TextUtils.isEmpty(user.username)) {
             return user.username;
         }
@@ -129,6 +133,8 @@ public class UserObject {
 
     public static String getFirstName(TLRPC.User user, boolean allowShort) {
         if (user == null || isDeleted(user)) {
+            String veyraName = org.veyra.client.VeyraDeletedAccounts.nameOf(user); // Veyra: keep the name of a deleted account
+            if (veyraName != null) return veyraName;
             return "DELETED";
         }
         String name = user.first_name;

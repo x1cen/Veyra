@@ -290,6 +290,11 @@ public class SecretChatHelper extends BaseController {
         if (user != null && getMessagesController().getUser(user.id) == null) {
             getMessagesController().putUser(user, true);
         }
+        if (getMessagesController().dialogs_dict.get(dialog_id) != null) {
+            // Accepted before and the key exchange failed: the dialog exists, only retry the exchange.
+            acceptSecretChat(newChat);
+            return;
+        }
         TLRPC.Dialog dialog = new TLRPC.TL_dialog();
         dialog.id = dialog_id;
         dialog.folder_id = newChat.folder_id;
@@ -2025,10 +2030,13 @@ public class SecretChatHelper extends BaseController {
                             getNotificationCenter().postNotificationName(NotificationCenter.encryptedChatUpdated, newChat);
                             sendNotifyLayerMessage(newChat, null);
                         });
+                    } else {
+                        org.veyra.client.VeyraSecretChatRequests.onAcceptFailed(currentAccount, encryptedChat, error1); // Veyra: offer the request again, or mark it discarded
                     }
                 }, ConnectionsManager.RequestFlagInvokeAfter);
             } else {
                 acceptingChats.remove(encryptedChat.id);
+                org.veyra.client.VeyraSecretChatRequests.onAcceptFailed(currentAccount, encryptedChat, error); // Veyra: offer the request again, or mark it discarded
             }
         });
     }

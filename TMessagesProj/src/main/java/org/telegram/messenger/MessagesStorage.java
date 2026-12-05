@@ -5353,10 +5353,11 @@ public class MessagesStorage extends BaseController {
                     org.veyra.client.VeyraAntiDelete.clearDialog(currentAccount, did);
                     org.veyra.client.VeyraEditHistoryManager.clearDialog(currentAccount, did);
                     if (messagesOnly == 0) {
-                        org.veyra.client.VeyraScope.GHOST_READ.remove(did);
-                        org.veyra.client.VeyraScope.ANTI_DELETE.remove(did);
-                        org.veyra.client.VeyraScope.HISTORY.remove(did);
-                        org.veyra.client.VeyraScope.REACTIONS.remove(did);
+                        org.veyra.client.VeyraScope.GHOST_READ.remove(currentAccount, did);
+                        org.veyra.client.VeyraScope.ANTI_DELETE.remove(currentAccount, did);
+                        org.veyra.client.VeyraScope.HISTORY.remove(currentAccount, did);
+                        org.veyra.client.VeyraScope.REACTIONS.remove(currentAccount, did);
+                        org.veyra.client.VeyraDeletedAccounts.onDialogDeleted(currentAccount, did); // Veyra: a deleted account's chat takes its Action Log and remembered profile with it
                     }
                 } catch (Throwable ignored) {}
             } catch (Exception e) {
@@ -6235,6 +6236,7 @@ public class MessagesStorage extends BaseController {
                 }
                 // Veyra: log reactions that were removed (stored state vs. the new one)
                 org.veyra.client.VeyraEditHistoryManager.logReactionsChange(currentAccount, dialogId, msgId, pastReactions, reactions);
+                org.veyra.client.VeyraActionLog.onReactionsChanged(currentAccount, dialogId, msgId, pastReactions, reactions); // Veyra: Action Log
             } catch (Exception e) {
                 checkSQLException(e);
             } finally {
@@ -12886,7 +12888,7 @@ public class MessagesStorage extends BaseController {
     // Compare every incoming edited message with the stored copy and keep the previous text in the edit log.
     // VeyraEditHistoryManager.logEdit ignores a text that was already logged, so the live update path can't double up.
     private void logEditsFromStoredMessages(ArrayList<TLRPC.Message> messages) {
-        if (messages == null || messages.isEmpty() || !org.veyra.client.VeyraUIConfig.editHistoryEnabled) {
+        if (messages == null || messages.isEmpty() || !org.veyra.client.VeyraUIConfig.editHistoryEnabled && !org.veyra.client.VeyraActionLog.isEnabled()) {
             return;
         }
         for (int i = 0, N = messages.size(); i < N; i++) {
@@ -12905,6 +12907,7 @@ public class MessagesStorage extends BaseController {
                     continue;
                 }
                 org.veyra.client.VeyraEditHistoryManager.logEdit(currentAccount, did, message.id, old.edit_date > 0 ? old.edit_date : old.date, old.message, old);
+                org.veyra.client.VeyraActionLog.onMessageEdited(currentAccount, did, message.id, old.message, message.message); // Veyra: Action Log
             } catch (Throwable e) {
                 FileLog.e(e);
             }

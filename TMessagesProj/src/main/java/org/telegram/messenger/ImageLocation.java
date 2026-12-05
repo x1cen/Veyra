@@ -165,6 +165,10 @@ public class ImageLocation {
     }
 
     public static ImageLocation getForUser(int currentAccount, TLRPC.User user, int type) {
+        if (user != null && user.deleted) {
+            ImageLocation veyraPhoto = org.veyra.client.VeyraDeletedAccounts.avatarLocation(user, type); // Veyra: last photo of a deleted account
+            if (veyraPhoto != null) return veyraPhoto;
+        }
         if (user == null || user.photo == null) {
             return null;
         }

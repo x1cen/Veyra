@@ -212,9 +212,27 @@ public class VeyraUpdater {
     }
 
     public void setBetaChannel(boolean value) {
+        if (betaChannel == value) {
+            return;
+        }
         betaChannel = value;
         lastCheck = 0;
+        boolean dropped = false;
+        if (!value && version != null && prerelease) {
+            // A beta build found earlier is no longer on offer: drop it now (and stop its download)
+            // so the update button goes away without waiting for the next check.
+            if (downloading) {
+                cancelRequested = true;
+            }
+            clearPending();
+            dropped = true;
+        }
         save();
+        if (dropped) {
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateAvailable);
+        }
+        // Look again on the new channel; the callback keeps the update sheet from popping up over settings.
+        checkForUpdate(true, () -> {});
     }
 
     // ---- versions ----
@@ -414,12 +432,17 @@ public class VeyraUpdater {
             }
             final Release result = best;
             final boolean success = ok;
-            AndroidUtilities.runOnUIThread(() -> onChecked(result, success));
+            AndroidUtilities.runOnUIThread(() -> onChecked(result, success, beta));
         }, "VeyraUpdateCheck").start();
     }
 
-    private void onChecked(Release release, boolean success) {
+    private void onChecked(Release release, boolean success, boolean beta) {
         checking = false;
+        if (beta != betaChannel) {
+            // The channel changed while this check ran: its result is for the other channel.
+            checkForUpdate(true, null);
+            return;
+        }
         lastCheckFailed = !success;
         final String oldKey = version + "#" + build;
         if (success) {

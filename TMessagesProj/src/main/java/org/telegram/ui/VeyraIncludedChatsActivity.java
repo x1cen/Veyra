@@ -2,6 +2,7 @@ package org.telegram.ui;
 
 import android.content.Context;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -33,24 +34,36 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 
-// Veyra: single Included Chats list for one VeyraScope. Every chat is ticked from Chat Types
-// (and Skip Own/Admin) by default; tapping a chat flips it and stores a manual override for
-// that chat only. The action-bar sync button drops all overrides so the list matches Chat
-// Types again.
+// Veyra: Included Chats for one VeyraScope. Every chat is ticked by the scope rules (Chat Types,
+// folders); tapping a chat flips it and stores a manual change for that chat only. Tabs narrow
+// the list by chat type, "Changed" shows only chats with a manual change, and the subtitle counts
+// the chats in scope. With Limit Scope off every chat is ticked and a manual change can only
+// leave a chat out.
 public class VeyraIncludedChatsActivity extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
     private static final int MENU_SYNC = 2;
+
+    private static final int TAB_ALL = 0;
+    private static final int TAB_PRIVATE = 1;
+    private static final int TAB_GROUPS = 2;
+    private static final int TAB_CHANNELS = 3;
+    private static final int TAB_BOTS = 4;
+    private static final int TAB_CHANGED = 5;
 
     private final int scopeId;
     private final VeyraScope scope;
 
     private RecyclerListView listView;
     private ListAdapter listAdapter;
+    private EmptyTextProgressView emptyView;
+    private VeyraSettingsBaseActivity.TabsCell tabsCell;
+    private VeyraSettingsRow tabsRow;
 
     private final ArrayList<TLObject> allChats = new ArrayList<>();
-    private final ArrayList<TLObject> searchResult = new ArrayList<>();
-    private boolean searching;
+    private final ArrayList<TLObject> shown = new ArrayList<>();
+    private int currentTab = TAB_ALL;
+    private String query = "";
 
     public VeyraIncludedChatsActivity(int scopeId) {
         this.scopeId = scopeId;
@@ -79,7 +92,7 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
             }
         }
         // Chats with a manual change stay visible even if they left the dialog list.
-        ArrayList<Long> ids = scope.getOverrideIds();
+        ArrayList<Long> ids = scope.getOverrideIds(currentAccount);
         for (int a = 0; a < ids.size(); a++) {
             addChat(ids.get(a), seen);
         }
@@ -104,7 +117,7 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         TLObject obj = null;
         if (did > 0) {
             TLRPC.User user = VeyraScope.findUser(currentAccount, did);
-            if (user != null && !UserObject.isUserSelf(user) && !UserObject.isDeleted(user)) {
+            if (user != null && !UserObject.isDeleted(user)) {
                 obj = user;
             }
         } else {
@@ -124,6 +137,45 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         return t < 0 ? VeyraScope.PEER_COUNT : t;
     }
 
+    private boolean matchesTab(long did) {
+        switch (currentTab) {
+            case TAB_PRIVATE: return VeyraScope.classify(currentAccount, did) == VeyraScope.PEER_PRIVATE;
+            case TAB_BOTS: return VeyraScope.classify(currentAccount, did) == VeyraScope.PEER_BOT;
+            case TAB_GROUPS: {
+                int t = VeyraScope.classify(currentAccount, did);
+                return t == VeyraScope.PEER_PRIVATE_GROUP || t == VeyraScope.PEER_PUBLIC_GROUP;
+            }
+            case TAB_CHANNELS: {
+                int t = VeyraScope.classify(currentAccount, did);
+                return t == VeyraScope.PEER_PRIVATE_CHANNEL || t == VeyraScope.PEER_PUBLIC_CHANNEL;
+            }
+            case TAB_CHANGED: return scope.getOverride(currentAccount, did) != null;
+            default: return true;
+        }
+    }
+
+    private void applyFilter() {
+        shown.clear();
+        String q = query == null ? "" : query.trim().toLowerCase();
+        for (int a = 0; a < allChats.size(); a++) {
+            TLObject obj = allChats.get(a);
+            if (!matchesTab(getDialogId(obj))) {
+                continue;
+            }
+            if (!TextUtils.isEmpty(q) && !getName(obj).toLowerCase().contains(q) && !getUsername(obj).toLowerCase().contains(q)) {
+                continue;
+            }
+            shown.add(obj);
+        }
+        if (emptyView != null) {
+            emptyView.setText(currentTab == TAB_CHANGED && TextUtils.isEmpty(q) ? "No manual changes" : "No chats");
+        }
+        if (listAdapter != null) {
+            listAdapter.notifyDataSetChanged();
+        }
+        updateSubtitle();
+    }
+
     private static long getDialogId(TLObject obj) {
         if (obj instanceof TLRPC.User) {
             return ((TLRPC.User) obj).id;
@@ -133,9 +185,13 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         return 0;
     }
 
-    private static String getName(TLObject obj) {
+    private String getName(TLObject obj) {
         if (obj instanceof TLRPC.User) {
-            String n = UserObject.getUserName((TLRPC.User) obj);
+            TLRPC.User user = (TLRPC.User) obj;
+            if (UserObject.isUserSelf(user)) {
+                return "Saved Messages";
+            }
+            String n = UserObject.getUserName(user);
             return n != null ? n : "";
         } else if (obj instanceof TLRPC.Chat) {
             String t = ((TLRPC.Chat) obj).title;
@@ -158,7 +214,9 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         String type;
         int peer = VeyraScope.classify(currentAccount, did);
         switch (peer) {
-            case VeyraScope.PEER_PRIVATE: type = "Private Chat"; break;
+            case VeyraScope.PEER_PRIVATE:
+                type = VeyraScope.isContactChat(currentAccount, did) ? "Contact" : "Not a Contact";
+                break;
             case VeyraScope.PEER_BOT: type = "Bot"; break;
             case VeyraScope.PEER_PRIVATE_GROUP: type = "Private Group"; break;
             case VeyraScope.PEER_PUBLIC_GROUP: type = "Public Group"; break;
@@ -167,17 +225,22 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
             default: type = "Chat"; break;
         }
         if (peer == VeyraScope.PEER_PRIVATE_GROUP || peer == VeyraScope.PEER_PUBLIC_GROUP) {
-            int size = VeyraScope.groupSize(currentAccount, did);
+            int size = VeyraScope.groupSize(currentAccount, did, scope.effectiveThreshold(currentAccount));
             if (size == VeyraScope.SIZE_SMALL) {
                 type += " \u2022 Small";
             } else if (size == VeyraScope.SIZE_LARGE) {
                 type += " \u2022 Large";
             }
         }
-        if (scope.getOverride(did) != null) {
-            return type + " \u2022 Manual";
+        Boolean override = scope.getOverride(currentAccount, did);
+        if (override != null) {
+            return type + (override ? " \u2022 Added by you" : " \u2022 Removed by you");
         }
         return type;
+    }
+
+    private boolean isChecked(long did) {
+        return scope.isInScope(currentAccount, did, true);
     }
 
     private void updateSubtitle() {
@@ -185,12 +248,36 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
             return;
         }
         int included = 0;
-        for (int a = 0; a < allChats.size(); a++) {
-            if (scope.isIncluded(currentAccount, getDialogId(allChats.get(a)), true)) {
+        for (int a = 0; a < shown.size(); a++) {
+            if (isChecked(getDialogId(shown.get(a)))) {
                 included++;
             }
         }
-        actionBar.setSubtitle(included + " of " + allChats.size() + " included");
+        actionBar.setSubtitle(included + " of " + shown.size() + " chats on");
+    }
+
+    private void setupTabs() {
+        ArrayList<Integer> ids = new ArrayList<>();
+        ArrayList<String> titles = new ArrayList<>();
+        ids.add(TAB_ALL); titles.add("All");
+        ids.add(TAB_PRIVATE); titles.add("Private");
+        ids.add(TAB_GROUPS); titles.add("Groups");
+        if (!scope.isLocked(VeyraScope.OPT_PRIVATE_CHANNELS) || !scope.isLocked(VeyraScope.OPT_PUBLIC_CHANNELS)) {
+            ids.add(TAB_CHANNELS); titles.add("Channels");
+        }
+        if (!scope.isLocked(VeyraScope.OPT_BOTS)) {
+            ids.add(TAB_BOTS); titles.add("Bots");
+        }
+        ids.add(TAB_CHANGED); titles.add("Changed");
+        int[] idArr = new int[ids.size()];
+        for (int i = 0; i < idArr.length; i++) {
+            idArr[i] = ids.get(i);
+        }
+        tabsRow = VeyraSettingsRow.tabs(idArr, titles.toArray(new String[0]), currentTab, id -> {
+            currentTab = id;
+            applyFilter();
+        });
+        tabsCell.set(tabsRow);
     }
 
     @Override
@@ -214,34 +301,35 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         searchItem.setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
             @Override
             public void onSearchExpand() {
-                searching = true;
             }
 
             @Override
             public void onSearchCollapse() {
-                searching = false;
-                searchResult.clear();
-                if (listAdapter != null) {
-                    listAdapter.notifyDataSetChanged();
-                }
+                query = "";
+                applyFilter();
             }
 
             @Override
             public void onTextChanged(EditText editText) {
-                processSearch(editText.getText().toString());
+                query = editText.getText().toString();
+                applyFilter();
             }
         });
         searchItem.setSearchFieldHint("Search");
-        menu.addItem(MENU_SYNC, R.drawable.msg_retry).setContentDescription("Sync with Chat Types");
+        menu.addItem(MENU_SYNC, R.drawable.msg_retry).setContentDescription("Reset Manual Changes");
 
         fragmentView = new FrameLayout(context);
         FrameLayout frameLayout = (FrameLayout) fragmentView;
         frameLayout.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
 
-        EmptyTextProgressView emptyView = new EmptyTextProgressView(context);
+        tabsCell = new VeyraSettingsBaseActivity.TabsCell(context);
+        tabsCell.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        frameLayout.addView(tabsCell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP));
+
+        emptyView = new EmptyTextProgressView(context);
         emptyView.showTextView();
         emptyView.setText("No chats");
-        frameLayout.addView(emptyView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        frameLayout.addView(emptyView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
 
         listView = new RecyclerListView(context);
         listView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
@@ -250,44 +338,25 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         listAdapter = new ListAdapter(context);
         listView.setAdapter(listAdapter);
         listView.setOnItemClickListener((view, position) -> {
-            ArrayList<TLObject> list = searching ? searchResult : allChats;
-            if (position < 0 || position >= list.size()) {
+            if (position < 0 || position >= shown.size()) {
                 return;
             }
-            TLObject obj = list.get(position);
+            TLObject obj = shown.get(position);
             long did = getDialogId(obj);
-            boolean newVal = !scope.isIncluded(currentAccount, did, true);
+            boolean newVal = !isChecked(did);
             scope.setIncluded(currentAccount, did, newVal);
             if (view instanceof GroupCreateUserCell) {
                 GroupCreateUserCell cell = (GroupCreateUserCell) view;
-                cell.setObject(obj, null, getStatus(did), false);
-                cell.setChecked(newVal, true);
+                cell.setObject(obj, getName(obj), getStatus(did), false);
+                cell.setChecked(isChecked(did), true);
             }
             updateSubtitle();
         });
-        frameLayout.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        frameLayout.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
 
-        updateSubtitle();
+        setupTabs();
+        applyFilter();
         return fragmentView;
-    }
-
-    private void processSearch(String query) {
-        String q = query == null ? "" : query.trim().toLowerCase();
-        searchResult.clear();
-        if (TextUtils.isEmpty(q)) {
-            searching = false;
-        } else {
-            searching = true;
-            for (int a = 0; a < allChats.size(); a++) {
-                TLObject obj = allChats.get(a);
-                if (getName(obj).toLowerCase().contains(q) || getUsername(obj).toLowerCase().contains(q)) {
-                    searchResult.add(obj);
-                }
-            }
-        }
-        if (listAdapter != null) {
-            listAdapter.notifyDataSetChanged();
-        }
     }
 
     private void showSyncAlert() {
@@ -295,14 +364,11 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
             return;
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle("Sync with Chat Types");
-        builder.setMessage("Remove all manual changes? Every chat will be ticked again based on Chat Types.");
-        builder.setPositiveButton("Sync", (dialog, which) -> {
-            scope.clearOverrides();
-            if (listAdapter != null) {
-                listAdapter.notifyDataSetChanged();
-            }
-            updateSubtitle();
+        builder.setTitle("Reset Manual Changes");
+        builder.setMessage("Remove all manual changes? Every chat will follow your scope rules again.");
+        builder.setPositiveButton("Reset", (dialog, which) -> {
+            scope.clearOverrides(currentAccount);
+            applyFilter();
         });
         builder.setNegativeButton("Cancel", null);
         showDialog(builder.create());
@@ -317,7 +383,7 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
 
         @Override
         public int getItemCount() {
-            return searching ? searchResult.size() : allChats.size();
+            return shown.size();
         }
 
         @Override
@@ -333,15 +399,14 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
 
         @Override
         public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
-            ArrayList<TLObject> list = searching ? searchResult : allChats;
-            if (position < 0 || position >= list.size()) {
+            if (position < 0 || position >= shown.size()) {
                 return;
             }
-            TLObject obj = list.get(position);
+            TLObject obj = shown.get(position);
             long did = getDialogId(obj);
             GroupCreateUserCell cell = (GroupCreateUserCell) holder.itemView;
-            cell.setObject(obj, null, getStatus(did), false);
-            cell.setChecked(scope.isIncluded(currentAccount, did, true), false);
+            cell.setObject(obj, getName(obj), getStatus(did), false);
+            cell.setChecked(isChecked(did), false);
         }
     }
 }

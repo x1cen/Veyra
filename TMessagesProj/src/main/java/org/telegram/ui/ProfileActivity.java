@@ -607,6 +607,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private final static int delete_avatar = 35;
     private final static int add_photo = 36;
     private final static int gift_premium = 38;
+    private final static int veyra_action_log = 921; // Veyra: Action Log button next to ⋮
     private final static int channel_stories = 39;
     private final static int edit_color = 40;
     private final static int edit_profile = 41;
@@ -2579,6 +2580,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         return;
                     }
                     finishFragment();
+                } else if (id == veyra_action_log) {
+                    presentFragment(new org.telegram.ui.VeyraActionLogActivity(userId)); // Veyra: Action Log
                 } else if (id == block_contact) {
                     onBlockContactClicked(false);
                 } else if (id == add_contact) {
@@ -4046,6 +4049,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         } else {
             editItem = menu.addItem(edit_channel, R.drawable.group_edit_profile);
             editItem.setContentDescription(LocaleController.getString(R.string.Edit));
+        }
+        if (org.telegram.ui.VeyraActionLogActivity.isAvailable(currentAccount, userId, myProfile)) {
+            // Veyra: Action Log of this private chat, next to ⋮
+            menu.addItem(veyra_action_log, R.drawable.msg_recent).setContentDescription("Action Log");
         }
         otherItem = menu.addItem(10, R.drawable.ic_ab_other, resourcesProvider);
 
@@ -11928,7 +11935,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     nameTextView.setRightDrawable2(getVerifiedCrossfadeDrawable());
                     nameTextViewRightDrawable2ContentDescription = LocaleController.getString(R.string.AccDescrVerified);
                 } else {
-                    nameTextView.setRightDrawable2(null);
+                    nameTextView.setRightDrawable2(org.veyra.client.VeyraDeletedAccounts.profileIcon(user, nameTextView.getPaint().getColor())); // Veyra: mark of a deleted account (null otherwise)
                     nameTextViewRightDrawable2ContentDescription = null;
                 }
                 if (user != null && !MessagesController.isSupportUser(user) && DialogObject.getEmojiStatusDocumentId(emojiStatus) != 0) {
@@ -13909,6 +13916,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                                         break;
                                     }
                                 }
+                            }
+                            if (username == null) {
+                                username = org.veyra.client.VeyraDeletedAccounts.usernameOf(user); // Veyra: remembered username of a deleted account
                             }
                             value = LocaleController.getString(R.string.Username);
                             if (username != null) {

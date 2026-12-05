@@ -8,6 +8,8 @@ import android.util.Base64;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.SecretChatHelper;
 import org.telegram.messenger.UserConfig;
@@ -56,6 +58,45 @@ public final class VeyraSecretChatRequests {
                 }
             }
         }
+    }
+
+    // Hook: SecretChatHelper.acceptSecretChat failed (getDhConfig or acceptEncryption). The request was
+    // already taken off the list and its dialog shows "Exchanging encryption keys" with nothing left
+    // to finish it. If the server says the chat is gone, mark it discarded so the dialog says so;
+    // otherwise (no connection, flood wait, ...) put the request back so it can be accepted again.
+    public static void onAcceptFailed(int account, TLRPC.EncryptedChat chat, TLRPC.TL_error error) {
+        if (chat == null) {
+            return;
+        }
+        String text = error != null && error.text != null ? error.text : "";
+        boolean gone = text.startsWith("ENCRYPTION_") || text.equals("CHAT_ID_INVALID") || text.equals("USER_DELETED");
+        AndroidUtilities.runOnUIThread(() -> {
+            if (gone) {
+                TLRPC.TL_encryptedChatDiscarded discarded = new TLRPC.TL_encryptedChatDiscarded();
+                discarded.id = chat.id;
+                discarded.access_hash = chat.access_hash;
+                discarded.date = chat.date;
+                discarded.admin_id = chat.admin_id;
+                discarded.participant_id = chat.participant_id;
+                discarded.user_id = chat.user_id;
+                discarded.folder_id = chat.folder_id;
+                MessagesStorage.getInstance(account).updateEncryptedChat(discarded);
+                MessagesController.getInstance(account).putEncryptedChat(discarded, false);
+                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.encryptedChatUpdated, discarded);
+            } else {
+                TLRPC.User user = MessagesController.getInstance(account).getUser(chat.user_id);
+                getInstance(account).add(chat, user, chat.date);
+            }
+        });
+    }
+
+    // Hook: MessagesController.performLogout. Requests belong to the account that logged out.
+    public void clear() {
+        synchronized (this) {
+            requests.clear();
+            prefs().edit().remove(KEY).apply();
+        }
+        notifyChanged();
     }
 
     private final int account;

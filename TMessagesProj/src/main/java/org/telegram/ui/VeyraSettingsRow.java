@@ -9,7 +9,7 @@ import java.util.function.Supplier;
 // RecyclerView/Adapter boilerplate in every section activity.
 public class VeyraSettingsRow {
 
-    public enum Type { HEADER, TOGGLE, DETAIL, BUTTON, SHADOW, CATEGORY, CHAT, TABS }
+    public enum Type { HEADER, TOGGLE, DETAIL, BUTTON, SHADOW, CATEGORY, CHAT, TABS, INFO }
 
     public Type type;
     public String title;
@@ -148,6 +148,14 @@ public class VeyraSettingsRow {
         row.tabTitles = titles;
         row.selectedTab = selected;
         row.onTabSelected = onTabSelected;
+        return row;
+    }
+
+    // Grey explanation under a section, as Telegram puts it below a group of settings. Ends the section like shadow().
+    public static VeyraSettingsRow info(String text) {
+        VeyraSettingsRow row = new VeyraSettingsRow();
+        row.type = Type.INFO;
+        row.title = text;
         return row;
     }
 

@@ -29,7 +29,7 @@ These rules exist because breaking them has already cost builds or features.
 | Path | What |
 |---|---|
 | `TMessagesProj/src/main/java/org/veyra/client/` | Veyra core logic (ghost mode, scopes, anti-delete, edit history, local read state, updater, identity, database, ...) |
-| `TMessagesProj/src/main/java/org/telegram/ui/Veyra*.java` | Veyra screens: `VeyraSettingsActivity`, `VeyraSettingsBaseActivity`, `VeyraSettingsRow`, `VeyraScopeSettingsActivity`, `VeyraIncludedChatsActivity`, `VeyraMessageHistoryActivity`, `VeyraStorageActivity` |
+| `TMessagesProj/src/main/java/org/telegram/ui/Veyra*.java` | Veyra screens (and `VeyraStatsViews`, the Action Log's chart views, and `VeyraActionExport`): `VeyraActionLogDashboardActivity`, `VeyraSettingsActivity`, `VeyraSettingsBaseActivity`, `VeyraSettingsRow`, `VeyraScopesActivity`, `VeyraScopeSettingsActivity`, `VeyraIncludedChatsActivity`, `VeyraFolderRulesActivity`, `VeyraChatFeaturesSheet`, `VeyraActionLogActivity`, `VeyraMessageHistoryActivity`, `VeyraStorageActivity` |
 | `TMessagesProj/src/main/java/org/telegram/ui/Components/VeyraUpdate*.java` | In-app updater UI (sheet + side-menu button) |
 | `TMessagesProj_AppStandalone/` | Shipped app module. Its `ApplicationLoaderImpl` wires the Veyra updater; its `build.gradle` holds ABI splits and the `veyra_build` resource |
 | `buildSrc/.../TelegramBuildAppPlugin.kt` | Upstream plugin. Sets APK names and version codes. Veyra extended it for per-ABI split outputs |
@@ -60,9 +60,14 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - *Sync with Telegram* calls `MessagesController.resyncReadStateFromServer()`. It refetches via `messages.getPeerDialogs`. Never use `loadDialogs()` for this: it continues pagination from a stored offset.
 
 **Scopes** (`VeyraScope`: `GHOST_READ`, `ANTI_DELETE`, `HISTORY`, `REACTIONS`)
-- Per-feature chat-type options and per-chat overrides; UI in `VeyraScopeSettingsActivity`.
-- Anti-delete, edit history and reaction history start with *Limit Scope* on and their default chat types ticked.
+- Decision order in `isInScope`: locked type → never; chat turned off by hand → off (also with *Limit Scope* off); *Limit Scope* off → on; chat turned on by hand → on; folder rules (*Never* beats *Always*); chat-type options.
+- `isMessageInScope` checks sender rules first (*Always* / *Never Include* people; not for `GHOST_READ`), then the chat, then the bot-sender filter.
+- Chat types: Private Chats (Contacts / Non-Contacts), Bots, Private and Public Groups (Small / Large), Skip Groups I Manage, Private and Public Channels, Skip Channels I Manage. Small/Large uses the scope's *Large Group Limit* or, by default, the server's `chatReadMarkSizeThreshold`. Member counts are cached (`memberCounts` in `veyra_scope`) and gigagroups always count as large.
 - A scope can have *locked* options (constructor `lockedOff`): always off, shown disabled, and chats of that type are never in scope, even with *Limit Scope* off or a manual override, and aren't listed in Included Chats. `REACTIONS` locks Bots, both Channel types and Skip Channels.
+- *Separate Settings per Account* (`VeyraScope.setPerAccount`): account 0 keeps the original keys, other accounts use `<key>_a<account>`. Every scope call takes the account.
+- Per-chat overrides move with a group upgrade (`migrateChat`, from `MessagesController.putChat`) and are dropped when a chat is deleted (`MessagesStorage`).
+- UI: hub `VeyraScopesActivity` (Settings > Chat Scopes), per feature `VeyraScopeSettingsActivity` (copy from another feature, reset), `VeyraIncludedChatsActivity` (search, type tabs, *Changed* tab, in-scope count), `VeyraFolderRulesActivity`, and the in-chat ⋮ > *Veyra in This Chat* (`VeyraChatFeaturesSheet`, `ChatActivity` id `veyra_chat_features` = 921).
+- Anti-delete, edit history and reaction history start with *Limit Scope* on and their default chat types ticked.
 - Their settings rows are toggles that open the scope when tapped while enabled.
 
 **Anti-delete** (`VeyraAntiDelete`, `VeyraUIConfig.antiDeleteEnabled` + scope)
@@ -78,10 +83,36 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - The reactor is known only while they're in `recent_reactions` (small chats, or our own `chosen` reaction); otherwise one row with `user_id` 0 records how many were removed.
 - Channels and bots are never logged (locked scope options). Shown at the bottom of `VeyraMessageHistoryActivity`.
 
+**Action Log** (`VeyraActionLog`, `VeyraUIConfig.actionLogEnabled` + one switch per category: `actionLogMessages`, `actionLogReactions`, `actionLogProfile`, `actionLogTyping`, `actionLogLastSeen`, `actionLogStories`, `actionLogOnline`)
+- Per private chat with a person (no bots, self, 777000, 42777): deleted messages (one entry per message, or one "deleted N" entry above 10), edits, reactions added/removed, name, username, photo, phone, bio, Premium, contact (mutual), emoji status, birthday changes, last seen hidden/shown (`by_me` statuses ignored: they only reflect your own setting), new stories (story ids grow by one, so new − old = count), typing/recording that ended without a message (`TL_updateUserTyping`; after 30 s idle or 12 s after a cancel, `messages_v2` is checked for an incoming message since the start), online/offline, chat deleted for both sides.
+- A category switched off still updates the baseline in the profile table, so turning it back on doesn't log stale changes (`compare` → `insert` gate `isTypeEnabled`). *Keep Entries For* (`actionLogRetentionDays`: forever/30/90/365) deletes older rows at most every 6 h per account and right after a change (`applyRetention`).
+- How fast they read your messages is not a log entry: `TL_updateReadHistoryOutbox` (not from getDifference, which says nothing about timing) adds the delay to a running average in the profile table (key 22, `reads:seconds:lastMaxId`), shown in Stats.
+- Profile photos are copied (cached avatar, else the blurred thumbnail, upgraded later) to `files/veyra_avatars/hist_<account>_<uid>_<photoId>.jpg`, both the old one (still in the controller when the update arrives) and the new one; deleted with the person's log. The Profile tab starts with a *Profile History* card: every name, username, bio, phone and birthday with its dates, and the saved photos. Reads of your messages are deliberately **not** logged (low value, very frequent); old `TYPE_READ` rows are deleted once per account and filtered out of `load`/`count`.
+- Tables `veyra_action_log` and `veyra_action_profile` in the account's `veyra.db` (via `VeyraDatabase.runLocked`). The profile table keeps the last known values, so changes made while the app was closed are caught; the first value seen is only a baseline.
+- Hooks (all one line): `MessagesController.putUser` (non-min, not from cache; gets the controller passed in, see Section 10), `loadFullUser` (bio, birthday), the top of the `processUpdateArray` loop (`onUpdate(..., fromGetDifference)`: name, photo, phone, status/last seen, emoji status, typing, outbox reads, stories), the deleted-messages storage runnable (before the messages are marked), both edit paths (`MessagesController` live edit, `MessagesStorage.logEditsFromStoredMessages`), `MessagesStorage.updateMessageReactions`, `VeyraDatabase.markChatAsPeerDeletedIfAllDeleted`.
+- A contact's name from `putUser` is the name you saved, so names of contacts only come from `TL_updateUserName`.
+- Writes run on the log's own `DispatchQueue`, never on the UI thread. UI: clock icon next to ⋮ in `ProfileActivity` (id `veyra_action_log` = 921) opens `VeyraActionLogActivity`: summary card (counts per category, first event), then a day-grouped timeline with per-type bodies (quoted message, Before/After of edits, old → new of profile fields); online/offline pairs are merged into one session row, and the Activity tab (online, typing, last seen, stories) only appears when one of those categories is on or such entries exist. Settings in Message History.
+- Every entry shows its full date and time; day headers carry weekday and year. A period (calendar icon: presets or a custom From/To) limits the timeline, the summary and Stats; ⋮ > *Jump to Date* scrolls the timeline.
+- Search (action bar) filters a person's timeline; ⋮ has *Watch This Person*, *Export as CSV / JSON* (`VeyraActionExport`: the current period, file in `AndroidUtilities.getCacheDir()`, shared through the app's FileProvider) and *Everyone's Action Log*.
+- **Watch** (`VeyraActionWatch`, SharedPreferences `veyra_action_watch`, key `<account>_<uid>`): every new entry of a watched person (not "went offline") posts a local notification on channel `veyra_action_watch`, one per person, tapping opens the chat. Checked in `insert` (not for merged rows). Cleared on logout (via `VeyraDeletedAccounts.clearAccount`) and when the person's log is forgotten.
+- **Everyone's Action Log** (`VeyraActionLogDashboardActivity`, Settings > Message History or ⋮ in a log): *Feed* = the newest 1000 events of all people by day; *People* = leaderboard from `VeyraActionLog.loadPeople` (most events / deletions / edits / latest; watched people get a bell); search over names and events; ⋮ exports everything.
+- **Stats tab** (`VeyraActionStats` + `VeyraStatsViews`, no chart library): message counts, active days, reply times (median/average; a reply counts within 6 h, a longer silence starts a new conversation), who starts conversations, busiest hour, deletions/edits/reactions/profile changes, online time; bar charts per day/week/month (by period length), messages by hour and a weekday × hour heatmap. Messages come from `messages_v2` (`date`, `out` only), so only history stored on the device counts; everything else comes from the log.
+
+**Deleted accounts** (`VeyraDeletedAccounts`)
+- When a person you have a private chat with deletes their Telegram account, `VeyraActionLog.onUserObject` (in `putUser`, *before* the new object replaces the old one) hands the old user object to `VeyraDeletedAccounts`, which remembers name, username and photo (avatar file copied to `files/veyra_avatars`, or the stripped thumbnail). Without an old object, the Action Log's last values are used. An Action Log event `TYPE_ACCOUNT_DELETED` is written once.
+- Stored in SharedPreferences `veyra_deleted_accounts` (key `<account>_<uid>`, JSON) and kept in memory: the hooks run while lists draw. Independent of the Action Log toggle.
+- Hooks: `UserObject.getUserName` / `getFirstName` / `getPublicUsername`, `ImageLocation.getForUser` (photo), `ProfileActivity` (name icon in the `rightDrawable2` slot when not scam/verified; username row), `DialogCell` (red `msg_user_remove` mark after the mute icon — the only Veyra mark in the chat list), chat header via `VeyraChatBadges`.
+- Kept messages, edit history and the log stay. Deleting the chat yourself (`MessagesStorage.deleteDialog`, `messagesOnly == 0`, e.g. the "Delete This Chat" button) calls `onDialogDeleted`, which also drops the remembered identity, the photo and the person's Action Log. Logout clears the account's entries.
+
+**Veyra database backup** (`VeyraDatabaseBackup`, Data & Storage > Database Backup)
+- Export: a .zip with `manifest.json`, `settings.json` and `accounts/<user id>.db` per logged-in account (kept messages, deleted chats, Action Log, edit and reaction history). Media files of kept messages are not included.
+- Import merges (`INSERT OR IGNORE` / duplicate checks), never deletes, and only into the account with the same user id. Afterwards kept messages are restored into Telegram's storage (`restoreDeletedMessagesToStorage`) and dialogs reload. Zip entries are accepted only by exact name (`accounts/<digits>.db`).
+
 **Privacy / identity**
 - `VeyraFakeIdentity`: per-account device model, system version, app version, language and fingerprint in `ConnectionsManager`.
 - Per-account custom API ID/hash: `VeyraUIConfig.getApiId/getApiHash`.
 - Also: hide phone number (`SettingsActivity`, `ProfileActivity`), 8-digit passcode PINs (`PasscodeActivity`), secret-chat request handling (`VeyraSecretChatRequests`), secret media export.
+- Secret-chat requests: held while *auto-accept* is off and shown as a chat-list alert (Accept / Decline); cleared when the requester cancels (`TL_encryptedChatDiscarded`) or the account logs out. If accepting fails (`SecretChatHelper.acceptSecretChat` → `onAcceptFailed`), the request goes back on the list (also with auto-accept on), or the chat is marked discarded when the server says it no longer exists. `acceptRequestedSecretChat` must stay safe to call again for the same chat.
 
 **Ads / limits**
 - `getSponsoredMessages` and `help.getPromoData` are answered locally with empty results in `ConnectionsManager`.
@@ -91,7 +122,9 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - Folder tags also show for folders without a picked colour (`DialogCellTags`).
 
 **UI / behaviour**
-- Veyra settings hub, reached from `SettingsActivity`.
+- Veyra settings hub, reached from `SettingsActivity`. Categories: Privacy & Security, Message History, Chat Scopes, Chats, Media, Data & Storage, General. Explanations go in `VeyraSettingsRow.info(...)` rows.
+- Indicators (`VeyraChatBadges`): in the chat header, right after the mute icon next to the title (the chat list only shows the deleted-account mark, see *Deleted accounts*): red trash for chats the other person deleted for both sides, ghost for hidden read receipts, shield for kept deleted messages. `ChatActivity.updateTitleIcons` passes the mute icon through `VeyraChatBadges.headerIcons`, which returns one drawable for the title's mute slot (so, like the mute icon, they're hidden behind a verified/scam badge). Not in the chat list (`DialogCell` stays upstream): the maintainer found the rows too busy. Toggles: `VeyraUIConfig.showChatFeatureBadges`, `markPeerDeletedChats`.
+- Settings backup (`VeyraSettingsBackup`, General > Backup): JSON export/import of `veyra_ui_config`, `veyra_ghost`, `veyra_scope` and the updater's `autoCheck` / `betaChannel`. Never include `veyra_credentials_*`, local read marks, secret chat requests or the member-count cache.
 - Bottom filter tabs option (`VeyraUIConfig.bottomFilterTabs`). Filter tabs use `WRAP_CONTENT` height as upstream does.
 - Confirm before sending media (`VeyraMediaConfirm`), ask before calling, ignore blocked users in groups, message filter, forwarder, QR helper.
 - Download speed boost (`FileLoadOperation`).
@@ -169,10 +202,11 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 
 ### 7.3 Updater contract (don't break it)
 - `VeyraUpdater` reads `https://api.github.com/repos/x1cen/Veyra/releases`. A release is newer if its tag version is higher, or the version is equal and its `veyra-build` marker is higher than the installed `veyra_build` resource (= `VEYRA_BUILD_NUMBER` = `github.run_number`).
-- Channel: the *Beta Channel* setting (`VeyraUpdater.betaChannel`). Off: only stable releases. On: stable and beta releases, newest build wins. Preview releases are always skipped. Releases without a channel marker count as stable unless they're pre-releases. The tag suffix after `-` is ignored for version comparison.
+- Channel: the *Beta Channel* setting (`VeyraUpdater.betaChannel`). Turning it off drops a pending beta update at once; every change re-checks, and a check that finishes for the old channel is discarded and re-run. Off: only stable releases. On: stable and beta releases, newest build wins. Preview releases are always skipped. Releases without a channel marker count as stable unless they're pre-releases. The tag suffix after `-` is ignored for version comparison.
 - If you rename assets, the tag format, the `SHA256SUMS.txt` name or the marker, update `VeyraUpdater.pickRelease` in the same change.
 - Before installing, the downloaded APK is verified: SHA-256 from `SHA256SUMS.txt`, same package name, same signing key.
 - The standalone `ApplicationLoaderImpl.isCustomUpdate()` must stay `true`.
+- The update button lives in `UpdateLayoutWrapper` (bottom of the main tabs), which takes its size and blue background from the button's visibility. `VeyraUpdateLayout` must `requestLayout()` the container on every show/hide, or an empty bar stays behind.
 
 ## 8. Verifying changes
 
@@ -201,6 +235,7 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 - Option ids in `ChatActivity` (`OPTION_*`) can collide with new upstream ids after a merge. Veyra's `OPTION_VIEW_RAW` was renumbered to 120 when upstream took 119.
 - Gradle build cache: values that change every CI run (like the build number) belong in the small app module (`resValue`), not in a `TMessagesProj` `BuildConfig` constant, which would force a full recompile.
 - Never enable Gradle configure-on-demand (`org.gradle.configureondemand`, also not via `GRADLE_OPTS`). Since 13.4.0, media3 (`TMessagesProj_Modules/media`) is an included build, and with configure-on-demand the build fails with "Plugin org.jetbrains.kotlin.plugin.compose was not found".
+- Never call `MessagesController.getInstance(account)` (or code that does, like `VeyraScope.findUser`) from a hook inside `MessagesController.putUser` / `putChat` or anything else the `MessagesController` constructor reaches. The constructor calls `addSupportUser()`, and `putUser` forces `fromCache = false` for the 333xxx / 777000 users, so `!fromCache` hooks run before the instance is stored: `getInstance` then builds another controller, endlessly, until the app runs out of memory at start-up. Pass `this` from the hook instead (see `VeyraActionLog.onUserObject`).
 - `shrinkResources` is on for release builds. Resources read via `getIdentifier` need a `tools:keep` entry (`res/raw/veyra_keep.xml`).
 
 ## 11. Before you finish — checklist
