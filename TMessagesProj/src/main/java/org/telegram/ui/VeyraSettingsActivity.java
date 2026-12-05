@@ -192,9 +192,15 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 "Mask your phone number in accounts list and profile screen",
                 () -> VeyraUIConfig.hidePhoneNumber,
                 val -> VeyraUIConfig.toggleHidePhoneNumber(),
-                false
+                true
         ));
-        r.add(VeyraSettingsRow.shadow());
+        r.add(VeyraSettingsRow.detail(
+                "Duress Code",
+                org.veyra.client.VeyraDuress::stateText,
+                false,
+                () -> org.veyra.client.VeyraDuress.showSettings(this, this::reloadRows)
+        ));
+        r.add(VeyraSettingsRow.info("A second passcode for your Passcode Lock. Entering it instead of the real one logs out every account and erases all of Veyra's data on this phone. Also in Privacy and Security > Passcode Lock."));
     }
 
     private void showSyncWithTelegramAlert() {
@@ -312,7 +318,16 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 VeyraScope.SCOPE_ANTI_DELETE,
                 false
         ));
-        r.add(VeyraSettingsRow.info("Kept messages and their media are stored only on this device. Manage them in Data & Storage > Manage Veyra Storage."));
+        r.add(VeyraSettingsRow.toggle(
+                "Keep Chats I Was Removed From",
+                "Groups and channels you were removed or banned from, or that were deleted, stay in your list read-only",
+                () -> VeyraUIConfig.keepRemovedChats,
+                val -> VeyraUIConfig.toggleKeepRemovedChats(),
+                true
+        ));
+        r.add(VeyraSettingsRow.detail("All Deleted Messages", () -> "", true, () -> presentFragment(new VeyraDeletedMessagesActivity())));
+        r.add(retentionRow("Keep Deleted Messages For", "deletedRetentionDays", "Keep Deleted Messages For"));
+        r.add(VeyraSettingsRow.info("Kept messages and their media are stored only on this device. Manage them in Data & Storage > Manage Veyra Storage. Forever means they are never deleted automatically; otherwise they are removed that long after they were deleted."));
 
         r.add(VeyraSettingsRow.header("Edits & Reactions"));
         r.add(featureToggle(
@@ -331,7 +346,9 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 VeyraScope.SCOPE_REACTIONS,
                 false
         ));
-        r.add(VeyraSettingsRow.info("Long-press a message and choose Edit History or Reaction History to see what changed."));
+        r.add(retentionRow("Keep Edit History For", "editRetentionDays", "Keep Edit History For"));
+        r.add(retentionRow("Keep Reaction History For", "reactionRetentionDays", "Keep Reaction History For"));
+        r.add(VeyraSettingsRow.info("Long-press a message and choose Edit History or Reaction History to see what changed. Forever keeps every version; otherwise a version is removed that long after it was saved."));
 
         r.add(VeyraSettingsRow.header("Action Log"));
         r.add(VeyraSettingsRow.toggle(
@@ -354,12 +371,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 val -> VeyraUIConfig.toggleActionLogOnline(),
                 true
         ).enabledWhen(() -> VeyraUIConfig.actionLogEnabled));
-        r.add(VeyraSettingsRow.detail(
-                "Keep Entries For",
-                () -> retentionTitle(VeyraUIConfig.actionLogRetentionDays),
-                true,
-                this::pickActionLogRetention
-        ));
+        r.add(retentionRow("Keep Entries For", "actionLogRetentionDays", "Keep Action Log Entries For"));
         r.add(VeyraSettingsRow.detail(
                 "Everyone's Action Log",
                 () -> {
@@ -371,6 +383,19 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(VeyraSettingsRow.button("Clear All Action Logs", true, false, this::confirmClearActionLogs));
         r.add(VeyraSettingsRow.info("Open a person's log from the clock icon next to \u22ee in their profile; there you can also watch them (a notification for each new event) or export the log as CSV or JSON. Bots and Telegram's service accounts are not logged. Stored only on this device."));
+
+        r.add(VeyraSettingsRow.header("Group Action Log"));
+        r.add(featureToggle(
+                "Group Action Log",
+                "Record who joins, leaves, is added or removed, renames, pins, and deleted and edited messages in groups",
+                () -> VeyraUIConfig.groupLogEnabled,
+                () -> VeyraUIConfig.setGroupLogEnabled(!VeyraUIConfig.groupLogEnabled),
+                VeyraScope.SCOPE_GROUP_LOG,
+                true
+        ));
+        r.add(retentionRow("Keep Group Entries For", "groupLogRetentionDays", "Keep Group Action Log Entries For"));
+        r.add(VeyraSettingsRow.detail("All Groups' Logs", () -> "", false, () -> presentFragment(new VeyraGroupLogActivity(0))));
+        r.add(VeyraSettingsRow.info("Off by default. By default it covers small private groups where you're not an admin; tap the switch's row to change which groups. Groups you manage already have Telegram's own Recent Actions. Open a group's log from the clock icon next to \u22ee in its profile. Stored only on this device."));
     }
 
     private VeyraSettingsRow actionLogCategory(String title, String subtitle, String key, java.util.function.BooleanSupplier getter) {
@@ -378,7 +403,8 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 .enabledWhen(() -> VeyraUIConfig.actionLogEnabled);
     }
 
-    private static final int[] RETENTION_DAYS = {0, 30, 90, 365};
+    // 0 = forever: nothing is deleted automatically (the default for every kind of history).
+    private static final int[] RETENTION_DAYS = {0, 7, 30, 90, 180, 365};
 
     private static String retentionTitle(int days) {
         switch (days) {
@@ -388,19 +414,44 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         }
     }
 
-    private void pickActionLogRetention() {
+    private VeyraSettingsRow retentionRow(String title, String key, String dialogTitle) {
+        return VeyraSettingsRow.detail(title, () -> retentionTitle(VeyraUIConfig.getRetentionDays(key)), true,
+                () -> pickRetention(key, dialogTitle));
+    }
+
+    private void pickRetention(String key, String dialogTitle) {
         Context context = getParentActivity();
         if (context == null) return;
+        int current = VeyraUIConfig.getRetentionDays(key);
         CharSequence[] options = new CharSequence[RETENTION_DAYS.length];
         for (int i = 0; i < options.length; i++) {
-            options[i] = (RETENTION_DAYS[i] == VeyraUIConfig.actionLogRetentionDays ? "\u2713  " : "") + retentionTitle(RETENTION_DAYS[i]);
+            options[i] = (RETENTION_DAYS[i] == current ? "\u2713  " : "") + retentionTitle(RETENTION_DAYS[i]);
         }
         AlertDialog.Builder b = new AlertDialog.Builder(context);
-        b.setTitle("Keep Action Log Entries For");
+        b.setTitle(dialogTitle);
         b.setItems(options, (d, which) -> {
-            VeyraUIConfig.setActionLogRetentionDays(RETENTION_DAYS[which]);
-            org.veyra.client.VeyraActionLog.applyRetention();
-            reloadRows();
+            int days = RETENTION_DAYS[which];
+            if (days == current) return;
+            Runnable apply = () -> {
+                VeyraUIConfig.setRetentionDays(key, days);
+                if ("actionLogRetentionDays".equals(key)) {
+                    org.veyra.client.VeyraActionLog.applyRetention();
+                } else {
+                    org.veyra.client.VeyraRetention.applyNow();
+                }
+                reloadRows();
+            };
+            if (days == 0 || current != 0 && days >= current) {
+                apply.run();
+                return;
+            }
+            // Shortening the period deletes data at once: ask first.
+            AlertDialog.Builder confirm = new AlertDialog.Builder(context);
+            confirm.setTitle(dialogTitle);
+            confirm.setMessage("Everything older than " + retentionTitle(days).toLowerCase(java.util.Locale.US) + " is deleted now and can't be brought back.");
+            confirm.setPositiveButton("Delete Older", (d2, w2) -> apply.run());
+            confirm.setNegativeButton(org.telegram.messenger.LocaleController.getString(R.string.Cancel), null);
+            showDialog(confirm.create());
         });
         showDialog(b.create());
     }

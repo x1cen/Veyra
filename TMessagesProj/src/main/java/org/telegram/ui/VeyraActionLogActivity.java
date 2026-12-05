@@ -86,6 +86,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private static final int MENU_EXPORT_CSV = 11;
     private static final int MENU_EXPORT_JSON = 12;
     private static final int MENU_DASHBOARD = 13;
+    private static final int MENU_WATCH_RULES = 14;
 
     // Tab id of the Stats page (the others are VeyraActionLog.GROUP_*).
     private static final int TAB_STATS = 100;
@@ -892,13 +893,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     showRangePicker();
                 } else if (id == MENU_JUMP) {
                     pickJumpDate();
-                } else if (id == MENU_WATCH || id == MENU_UNWATCH) {
-                    boolean watch = id == MENU_WATCH;
-                    VeyraActionWatch.setWatched(currentAccount, userId, watch);
+                } else if (id == MENU_WATCH || id == MENU_WATCH_RULES) {
+                    showWatchRules();
+                } else if (id == MENU_UNWATCH) {
+                    VeyraActionWatch.setWatched(currentAccount, userId, false);
                     updateWatchItems();
-                    BulletinFactory.of(VeyraActionLogActivity.this).createSimpleBulletin(
-                            watch ? R.raw.silent_unmute : R.raw.silent_mute,
-                            watch ? "You'll get a notification for each new event of " + userName() : "Stopped watching " + userName()).show();
+                    BulletinFactory.of(VeyraActionLogActivity.this).createSimpleBulletin(R.raw.silent_mute, "Stopped watching " + userName()).show();
                 } else if (id == MENU_EXPORT_CSV || id == MENU_EXPORT_JSON) {
                     java.util.HashMap<Long, String> names = new java.util.HashMap<>();
                     names.put(userId, userName());
@@ -935,6 +935,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         otherItem = other;
         other.addSubItem(MENU_JUMP, R.drawable.msg_calendar, "Jump to Date");
         other.addSubItem(MENU_WATCH, R.drawable.msg_notifications, "Watch This Person");
+        other.addSubItem(MENU_WATCH_RULES, R.drawable.msg_notifications, "Notify Me About…");
         other.addSubItem(MENU_UNWATCH, R.drawable.msg_mute, "Stop Watching");
         other.addSubItem(MENU_EXPORT_CSV, R.drawable.msg_download, "Export as CSV");
         other.addSubItem(MENU_EXPORT_JSON, R.drawable.msg_download, "Export as JSON");
@@ -1006,6 +1007,45 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         boolean watched = VeyraActionWatch.isWatched(currentAccount, userId);
         otherItem.setSubItemShown(MENU_WATCH, !watched);
         otherItem.setSubItemShown(MENU_UNWATCH, watched);
+        otherItem.setSubItemShown(MENU_WATCH_RULES, watched);
+    }
+
+    // Which of the person's events post a notification; all ticked when they aren't watched yet.
+    private void showWatchRules() {
+        Context context = getParentActivity();
+        if (context == null) {
+            return;
+        }
+        int current = VeyraActionWatch.getMask(currentAccount, userId);
+        final int start = current != 0 ? current : VeyraActionWatch.WATCH_ALL;
+        final int[] mask = {start};
+        LinearLayout list = new LinearLayout(context);
+        list.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < VeyraActionWatch.CATEGORIES.length; i++) {
+            final int bit = VeyraActionWatch.CATEGORIES[i];
+            org.telegram.ui.Cells.CheckBoxCell cell = new org.telegram.ui.Cells.CheckBoxCell(context, 1);
+            cell.setBackground(Theme.getSelectorDrawable(false));
+            cell.setText(VeyraActionWatch.CATEGORY_TITLES[i], "", (start & bit) != 0, false);
+            cell.setOnClickListener(v -> {
+                boolean on = !cell.isChecked();
+                cell.setChecked(on, true);
+                mask[0] = on ? mask[0] | bit : mask[0] & ~bit;
+            });
+            list.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(context);
+        builder.setTitle(current != 0 ? "Notify Me About" : "Watch " + userName());
+        builder.setMessage("A notification for each new event of these kinds. Only categories the Action Log records are notified.");
+        builder.setView(list);
+        builder.setPositiveButton(current != 0 ? "Save" : "Watch", (d, w) -> {
+            VeyraActionWatch.setMask(currentAccount, userId, mask[0]);
+            updateWatchItems();
+            BulletinFactory.of(VeyraActionLogActivity.this).createSimpleBulletin(
+                    mask[0] != 0 ? R.raw.silent_unmute : R.raw.silent_mute,
+                    mask[0] != 0 ? "Watching " + userName() : "Stopped watching " + userName()).show();
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        showDialog(builder.create());
     }
 
     private Item itemAt(int position) {

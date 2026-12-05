@@ -22,6 +22,7 @@ public class VeyraScopesActivity extends VeyraSettingsBaseActivity {
             case VeyraScope.SCOPE_ANTI_DELETE: return VeyraUIConfig.antiDeleteEnabled;
             case VeyraScope.SCOPE_HISTORY: return VeyraUIConfig.editHistoryEnabled;
             case VeyraScope.SCOPE_REACTIONS: return VeyraUIConfig.reactionHistoryEnabled;
+            case VeyraScope.SCOPE_GROUP_LOG: return VeyraUIConfig.groupLogEnabled;
             default: return false;
         }
     }

@@ -175,6 +175,66 @@ public class VeyraGhost {
         return false;
     }
 
+    // ---- Mark as Read up to Here ----
+
+    // Requests built by markReadUpTo. ConnectionsManager lets exactly these objects through, so the
+    // receipt covers only the chosen message: a read task that happens to run at the same moment
+    // (with a higher max id) stays blocked.
+    private static final java.util.Set<Object> explicitRequests =
+            java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+
+    public static boolean consumeExplicitRequest(Object request) {
+        return request != null && !explicitRequests.isEmpty() && explicitRequests.remove(request);
+    }
+
+    // Message menu entry: incoming message in a chat whose read receipts are being hidden.
+    public static boolean canMarkReadUpTo(int account, MessageObject mo) {
+        if (!ghostMode || !hideRead || mo == null || mo.messageOwner == null || mo.isOut() || mo.getId() <= 0
+                || mo.scheduled || mo.isSponsored()) {
+            return false;
+        }
+        long did = mo.getDialogId();
+        if (did == 0 || org.telegram.messenger.DialogObject.isEncryptedDialog(did) || did == UserConfig.getInstance(account).getClientUserId()) {
+            return false;
+        }
+        return !isReadExempt(account, did);
+    }
+
+    // Sends a real read receipt up to (and including) mid; everything after it stays unread for the
+    // sender. The local read state and any held-back receipt are left as they are.
+    // threadId: the forum topic (or comment thread) shown, 0 for the whole chat.
+    public static void markReadUpTo(int account, long dialogId, int mid, long threadId) {
+        if (dialogId == 0 || mid <= 0) {
+            return;
+        }
+        org.telegram.messenger.MessagesController mc = org.telegram.messenger.MessagesController.getInstance(account);
+        org.telegram.tgnet.TLObject req;
+        if (threadId != 0) {
+            TLRPC.TL_messages_readDiscussion r = new TLRPC.TL_messages_readDiscussion();
+            r.peer = mc.getInputPeer(dialogId);
+            r.msg_id = (int) threadId;
+            r.read_max_id = mid;
+            req = r;
+        } else if (dialogId < 0 && org.telegram.messenger.ChatObject.isChannel(mc.getChat(-dialogId))) {
+            TLRPC.TL_channels_readHistory r = new TLRPC.TL_channels_readHistory();
+            r.channel = mc.getInputChannel(-dialogId);
+            r.max_id = mid;
+            req = r;
+        } else {
+            TLRPC.TL_messages_readHistory r = new TLRPC.TL_messages_readHistory();
+            r.peer = mc.getInputPeer(dialogId);
+            r.max_id = mid;
+            req = r;
+        }
+        explicitRequests.add(req);
+        ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
+            if (error == null && response instanceof TLRPC.TL_messages_affectedMessages) {
+                TLRPC.TL_messages_affectedMessages res = (TLRPC.TL_messages_affectedMessages) response;
+                mc.processNewDifferenceParams(-1, res.pts, -1, res.pts_count);
+            }
+        });
+    }
+
     public static boolean consumeSendReadAllowed(long dialogId) {
         Long expire = allowedReadDialogs.get(dialogId);
         if (expire != null) {

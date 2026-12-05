@@ -47,8 +47,10 @@ public final class VeyraDatabaseBackup {
     public static final String FORMAT = "veyra-database";
     public static final int VERSION = 1;
 
+    private static final String GROUP_LOG_COLUMNS = "gid, date, type, actor, actor_name, target, target_name, mid, old_value, new_value, extra";
     private static final String[] VEYRA_TABLES = {
-            "veyra_deleted_index", "veyra_deleted_messages", "veyra_deleted_chats", "veyra_action_profile"
+            "veyra_deleted_index", "veyra_deleted_messages", "veyra_deleted_chats", "veyra_action_profile",
+            "veyra_deleted_times"
     };
     private static final Pattern ACCOUNT_ENTRY = Pattern.compile("accounts/(\\d{1,20})\\.db");
     private static final long MAX_TEXT_ENTRY = 8L * 1024 * 1024;
@@ -109,17 +111,22 @@ public final class VeyraDatabaseBackup {
         CountDownLatch flushed = new CountDownLatch(1);
         VeyraActionLog.flush(flushed::countDown);
         flushed.await(10, TimeUnit.SECONDS);
+        CountDownLatch groupFlushed = new CountDownLatch(1);
+        VeyraGroupLog.flush(groupFlushed::countDown);
+        groupFlushed.await(10, TimeUnit.SECONDS);
 
         file.delete();
         Boolean ok = VeyraDatabase.getInstance(account).runLocked(db -> {
             try {
                 VeyraActionLog.ensureTables(db);
+                VeyraGroupLog.ensureTables(db);
                 db.executeFast("ATTACH DATABASE '" + quote(file.getAbsolutePath()) + "' AS ex").stepThis().dispose();
                 try {
                     for (String t : VEYRA_TABLES) {
                         db.executeFast("CREATE TABLE ex." + t + " AS SELECT * FROM main." + t).stepThis().dispose();
                     }
                     db.executeFast("CREATE TABLE ex.veyra_action_log AS SELECT uid, date, type, mid, old_value, new_value, extra FROM main.veyra_action_log").stepThis().dispose();
+                    db.executeFast("CREATE TABLE ex.veyra_group_log AS SELECT " + GROUP_LOG_COLUMNS + " FROM main.veyra_group_log").stepThis().dispose();
                 } finally {
                     db.executeFast("DETACH DATABASE ex").stepThis().dispose();
                 }
@@ -307,6 +314,7 @@ public final class VeyraDatabaseBackup {
         Boolean ok = VeyraDatabase.getInstance(account).runLocked(db -> {
             try {
                 VeyraActionLog.ensureTables(db);
+                VeyraGroupLog.ensureTables(db);
                 db.executeFast("ATTACH DATABASE '" + quote(file.getAbsolutePath()) + "' AS bk").stepThis().dispose();
                 try {
                     for (String t : VEYRA_TABLES) {
@@ -319,6 +327,12 @@ public final class VeyraDatabaseBackup {
                                 + "SELECT b.uid, b.date, b.type, b.mid, b.old_value, b.new_value, b.extra FROM bk.veyra_action_log b "
                                 + "WHERE NOT EXISTS (SELECT 1 FROM main.veyra_action_log m WHERE m.uid = b.uid AND m.date = b.date "
                                 + "AND m.type = b.type AND m.mid = b.mid AND m.new_value IS b.new_value)").stepThis().dispose();
+                    }
+                    if (hasTable(db, "veyra_group_log")) {
+                        db.executeFast("INSERT INTO main.veyra_group_log (" + GROUP_LOG_COLUMNS + ") "
+                                + "SELECT " + GROUP_LOG_COLUMNS.replace("gid,", "b.gid,") + " FROM bk.veyra_group_log b "
+                                + "WHERE NOT EXISTS (SELECT 1 FROM main.veyra_group_log m WHERE m.gid = b.gid AND m.date = b.date "
+                                + "AND m.type = b.type AND m.mid = b.mid AND m.target = b.target AND m.new_value IS b.new_value)").stepThis().dispose();
                     }
                 } finally {
                     db.executeFast("DETACH DATABASE bk").stepThis().dispose();

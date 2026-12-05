@@ -86,6 +86,7 @@ public class VeyraScope {
     public static final int SCOPE_ANTI_DELETE = 1;
     public static final int SCOPE_HISTORY = 2;
     public static final int SCOPE_REACTIONS = 3;
+    public static final int SCOPE_GROUP_LOG = 4;
 
     private static final HashMap<Integer, VeyraScope> REGISTRY = new HashMap<>();
     private static final ArrayList<VeyraScope> ALL = new ArrayList<>();
@@ -848,6 +849,8 @@ public class VeyraScope {
         }
         int type = classify(account, dialogId);
         switch (type) {
+            case PEER_PRIVATE:
+                return locked.contains(OPT_PRIVATE);
             case PEER_BOT:
                 return locked.contains(OPT_BOTS);
             case PEER_PRIVATE_CHANNEL:
@@ -1166,4 +1169,10 @@ public class VeyraScope {
             OPT_PUBLIC_GROUPS, OPT_PUBLIC_GROUPS_SMALL,
             OPT_SKIP_GROUPS_OWN_ADMIN), true, new String[]{
             OPT_BOTS, OPT_PRIVATE_CHANNELS, OPT_PUBLIC_CHANNELS, OPT_SKIP_CHANNELS_OWN_ADMIN});
+    // Group Action Log: groups only. By default small private groups where you're not an admin.
+    public static final VeyraScope GROUP_LOG = new VeyraScope(SCOPE_GROUP_LOG, "groupLog", defs(
+            OPT_PRIVATE_GROUPS, OPT_PRIVATE_GROUPS_SMALL,
+            OPT_SKIP_GROUPS_OWN_ADMIN), true, new String[]{
+            OPT_PRIVATE, OPT_CONTACTS, OPT_NON_CONTACTS, OPT_BOTS,
+            OPT_PRIVATE_CHANNELS, OPT_PUBLIC_CHANNELS, OPT_SKIP_CHANNELS_OWN_ADMIN});
 }

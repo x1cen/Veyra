@@ -57,6 +57,15 @@ public class VeyraUIConfig {
     public static volatile boolean actionLogStories = true;   // new stories
     // Entries older than this many days are deleted; 0 keeps everything.
     public static volatile int actionLogRetentionDays = 0;
+    // "Keep ... For" of the other history data (days, 0 = forever). See VeyraRetention.
+    public static volatile int deletedRetentionDays = 0;
+    public static volatile int editRetentionDays = 0;
+    public static volatile int reactionRetentionDays = 0;
+    public static volatile int groupLogRetentionDays = 0;
+    // Group Action Log (VeyraGroupLog): off by default, limited by VeyraScope.GROUP_LOG.
+    public static volatile boolean groupLogEnabled = false;
+    // Groups and channels you were removed or banned from, or that were deleted, stay read-only (VeyraRemovedChats).
+    public static volatile boolean keepRemovedChats = true;
 
     static {
         load();
@@ -104,6 +113,12 @@ public class VeyraUIConfig {
             actionLogLastSeen = prefs.getBoolean("actionLogLastSeen", true);
             actionLogStories = prefs.getBoolean("actionLogStories", true);
             actionLogRetentionDays = prefs.getInt("actionLogRetentionDays", 0);
+            deletedRetentionDays = prefs.getInt("deletedRetentionDays", 0);
+            editRetentionDays = prefs.getInt("editRetentionDays", 0);
+            reactionRetentionDays = prefs.getInt("reactionRetentionDays", 0);
+            groupLogRetentionDays = prefs.getInt("groupLogRetentionDays", 0);
+            groupLogEnabled = prefs.getBoolean("groupLogEnabled", false);
+            keepRemovedChats = prefs.getBoolean("keepRemovedChats", true);
         }
     }
 
@@ -153,6 +168,32 @@ public class VeyraUIConfig {
         save("actionLogRetentionDays", actionLogRetentionDays);
     }
 
+    // key: deletedRetentionDays, editRetentionDays, reactionRetentionDays, groupLogRetentionDays,
+    // actionLogRetentionDays.
+    public static int getRetentionDays(String key) {
+        switch (key) {
+            case "deletedRetentionDays": return deletedRetentionDays;
+            case "editRetentionDays": return editRetentionDays;
+            case "reactionRetentionDays": return reactionRetentionDays;
+            case "groupLogRetentionDays": return groupLogRetentionDays;
+            case "actionLogRetentionDays": return actionLogRetentionDays;
+            default: return 0;
+        }
+    }
+
+    public static void setRetentionDays(String key, int days) {
+        days = Math.max(0, days);
+        switch (key) {
+            case "deletedRetentionDays": deletedRetentionDays = days; break;
+            case "editRetentionDays": editRetentionDays = days; break;
+            case "reactionRetentionDays": reactionRetentionDays = days; break;
+            case "groupLogRetentionDays": groupLogRetentionDays = days; break;
+            case "actionLogRetentionDays": actionLogRetentionDays = days; break;
+            default: return;
+        }
+        save(key, days);
+    }
+
     public static void toggleMarkPeerDeletedChats() {
         markPeerDeletedChats = !markPeerDeletedChats;
         save("markPeerDeletedChats", markPeerDeletedChats);
@@ -161,6 +202,16 @@ public class VeyraUIConfig {
     public static void toggleReactionHistory() {
         reactionHistoryEnabled = !reactionHistoryEnabled;
         save("reactionHistoryEnabled", reactionHistoryEnabled);
+    }
+
+    public static void toggleKeepRemovedChats() {
+        keepRemovedChats = !keepRemovedChats;
+        save("keepRemovedChats", keepRemovedChats);
+    }
+
+    public static void setGroupLogEnabled(boolean value) {
+        groupLogEnabled = value;
+        save("groupLogEnabled", value);
     }
 
     public static void toggleAntiDelete() {
