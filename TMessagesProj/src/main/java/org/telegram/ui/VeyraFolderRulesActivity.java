@@ -59,7 +59,7 @@ public class VeyraFolderRulesActivity extends VeyraSettingsBaseActivity {
                     () -> showRulePicker(f.id, name)
             ));
         }
-        r.add(VeyraSettingsRow.info("Chats you change by hand in Included Chats are not affected. If a chat is in an Always folder and a Never folder, Never wins."));
+        r.add(VeyraSettingsRow.info("Chats changed by hand in Included Chats aren't affected. A chat in both an Always and a Never folder is left out."));
         return r;
     }
 

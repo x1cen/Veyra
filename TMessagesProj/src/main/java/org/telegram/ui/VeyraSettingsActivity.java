@@ -150,14 +150,14 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
 
     private void buildMain(List<VeyraSettingsRow> r) {
         r.add(VeyraSettingsRow.shadow());
-        r.add(category(IconBackgroundColors.GREEN, R.drawable.settings_privacy, "Privacy & Security", "Ghost mode, phone number, identity", SECTION_PRIVACY));
+        r.add(category(IconBackgroundColors.GREEN, R.drawable.settings_privacy, "Privacy & Security", "Ghost Mode, hidden phone number", SECTION_PRIVACY));
         r.add(category(IconBackgroundColors.ORANGE_DEEP, R.drawable.msg_recent, "Message History", "Deleted messages, edits, Action Log", SECTION_HISTORY));
         VeyraSettingsRow scopes = VeyraSettingsRow.category(IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_folders, "Chat Scopes", () -> presentFragment(new VeyraScopesActivity()));
         scopes.subtitle = "Where each feature works";
         r.add(scopes);
         r.add(VeyraSettingsRow.shadow());
-        r.add(category(IconBackgroundColors.ORANGE, R.drawable.settings_chat, "Chats", "Indicators, groups, chat behavior", SECTION_CHATS));
-        r.add(category(IconBackgroundColors.RED, R.drawable.msg_media, "Media", "Send confirmation, playback", SECTION_MEDIA));
+        r.add(category(IconBackgroundColors.ORANGE, R.drawable.settings_chat, "Chats", "Chat icons, blocked users, scrolling", SECTION_CHATS));
+        r.add(category(IconBackgroundColors.RED, R.drawable.msg_media, "Media", "Confirm before sending, voice playback", SECTION_MEDIA));
         r.add(VeyraSettingsRow.shadow());
         r.add(category(IconBackgroundColors.BLUE_DEEP, R.drawable.settings_data, "Data & Storage", "Download speed, storage, backup", SECTION_NETWORK));
         r.add(category(IconBackgroundColors.GRAY, R.drawable.settings_features, "General", "Calls, updates, backup", SECTION_GENERAL));
@@ -168,7 +168,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Ghost Mode"));
         r.add(VeyraSettingsRow.toggleWithAction(
                 "Ghost Mode",
-                VeyraGhost.ghostMode ? "Enabled. Tap to configure options" : "Disabled. Tap to enable",
+                VeyraGhost.ghostMode ? "On. Tap for options" : "Off. Tap to turn on",
                 () -> VeyraGhost.ghostMode,
                 val -> {
                     VeyraGhost.toggleGhostMode();
@@ -189,7 +189,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Account"));
         r.add(VeyraSettingsRow.toggle(
                 "Hide My Phone Number",
-                "Mask your phone number in accounts list and profile screen",
+                "Hidden in your profile and the account list",
                 () -> VeyraUIConfig.hidePhoneNumber,
                 val -> VeyraUIConfig.toggleHidePhoneNumber(),
                 false
@@ -213,14 +213,14 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Online Status"));
         r.add(VeyraSettingsRow.toggle(
                 "Hide Online Status",
-                "Appear offline to other users at all times",
+                "Always appear offline to others",
                 () -> VeyraGhost.hideOnline,
                 val -> { VeyraGhost.toggleHideOnline(); reloadRows(); },
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Go Offline After Sending",
-                "Sending a message briefly shows you online; switch back to offline right after",
+                "Sending shows you online; go offline again right away",
                 () -> VeyraGhost.offlineAfterMessage,
                 val -> VeyraGhost.toggleOfflineAfterMessage(),
                 false
@@ -230,21 +230,21 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Typing & Actions"));
         r.add(VeyraSettingsRow.toggle(
                 "Hide Typing & Actions",
-                "Don't show others what you're doing in a chat",
+                "Others don't see \"typing…\" and similar",
                 () -> VeyraGhost.hideTyping,
                 val -> { VeyraGhost.toggleHideTyping(); reloadRows(); },
                 true
         ));
-        r.add(VeyraSettingsRow.toggle("Typing", "Text, stickers and other actions",
+        r.add(VeyraSettingsRow.toggle("Typing", "Typing, choosing stickers and more",
                 () -> VeyraGhost.hideTypingText, val -> VeyraGhost.toggleHideTypingText(), true
         ).enabledWhen(() -> VeyraGhost.hideTyping));
-        r.add(VeyraSettingsRow.toggle("Recording Voice", "Recording and uploading voice messages",
+        r.add(VeyraSettingsRow.toggle("Recording Voice", "Recording or sending voice messages",
                 () -> VeyraGhost.hideTypingVoice, val -> VeyraGhost.toggleHideTypingVoice(), true
         ).enabledWhen(() -> VeyraGhost.hideTyping));
-        r.add(VeyraSettingsRow.toggle("Recording Video", "Videos and video messages",
+        r.add(VeyraSettingsRow.toggle("Recording Video", "Recording videos and video messages",
                 () -> VeyraGhost.hideTypingVideo, val -> VeyraGhost.toggleHideTypingVideo(), true
         ).enabledWhen(() -> VeyraGhost.hideTyping));
-        r.add(VeyraSettingsRow.toggle("Uploading Files", "Photos and documents",
+        r.add(VeyraSettingsRow.toggle("Uploading Files", "Sending photos and files",
                 () -> VeyraGhost.hideTypingFiles, val -> VeyraGhost.toggleHideTypingFiles(), false
         ).enabledWhen(() -> VeyraGhost.hideTyping));
         r.add(VeyraSettingsRow.shadow());
@@ -252,24 +252,24 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Read Receipts"));
         r.add(VeyraSettingsRow.toggle(
                 "Hide Read Receipts",
-                "Read messages without the sender seeing it",
+                "Read messages without the sender knowing",
                 () -> VeyraGhost.hideRead,
                 val -> { VeyraGhost.toggleHideRead(); reloadRows(); },
                 true
         ));
-        r.add(VeyraSettingsRow.toggle("Mark as Read on Reply", "Recommended. When you reply, the chat is marked as read",
+        r.add(VeyraSettingsRow.toggle("Mark as Read on Reply", "Recommended. Replying marks the chat as read",
                 () -> VeyraGhost.readOnReply, val -> VeyraGhost.toggleReadOnReply(), true
         ).enabledWhen(() -> VeyraGhost.hideRead));
         r.add(VeyraSettingsRow.toggle("Secret Chats", "Also hide read receipts in secret chats",
                 () -> VeyraGhost.hideSecretRead, val -> VeyraGhost.toggleHideSecretRead(), true
         ).enabledWhen(() -> VeyraGhost.hideRead));
-        r.add(VeyraSettingsRow.toggle("Reactions", "Don't report that you've seen reactions to your messages",
+        r.add(VeyraSettingsRow.toggle("Reactions", "Seen reactions to your messages aren't reported",
                 () -> VeyraGhost.hideReadReactions, val -> VeyraGhost.toggleHideReadReactions(), true
         ).enabledWhen(() -> VeyraGhost.hideRead));
-        r.add(VeyraSettingsRow.toggle("Voice & Video Playback", "Don't report played voice and video messages. Mentions and view-once media are always reported",
+        r.add(VeyraSettingsRow.toggle("Voice & Video Playback", "Played voice and video messages aren't reported, except mentions and view-once",
                 () -> VeyraGhost.hideMediaReceipts, val -> VeyraGhost.toggleHideMediaReceipts(), false
         ).enabledWhen(() -> VeyraGhost.hideRead));
-        r.add(VeyraSettingsRow.toggle("Mark All as Read Stays Local", "The Mark all as read button only clears unread badges on this device. Telegram is not told",
+        r.add(VeyraSettingsRow.toggle("Mark All as Read Stays Local", "Mark all as read clears badges only on this device",
                 () -> VeyraGhost.markAllReadLocalOnly, val -> VeyraGhost.toggleMarkAllReadLocalOnly(), true
         ));
         r.add(VeyraSettingsRow.button("Sync with Telegram", false, false, this::showSyncWithTelegramAlert));
@@ -282,19 +282,19 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 false,
                 () -> presentFragment(new VeyraScopeSettingsActivity(VeyraScope.SCOPE_GHOST_READ))
         ).enabledWhen(() -> VeyraGhost.hideRead));
-        r.add(VeyraSettingsRow.info("Choose the chats where read receipts are hidden. Every other chat sends them as usual."));
+        r.add(VeyraSettingsRow.info("Read receipts are hidden only in these chats. All other chats send them as usual."));
 
         r.add(VeyraSettingsRow.header("Views"));
         r.add(VeyraSettingsRow.toggle(
                 "Stealth Story Views",
-                "View stories anonymously without appearing in viewer list",
+                "Watch stories without appearing in the viewer list",
                 () -> VeyraGhost.hideStories,
                 val -> VeyraGhost.toggleHideStories(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Anonymous Channel Browsing",
-                "Reading channel posts doesn't increase their view count",
+                "Your reading doesn't add to post view counts",
                 () -> VeyraGhost.hideChannelViews,
                 val -> VeyraGhost.toggleHideChannelViews(),
                 false
@@ -306,7 +306,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Deleted Messages"));
         r.add(featureToggle(
                 "Keep Deleted Messages",
-                "Messages others delete stay in the chat, marked as deleted",
+                "Messages others delete stay, marked as deleted",
                 () -> VeyraUIConfig.antiDeleteEnabled,
                 VeyraUIConfig::toggleAntiDelete,
                 VeyraScope.SCOPE_ANTI_DELETE,
@@ -314,14 +314,14 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Keep Chats I Was Removed From",
-                "Groups and channels you were removed or banned from, or that were deleted, stay in your list read-only",
+                "Stay in your list, read-only, after a ban, removal or deletion",
                 () -> VeyraUIConfig.keepRemovedChats,
                 val -> VeyraUIConfig.toggleKeepRemovedChats(),
                 true
         ));
         r.add(VeyraSettingsRow.detail("All Deleted Messages", () -> "Every kept message, by deletion date", true, () -> presentFragment(new VeyraDeletedMessagesActivity())));
         r.add(retentionRow("Keep Deleted Messages For", "deletedRetentionDays", "Keep Deleted Messages For"));
-        r.add(VeyraSettingsRow.info("Kept messages and their media are stored only on this device. Manage them in Data & Storage > Manage Veyra Storage. Forever means they are never deleted automatically; otherwise they are removed that long after they were deleted."));
+        r.add(VeyraSettingsRow.info("Stored only on this device; manage them in Data & Storage > Manage Veyra Storage. With a period other than Forever, messages are removed that long after they were deleted."));
 
         r.add(VeyraSettingsRow.header("Edits & Reactions"));
         r.add(featureToggle(
@@ -334,7 +334,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(featureToggle(
                 "Reaction History",
-                "Remember reactions that were taken back",
+                "Keep reactions people take back",
                 () -> VeyraUIConfig.reactionHistoryEnabled,
                 VeyraUIConfig::toggleReactionHistory,
                 VeyraScope.SCOPE_REACTIONS,
@@ -342,25 +342,25 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(retentionRow("Keep Edit History For", "editRetentionDays", "Keep Edit History For"));
         r.add(retentionRow("Keep Reaction History For", "reactionRetentionDays", "Keep Reaction History For"));
-        r.add(VeyraSettingsRow.info("Long-press a message and choose Edit History or Reaction History to see what changed. Forever keeps every version; otherwise a version is removed that long after it was saved."));
+        r.add(VeyraSettingsRow.info("Long-press a message > Edit History or Reaction History. With a period other than Forever, entries are removed that long after they were saved."));
 
         r.add(VeyraSettingsRow.header("Action Log"));
         r.add(VeyraSettingsRow.toggle(
                 "Action Log for Private Chats",
-                "Record deleted, edited and reacted messages and every profile change of the people you chat with",
+                "Deletions, edits, reactions and profile changes of people you chat with",
                 () -> VeyraUIConfig.actionLogEnabled,
                 val -> { VeyraUIConfig.toggleActionLog(); reloadRows(); },
                 true
         ));
-        r.add(actionLogCategory("Deleted & Edited Messages", "Messages they delete or edit, and a chat deleted for both sides", "actionLogMessages", () -> VeyraUIConfig.actionLogMessages));
-        r.add(actionLogCategory("Reactions", "Reactions they add to or take back from messages", "actionLogReactions", () -> VeyraUIConfig.actionLogReactions));
-        r.add(actionLogCategory("Profile Changes", "Name, username, photo, phone, bio, emoji status, birthday, Premium, contact", "actionLogProfile", () -> VeyraUIConfig.actionLogProfile));
-        r.add(actionLogCategory("Typing Without Sending", "They typed or recorded and stopped without sending anything", "actionLogTyping", () -> VeyraUIConfig.actionLogTyping));
-        r.add(actionLogCategory("Last Seen Hidden or Shown", "They hid their last seen from you, or showed it again", "actionLogLastSeen", () -> VeyraUIConfig.actionLogLastSeen));
+        r.add(actionLogCategory("Deleted & Edited Messages", "Also when they delete the whole chat", "actionLogMessages", () -> VeyraUIConfig.actionLogMessages));
+        r.add(actionLogCategory("Reactions", "Reactions they add or take back", "actionLogReactions", () -> VeyraUIConfig.actionLogReactions));
+        r.add(actionLogCategory("Profile Changes", "Name, username, photo, bio, phone and more", "actionLogProfile", () -> VeyraUIConfig.actionLogProfile));
+        r.add(actionLogCategory("Typing Without Sending", "They typed or recorded but sent nothing", "actionLogTyping", () -> VeyraUIConfig.actionLogTyping));
+        r.add(actionLogCategory("Last Seen Hidden or Shown", "They hid or showed their last seen", "actionLogLastSeen", () -> VeyraUIConfig.actionLogLastSeen));
         r.add(actionLogCategory("New Stories", "When they post stories", "actionLogStories", () -> VeyraUIConfig.actionLogStories));
         r.add(VeyraSettingsRow.toggle(
                 "Online Status",
-                "When they come online and go offline. Logs a lot",
+                "Each time they come online. Logs a lot",
                 () -> VeyraUIConfig.actionLogOnline,
                 val -> VeyraUIConfig.toggleActionLogOnline(),
                 true
@@ -377,12 +377,12 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 () -> presentFragment(new VeyraActionLogDashboardActivity())
         ));
         r.add(VeyraSettingsRow.button("Clear All Action Logs", true, false, this::confirmClearActionLogs));
-        r.add(VeyraSettingsRow.info("Open a person's log from the clock icon next to \u22ee in their profile; there you can also watch them (a notification for each new event) or export the log as CSV or JSON. Bots and Telegram's service accounts are not logged. Stored only on this device."));
+        r.add(VeyraSettingsRow.info("Open a log from the clock icon in a person's profile; there you can watch them or export the log. Bots aren't logged. Stored only on this device."));
 
         r.add(VeyraSettingsRow.header("Group Action Log"));
         r.add(featureToggle(
                 "Group Action Log",
-                "Record who joins, leaves, is added or removed, renames, pins, and deleted and edited messages in groups",
+                "Joins, leaves, removals, renames, pins, deleted and edited messages",
                 () -> VeyraUIConfig.groupLogEnabled,
                 () -> VeyraUIConfig.setGroupLogEnabled(!VeyraUIConfig.groupLogEnabled),
                 VeyraScope.SCOPE_GROUP_LOG,
@@ -390,7 +390,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(retentionRow("Keep Group Entries For", "groupLogRetentionDays", "Keep Group Action Log Entries For"));
         r.add(VeyraSettingsRow.detail("All Groups' Logs", () -> "Every logged group in one timeline", false, () -> presentFragment(new VeyraGroupLogActivity(0))));
-        r.add(VeyraSettingsRow.info("Off by default. By default it covers small private groups where you're not an admin; tap the switch's row to change which groups. Groups you manage already have Telegram's own Recent Actions. Open a group's log from the clock icon next to \u22ee in its profile. Stored only on this device."));
+        r.add(VeyraSettingsRow.info("By default: small private groups you don't manage (those already have Recent Actions). Tap the row to change. Open a group's log from the clock icon in its profile. Stored only on this device."));
     }
 
     private VeyraSettingsRow actionLogCategory(String title, String subtitle, String key, java.util.function.BooleanSupplier getter) {
@@ -498,24 +498,24 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Indicators"));
         r.add(VeyraSettingsRow.toggle(
                 "Feature Icons in Chats",
-                "Next to the chat name at the top of a chat: a ghost when read receipts are hidden, a shield when deleted messages are kept",
+                "By the chat name: ghost = reads hidden, shield = deletions kept",
                 () -> VeyraUIConfig.showChatFeatureBadges,
                 val -> VeyraUIConfig.toggleShowChatFeatureBadges(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Mark Chats Deleted by Others",
-                "A red trash icon next to the chat name at the top of chats the other person deleted for both sides",
+                "A red trash icon when they cleared the chat for both sides",
                 () -> VeyraUIConfig.markPeerDeletedChats,
                 val -> VeyraUIConfig.toggleMarkPeerDeletedChats(),
                 false
         ));
-        r.add(VeyraSettingsRow.info("The trash icon needs Keep Deleted Messages: Veyra can only tell a chat was wiped if it kept its messages."));
+        r.add(VeyraSettingsRow.info("Needs Keep Deleted Messages: a wiped chat is only noticed if its messages were kept."));
 
         r.add(VeyraSettingsRow.header("Groups"));
         r.add(VeyraSettingsRow.toggle(
                 "Ignore Blocked Users",
-                "Blur media and collapse messages from people you blocked",
+                "Collapse messages and blur media from people you blocked",
                 () -> VeyraUIConfig.ignoreBlocked,
                 val -> VeyraUIConfig.toggleIgnoreBlocked(),
                 false
@@ -525,14 +525,14 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Behavior"));
         r.add(VeyraSettingsRow.toggle(
                 "Hide Keyboard on Scroll",
-                "Dismiss keyboard automatically when dragging message list",
+                "Close the keyboard when you scroll messages",
                 () -> VeyraUIConfig.hideKeyboardOnChatScroll,
                 val -> VeyraUIConfig.toggleHideKeyboardOnChatScroll(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Disable Jump to Next Channel",
-                "Stop pull-to-jump to next unread channel at the bottom",
+                "No pull-up to the next unread channel",
                 () -> VeyraUIConfig.disableJumpToNextChannel,
                 val -> VeyraUIConfig.toggleDisableJumpToNextChannel(),
                 false
@@ -544,7 +544,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Confirm Before Sending"));
         r.add(VeyraSettingsRow.toggleWithAction(
                 "Confirm Before Sending",
-                VeyraUIConfig.confirmBeforeSending ? "Enabled. Tap to configure media types" : "Disabled. Tap to enable",
+                VeyraUIConfig.confirmBeforeSending ? "On. Tap to choose media types" : "Off. Tap to turn on",
                 () -> VeyraUIConfig.confirmBeforeSending,
                 val -> {
                     VeyraUIConfig.toggleConfirmBeforeSending();
@@ -565,7 +565,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Playback"));
         r.add(VeyraSettingsRow.toggle(
                 "Disable Voice Auto-Play",
-                "Play only the selected voice note and do not auto-play next",
+                "Don't play the next voice message automatically",
                 () -> VeyraUIConfig.disableVoiceAutoPlay,
                 val -> VeyraUIConfig.toggleDisableVoiceAutoPlay(),
                 false
@@ -577,49 +577,49 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Media Confirmation Types"));
         r.add(VeyraSettingsRow.toggle(
                 "Photos & Videos",
-                "Ask for confirmation before sending photos and videos",
+                "Ask before sending photos or videos",
                 () -> VeyraUIConfig.confirmSendPhotoVideo,
                 val -> VeyraUIConfig.toggleConfirmSendPhotoVideo(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Voice Messages",
-                "Review voice notes and ask for confirmation before sending",
+                "Listen to the recording, then confirm",
                 () -> VeyraUIConfig.confirmSendVoice,
                 val -> VeyraUIConfig.toggleConfirmSendVoice(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Video Messages",
-                "Ask for confirmation before sending round video messages",
+                "Ask before sending round videos",
                 () -> VeyraUIConfig.confirmSendRoundVideo,
                 val -> VeyraUIConfig.toggleConfirmSendRoundVideo(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "GIFs",
-                "Ask for confirmation before sending GIFs",
+                "Ask before sending a GIF",
                 () -> VeyraUIConfig.confirmSendGif,
                 val -> VeyraUIConfig.toggleConfirmSendGif(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Stickers",
-                "Ask for confirmation before sending stickers",
+                "Ask before sending a sticker",
                 () -> VeyraUIConfig.confirmSendSticker,
                 val -> VeyraUIConfig.toggleConfirmSendSticker(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Files & Documents",
-                "Ask for confirmation before sending files and documents",
+                "Ask before sending a file",
                 () -> VeyraUIConfig.confirmSendDocument,
                 val -> VeyraUIConfig.toggleConfirmSendDocument(),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Audio & Music",
-                "Ask for confirmation before sending audio files",
+                "Ask before sending audio files",
                 () -> VeyraUIConfig.confirmSendAudio,
                 val -> VeyraUIConfig.toggleConfirmSendAudio(),
                 false
@@ -683,7 +683,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Database Backup"));
         r.add(VeyraSettingsRow.button("Export Veyra Database", false, true, () -> pickFile(true, REQUEST_EXPORT_DATABASE, "veyra-database-")));
         r.add(VeyraSettingsRow.button("Import Veyra Database", false, false, () -> pickFile(false, REQUEST_IMPORT_DATABASE, null)));
-        r.add(VeyraSettingsRow.info("One .zip file with kept deleted messages, edit and reaction history and Action Logs of all your accounts, plus your Veyra settings. Import adds to what is already here and never deletes. Media files of kept messages are not included."));
+        r.add(VeyraSettingsRow.info("One .zip with the kept messages, histories and logs of all accounts, plus your settings (no media files). Importing only adds; nothing is deleted."));
     }
 
     public static long getVeyraDataSize(int account) {
@@ -780,7 +780,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Calls"));
         r.add(VeyraSettingsRow.toggle(
                 "Ask Before Calling",
-                "Show confirmation dialog before initiating voice or video calls",
+                "Confirm before starting a voice or video call",
                 () -> VeyraUIConfig.askBeforeCall,
                 val -> VeyraUIConfig.toggleAskBeforeCall(),
                 false
@@ -791,14 +791,14 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.detail("Installed Version", VeyraUpdater.currentVersionLabel(), true));
         r.add(VeyraSettingsRow.toggle(
                 "Check for Updates Automatically",
-                "Look for new Veyra releases on GitHub every few hours",
+                "Checks GitHub every few hours",
                 () -> VeyraUpdater.getInstance().autoCheck,
                 val -> VeyraUpdater.getInstance().setAutoCheck(!VeyraUpdater.getInstance().autoCheck),
                 true
         ));
         r.add(VeyraSettingsRow.toggle(
                 "Beta Channel",
-                "Get beta builds from the dev branch. Off: stable builds from master only",
+                "Also get beta builds. Off: stable releases only",
                 () -> VeyraUpdater.getInstance().betaChannel,
                 val -> VeyraUpdater.getInstance().setBetaChannel(!VeyraUpdater.getInstance().betaChannel),
                 true
@@ -809,7 +809,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Backup"));
         r.add(VeyraSettingsRow.button("Export Settings", false, true, this::exportSettings));
         r.add(VeyraSettingsRow.button("Import Settings", false, false, this::importSettings));
-        r.add(VeyraSettingsRow.info("Saves your Veyra settings and chat scopes to a file. API credentials, device identity and kept messages are never included."));
+        r.add(VeyraSettingsRow.info("Your Veyra settings and chat scopes in one file. API credentials, device identity and messages aren't included."));
     }
 
     private void exportSettings() {
