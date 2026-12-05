@@ -100,7 +100,8 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         String media;     // "Photo", "Voice message", ... or null
         String chatName;
         String senderName;
-        TLObject chatPeer; // TLRPC.User or TLRPC.Chat, for the avatar
+        TLObject chatPeer; // TLRPC.User or TLRPC.Chat of the chat
+        TLObject senderPeer; // who sent it (the row's avatar), or null
         int kind;          // TAB_PRIVATE, TAB_GROUPS or TAB_CHANNELS
     }
 
@@ -272,13 +273,13 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             item.kind = chat != null && org.telegram.messenger.ChatObject.isChannelAndNotMegaGroup(chat) ? TAB_CHANNELS : TAB_GROUPS;
             if (item.senderId == 0) item.senderId = item.out ? self : did;
         }
-        if (item.senderId == self) {
-            item.senderName = "You";
-        } else if (item.senderId > 0) {
+        if (item.senderId > 0) {
             TLRPC.User u = peerUser(account, item.senderId, peers);
-            item.senderName = u != null ? UserObject.getUserName(u) : "User " + item.senderId;
+            item.senderPeer = u;
+            item.senderName = item.senderId == self ? "You" : u != null ? UserObject.getUserName(u) : "User " + item.senderId;
         } else if (item.senderId < 0) {
             TLRPC.Chat c = peerChat(account, -item.senderId, peers);
+            item.senderPeer = c;
             item.senderName = c != null ? c.title : item.chatName;
         }
         if (item.text == null) item.text = "";
@@ -370,11 +371,12 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             chats.put(item.dialogId, Boolean.TRUE);
         }
         if (actionBar != null) {
+            // A chat or person filter becomes the title; the subtitle only counts.
+            actionBar.setTitle(filterName != null ? filterName : "Deleted Messages");
             StringBuilder sub = new StringBuilder();
             if (loaded) {
-                sub.append(list.size() == 1 ? "1 message" : list.size() + " messages");
-                sub.append(" • ").append(chats.size() == 1 ? "1 chat" : chats.size() + " chats");
-                if (filterName != null) sub.append(" • ").append(filterName);
+                sub.append(list.size() == 1 ? "1 deleted message" : list.size() + " deleted messages");
+                if (filterDialogId == 0 && chats.size() > 1) sub.append(" in ").append(chats.size()).append(" chats");
                 if (rangePreset != RANGE_ALL) sub.append(" • ").append(rangeTitle());
             }
             actionBar.setSubtitle(sub.toString());
@@ -391,6 +393,23 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         if (adapter != null) {
             adapter.notifyDataSetChanged();
         }
+    }
+
+    // Just the time when it was sent the day it was deleted, else the day and time.
+    private static String sentText(int sent, int deleted) {
+        String time = VeyraActionLogActivity.time(sent);
+        if (VeyraActionLogActivity.dayKey(sent) == VeyraActionLogActivity.dayKey(deleted)) {
+            return time;
+        }
+        long now = System.currentTimeMillis();
+        java.util.Calendar a = java.util.Calendar.getInstance();
+        a.setTimeInMillis(sent * 1000L);
+        java.util.Calendar b = java.util.Calendar.getInstance();
+        b.setTimeInMillis(now);
+        String day = a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR)
+                ? LocaleController.getInstance().getFormatterDayMonth().format(sent * 1000L)
+                : LocaleController.getInstance().getFormatterYear().format(sent * 1000L);
+        return day + ", " + time;
     }
 
     private String rangeTitle() {
@@ -684,7 +703,7 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         }
     }
 
-    // Chat avatar; chat name and deletion time; sender and text; sent / deleted dates.
+    // Sender's avatar; sender and the time it was deleted; the message; where and when it was sent.
     private final class ItemCell extends FrameLayout {
         private final BackupImageView avatarView;
         private final AvatarDrawable avatarDrawable = new AvatarDrawable();
@@ -698,8 +717,8 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             setWillNotDraw(false);
             boolean rtl = LocaleController.isRTL;
             avatarView = new BackupImageView(context);
-            avatarView.setRoundRadius(AndroidUtilities.dp(22));
-            addView(avatarView, LayoutHelper.createFrame(44, 44, (rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, 16, 10, 16, 0));
+            avatarView.setRoundRadius(AndroidUtilities.dp(21));
+            addView(avatarView, LayoutHelper.createFrame(42, 42, (rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, 16, 12, 16, 0));
 
             LinearLayout content = new LinearLayout(context);
             content.setOrientation(LinearLayout.VERTICAL);
@@ -724,52 +743,77 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             content.addView(top, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             textView = new TextView(context);
-            textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
             textView.setMaxLines(3);
             textView.setEllipsize(TextUtils.TruncateAt.END);
-            textView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+            textView.setLineSpacing(AndroidUtilities.dp(1), 1f);
+            textView.setTextDirection(TEXT_DIRECTION_FIRST_STRONG_LTR);
             content.addView(textView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
             datesView = new TextView(context);
-            datesView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            datesView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             datesView.setSingleLine(true);
             datesView.setEllipsize(TextUtils.TruncateAt.END);
             datesView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
-            content.addView(datesView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 3, 0, 0));
+            content.addView(datesView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
 
-            addView(content, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, rtl ? 16 : 74, 10, rtl ? 74 : 16, 10));
+            addView(content, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, rtl ? 16 : 72, 11, rtl ? 72 : 16, 11));
         }
 
         void set(Item item) {
-            if (item.chatPeer != null) {
-                avatarDrawable.setInfo(currentAccount, item.chatPeer);
-                avatarView.setForUserOrChat(item.chatPeer, avatarDrawable);
+            TLObject peer = item.senderPeer != null ? item.senderPeer : item.chatPeer;
+            if (peer != null) {
+                avatarDrawable.setInfo(currentAccount, peer);
+                avatarView.setForUserOrChat(peer, avatarDrawable);
             } else {
-                avatarDrawable.setInfo(item.dialogId, item.chatName, null);
+                long id = item.senderId != 0 ? item.senderId : item.dialogId;
+                avatarDrawable.setInfo(id, item.senderName != null ? item.senderName : item.chatName, null);
                 avatarView.setImageDrawable(avatarDrawable);
             }
             int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
             int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            int accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText);
             nameView.setTextColor(black);
             timeView.setTextColor(gray);
             textView.setTextColor(black);
             datesView.setTextColor(gray);
-            nameView.setText(Emoji.replaceEmoji(item.chatName != null ? item.chatName : "", nameView.getPaint().getFontMetricsInt(), false));
+
+            String name = item.senderName != null ? item.senderName : item.chatName;
+            nameView.setText(Emoji.replaceEmoji(name != null ? name : "", nameView.getPaint().getFontMetricsInt(), false));
             timeView.setText(VeyraActionLogActivity.time(item.deletedAt));
 
-            StringBuilder sb = new StringBuilder();
-            if (item.kind == TAB_GROUPS && item.senderName != null || item.out) {
-                sb.append(item.senderName != null ? item.senderName : "You").append(": ");
-            }
+            // The media type in the accent colour, then the text.
+            android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
             if (item.media != null) {
-                sb.append('[').append(item.media).append(']');
-                if (!TextUtils.isEmpty(item.text)) sb.append(' ');
+                sb.append(item.media);
+                sb.setSpan(new android.text.style.ForegroundColorSpan(accent), 0, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (!TextUtils.isEmpty(item.text)) sb.append(", ");
             }
-            sb.append(item.text.replace('\n', ' '));
-            if (sb.length() == 0) sb.append("(empty message)");
-            textView.setText(Emoji.replaceEmoji(sb.toString(), textView.getPaint().getFontMetricsInt(), false));
-            String sent = item.date > 0 ? "Sent " + VeyraActionLogActivity.dateTime(item.date) + "  •  " : "";
-            datesView.setText(sent + "Deleted " + VeyraActionLogActivity.dateTime(item.deletedAt));
+            sb.append(Emoji.replaceEmoji(item.text.replace('\n', ' '), textView.getPaint().getFontMetricsInt(), false));
+            if (sb.length() == 0) {
+                sb.append("Empty message");
+                sb.setSpan(new android.text.style.ForegroundColorSpan(gray), 0, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            textView.setText(sb);
+
+            // Where (unless the list is already one chat, or it's the sender's own private chat) and when sent.
+            StringBuilder where = new StringBuilder();
+            if (filterDialogId == 0 && item.chatName != null) {
+                if (item.kind != TAB_PRIVATE) {
+                    where.append("in ").append(item.chatName);
+                } else if (item.out) {
+                    where.append("to ").append(item.chatName);
+                }
+            }
+            if (item.date > 0) {
+                if (where.length() > 0) where.append("  •  ");
+                where.append("sent ").append(sentText(item.date, item.deletedAt));
+            }
+            if (where.length() > 0) {
+                where.setCharAt(0, Character.toUpperCase(where.charAt(0)));
+            }
+            datesView.setVisibility(where.length() > 0 ? VISIBLE : GONE);
+            datesView.setText(Emoji.replaceEmoji(where.toString(), datesView.getPaint().getFontMetricsInt(), false));
         }
 
         @Override
