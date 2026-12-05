@@ -180,10 +180,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         int until;
     }
 
+    // Event count, first event and profile changes in the period (General's grid).
     private static final class Summary {
-        int deleted;
-        int edited;
-        int reactions;
         int profile;
         int since;
         int total;
@@ -491,25 +489,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         Summary s = new Summary();
         for (int i = 0; i < all.size(); i++) {
             VeyraActionLog.Entry e = all.get(i);
-            switch (e.type) {
-                case VeyraActionLog.TYPE_MESSAGE_DELETED:
-                    s.deleted++;
-                    break;
-                case VeyraActionLog.TYPE_MESSAGES_DELETED:
-                    s.deleted += Math.max(1, e.extra);
-                    break;
-                case VeyraActionLog.TYPE_MESSAGE_EDITED:
-                    s.edited++;
-                    break;
-                case VeyraActionLog.TYPE_REACTION_ADDED:
-                case VeyraActionLog.TYPE_REACTION_REMOVED:
-                    s.reactions++;
-                    break;
-                default:
-                    if (VeyraActionLog.groupOf(e.type) == VeyraActionLog.GROUP_PROFILE) {
-                        s.profile++;
-                    }
-                    break;
+            if (VeyraActionLog.groupOf(e.type) == VeyraActionLog.GROUP_PROFILE) {
+                s.profile++;
             }
             if (s.since == 0 || e.date < s.since) {
                 s.since = e.date;
@@ -780,7 +761,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
         final int generation = ++statsGeneration;
         if (statsLayout.getChildCount() == 0) {
-            addOverview(statsLayout.getContext());
+            addPeriodChips();
         }
         VeyraActionLog.readDelay(currentAccount, userId, read -> VeyraActionStats.compute(currentAccount, userId, rangeFrom, rangeTo, all, result -> {
             if (generation != statsGeneration || fragmentView == null || !isGeneralPage()) {
@@ -792,13 +773,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }));
     }
 
-    // Top of General: who, how many events since when, and the counts per kind; then the period chips.
-    private void addOverview(Context context) {
-        SummaryCell summary = new SummaryCell(context);
-        summary.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-        summary.set(user(), userName(), buildSummary());
-        statsLayout.addView(summary, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, -12, 0, 0));
-        statsLayout.addView(statsHeader(), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+    // Top of General: the period chips (the numbers follow in the grid).
+    private void addPeriodChips() {
+        statsLayout.addView(statsHeader(), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
     }
 
     private View statsHeader() {
@@ -845,7 +822,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private void renderStats(VeyraActionStats.Result r) {
         Context context = statsLayout.getContext();
         statsLayout.removeAllViews();
-        addOverview(context);
+        addPeriodChips();
 
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
         TextView period = new TextView(context);
@@ -870,7 +847,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         int deleted = r.deletedTheirs + r.deletedMine;
         int started = r.startedByMe + r.startedByThem;
 
+        Summary s = buildSummary();
         VeyraStatsViews.KpiGrid kpis = new VeyraStatsViews.KpiGrid(context);
+        kpis.add(String.valueOf(s.total), "Events", s.since > 0 ? "Since " + fullDate(s.since) : "Nothing logged in this period", COLOR_TEAL);
         kpis.add(String.valueOf(messages), "Messages",
                 "Them " + r.theirMessages + "  ·  You " + r.myMessages
                         + (r.activeDays > 0 ? "\n" + String.format(java.util.Locale.US, "%.1f", messages / (float) r.activeDays) + " per active day" : ""), COLOR_BLUE);
@@ -880,15 +859,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         kpis.add(percent(r.startedByThem, started), "They start chats", count(started, "conversation", "conversations") + "\nThem " + r.startedByThem + "  ·  You " + r.startedByMe, COLOR_PURPLE);
         int peakHour = peak(r.theirByHour);
         kpis.add(peakHour >= 0 ? hour(peakHour) : "—", "Their busiest hour", peakHour >= 0 ? count(r.theirByHour[peakHour], "message", "messages") + " in that hour" : "No messages from them", COLOR_ORANGE);
-        if (deleted > 0) {
-            kpis.add(String.valueOf(deleted), "Deleted", "Theirs " + r.deletedTheirs + "  ·  Yours " + r.deletedMine, COLOR_RED);
-        }
-        if (r.edits > 0 && r.theirMessages > 0) {
-            kpis.add(percent(r.edits, r.theirMessages), "Edit rate", count(r.edits, "edit", "edits") + " of their messages", COLOR_ORANGE);
-        }
-        if (r.reactionsAdded + r.reactionsRemoved > 0) {
-            kpis.add(String.valueOf(r.reactionsAdded), "Reactions", r.reactionsRemoved > 0 ? count(r.reactionsRemoved, "taken back", "taken back") : "None taken back", COLOR_PURPLE);
-        }
+        kpis.add(String.valueOf(deleted), "Deleted", "Theirs " + r.deletedTheirs + "  ·  Yours " + r.deletedMine, COLOR_RED);
+        kpis.add(String.valueOf(r.edits), "Edited", r.theirMessages > 0 ? percent(r.edits, r.theirMessages) + " of their messages" : null, COLOR_ORANGE);
+        kpis.add(String.valueOf(r.reactionsAdded), "Reactions", r.reactionsRemoved > 0 ? count(r.reactionsRemoved, "taken back", "taken back") : "None taken back", COLOR_PURPLE);
+        kpis.add(String.valueOf(s.profile), "Profile changes", "Name, photo, username, bio…", COLOR_BLUE);
         if (r.readCount > 0) {
             kpis.add(duration(r.readAverage), "They read you in", "Average over " + count(r.readCount, "read", "reads") + "\nAll time, not only this period", COLOR_PURPLE);
         }
@@ -1597,95 +1571,6 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         return EntryCell.change(oldValue, newValue, oldColor, newColor, fm);
     }
 
-    private static final class SummaryCell extends FrameLayout {
-        private final BackupImageView avatarView;
-        private final AvatarDrawable avatarDrawable = new AvatarDrawable();
-        private final TextView nameView;
-        private final TextView sinceView;
-        private final LinearLayout statsLayout;
-        private final TextView[] statViews = new TextView[4];
-
-        SummaryCell(Context context) {
-            super(context);
-            setWillNotDraw(false);
-            avatarView = new BackupImageView(context);
-            avatarView.setRoundRadius(AndroidUtilities.dp(26));
-            addView(avatarView, LayoutHelper.createFrame(52, 52, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, 18, 16, 18, 0));
-
-            nameView = new TextView(context);
-            nameView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
-            nameView.setTypeface(AndroidUtilities.bold());
-            nameView.setSingleLine(true);
-            nameView.setEllipsize(TextUtils.TruncateAt.END);
-            nameView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-            addView(nameView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, LocaleController.isRTL ? 18 : 84, 21, LocaleController.isRTL ? 84 : 18, 0));
-
-            sinceView = new TextView(context);
-            sinceView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            sinceView.setSingleLine(true);
-            sinceView.setEllipsize(TextUtils.TruncateAt.END);
-            sinceView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-            addView(sinceView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, LocaleController.isRTL ? 18 : 84, 45, LocaleController.isRTL ? 84 : 18, 0));
-
-            statsLayout = new LinearLayout(context);
-            statsLayout.setOrientation(LinearLayout.HORIZONTAL);
-            for (int i = 0; i < statViews.length; i++) {
-                TextView v = new TextView(context);
-                v.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-                v.setGravity(Gravity.CENTER);
-                v.setMaxLines(2);
-                v.setPadding(AndroidUtilities.dp(4), AndroidUtilities.dp(8), AndroidUtilities.dp(4), AndroidUtilities.dp(8));
-                statViews[i] = v;
-                statsLayout.addView(v, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, i == 0 ? 0 : 4, 0, i == statViews.length - 1 ? 0 : 4, 0));
-            }
-            addView(statsLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 14, 82, 14, 14));
-        }
-
-        void set(TLRPC.User user, String name, Summary s) {
-            if (user != null) {
-                avatarDrawable.setInfo(user);
-                avatarView.setForUserOrChat(user, avatarDrawable);
-            } else {
-                avatarView.setImageDrawable(avatarDrawable);
-            }
-            nameView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-            sinceView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
-            nameView.setText(Emoji.replaceEmoji(name, nameView.getPaint().getFontMetricsInt(), false));
-            sinceView.setText((s.total == 1 ? "1 event" : s.total + " events") + (s.since > 0 ? "  ·  since " + LocaleController.formatDateChat(s.since, true) : ""));
-            setStat(0, s.deleted, "deleted", COLOR_RED);
-            setStat(1, s.edited, "edited", COLOR_ORANGE);
-            setStat(2, s.reactions, "reactions", COLOR_PURPLE);
-            setStat(3, s.profile, "profile", COLOR_BLUE);
-        }
-
-        private void setStat(int index, int value, String label, int color) {
-            TextView v = statViews[index];
-            int shown = value > 0 ? color : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
-            SpannableStringBuilder sb = new SpannableStringBuilder(String.valueOf(value));
-            sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            sb.setSpan(new RelativeSizeSpan(1.4f), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            sb.setSpan(new ForegroundColorSpan(shown), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            sb.append('\n').append(label);
-            v.setText(sb);
-            v.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(AndroidUtilities.dp(10));
-            bg.setColor(Theme.multAlpha(shown, value > 0 ? 0.10f : 0.06f));
-            v.setBackground(bg);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            // A divider separates the card from the timeline below it.
-            canvas.drawLine(0, getMeasuredHeight() - 1, getMeasuredWidth(), getMeasuredHeight() - 1, Theme.dividerPaint);
-        }
-
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
-        }
-    }
-
     private static final class DayCell extends FrameLayout {
         private final TextView textView;
 
@@ -1844,13 +1729,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                         quote2 = labeled("After", COLOR_GREEN, isEmpty(e.newValue) ? "(empty)" : e.newValue, fm);
                         quote2Color = COLOR_GREEN;
                         break;
-                    case VeyraActionLog.TYPE_REACTION_ADDED:
-                    case VeyraActionLog.TYPE_REACTION_REMOVED:
-                        if (!isEmpty(e.oldValue)) {
-                            quote = messageText(e.oldValue, gray, fm);
-                            quoteColor = gray;
-                        }
-                        break;
+                    // Reactions: only the line ("Reacted 👍"); tapping the row opens the message.
                     case VeyraActionLog.TYPE_NAME:
                     case VeyraActionLog.TYPE_USERNAME:
                     case VeyraActionLog.TYPE_PHONE:
