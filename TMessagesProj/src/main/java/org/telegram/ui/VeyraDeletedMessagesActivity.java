@@ -54,6 +54,7 @@ import org.veyra.client.VeyraScope;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 
@@ -103,6 +104,7 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         TLObject chatPeer; // TLRPC.User or TLRPC.Chat of the chat
         TLObject senderPeer; // who sent it (the row's avatar), or null
         int kind;          // TAB_PRIVATE, TAB_GROUPS or TAB_CHANNELS
+        boolean inChat = true; // false: only Veyra's copy is left (Telegram reloaded the chat's history)
     }
 
     private ArrayList<Item> all = new ArrayList<>();
@@ -156,9 +158,11 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
                 fillFromTelegramStorage(storage.getDatabase(), kept);
                 HashMap<Long, TLObject> peers = new HashMap<>();
                 long self = UserConfig.getInstance(account).getClientUserId();
+                HashSet<String> inChat = findInTelegramStorage(storage.getDatabase(), kept);
                 for (int i = 0; i < kept.size(); i++) {
                     Item item = toItem(account, kept.get(i), peers, self);
                     if (item != null) {
+                        item.inChat = inChat == null || inChat.contains(item.dialogId + "_" + item.mid);
                         items.add(item);
                     }
                 }
@@ -171,6 +175,48 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
                 rebuild();
             });
         });
+    }
+
+    // Kept messages Telegram's storage still has, so the chat can show them ("<dialogId>_<mid>"; null on error).
+    // Telegram drops a group's or channel's stored history when it reloads it (channelDifferenceTooLong); the
+    // messages kept before that are then only in Veyra's copy.
+    private static HashSet<String> findInTelegramStorage(SQLiteDatabase db, ArrayList<VeyraDatabase.KeptMessage> kept) {
+        if (db == null) {
+            return null;
+        }
+        LongSparseArray<ArrayList<Integer>> byDialog = new LongSparseArray<>();
+        for (int i = 0; i < kept.size(); i++) {
+            VeyraDatabase.KeptMessage k = kept.get(i);
+            ArrayList<Integer> list = byDialog.get(k.dialogId);
+            if (list == null) {
+                byDialog.put(k.dialogId, list = new ArrayList<>());
+            }
+            list.add(k.mid);
+        }
+        HashSet<String> found = new HashSet<>();
+        SQLiteCursor cursor = null;
+        try {
+            for (int a = 0; a < byDialog.size(); a++) {
+                long did = byDialog.keyAt(a);
+                ArrayList<Integer> mids = byDialog.valueAt(a);
+                for (int start = 0; start < mids.size(); start += 500) {
+                    String ids = TextUtils.join(",", mids.subList(start, Math.min(mids.size(), start + 500)));
+                    // Both signs, as in fillFromTelegramStorage: older rows may store a channel's id unsigned.
+                    cursor = db.queryFinalized(String.format(Locale.US, "SELECT mid FROM messages_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did));
+                    while (cursor.next()) {
+                        found.add(did + "_" + cursor.intValue(0));
+                    }
+                    cursor.dispose();
+                    cursor = null;
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        } finally {
+            if (cursor != null) cursor.dispose();
+        }
+        return found;
     }
 
     // Kept messages whose copy is only in Telegram's storage (messages_v2).
@@ -528,6 +574,11 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
     // ---- actions ----
 
     private void openInChat(Item item) {
+        if (!item.inChat) {
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Only Veyra's copy is left",
+                    "Telegram reloaded this chat's history, which removed the message from the chat. It stays here.").show();
+            return;
+        }
         Bundle args = new Bundle();
         if (DialogObject.isEncryptedDialog(item.dialogId)) {
             args.putInt("enc_id", DialogObject.getEncryptedChatId(item.dialogId));
@@ -544,7 +595,9 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
 
     private void showItemOptions(View view, Item item) {
         ItemOptions options = ItemOptions.makeOptions(this, view);
-        options.add(R.drawable.msg_message, "Open in Chat", () -> openInChat(item));
+        if (item.inChat) {
+            options.add(R.drawable.msg_message, "Open in Chat", () -> openInChat(item));
+        }
         if (!TextUtils.isEmpty(item.text)) {
             options.add(R.drawable.msg_copy, LocaleController.getString(R.string.Copy), () -> {
                 AndroidUtilities.addToClipboard(item.text);
@@ -785,6 +838,13 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             // The media type in the accent colour, then the text.
             android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
             if (item.media != null) {
+                int icon = VeyraActionLogActivity.mediaIcon(item.media);
+                if (icon != 0) {
+                    sb.append("i ");
+                    org.telegram.ui.Components.ColoredImageSpan span = new org.telegram.ui.Components.ColoredImageSpan(icon);
+                    span.setSize(AndroidUtilities.dp(16));
+                    sb.setSpan(span, 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
                 sb.append(item.media);
                 sb.setSpan(new android.text.style.ForegroundColorSpan(accent), 0, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (!TextUtils.isEmpty(item.text)) sb.append(", ");
@@ -808,6 +868,10 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             if (item.date > 0) {
                 if (where.length() > 0) where.append("  •  ");
                 where.append("sent ").append(sentText(item.date, item.deletedAt));
+            }
+            if (!item.inChat) {
+                if (where.length() > 0) where.append("  •  ");
+                where.append("only in Veyra");
             }
             if (where.length() > 0) {
                 where.setCharAt(0, Character.toUpperCase(where.charAt(0)));
