@@ -1315,7 +1315,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     // ---- views ----
 
     // Rounded block with a colored bar on the leading side, for quoted message text.
-    private static final class QuoteDrawable extends Drawable {
+    static final class QuoteDrawable extends Drawable {
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bar = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
@@ -1360,7 +1360,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
     }
 
-    private static TextView quoteView(Context context) {
+    static TextView quoteView(Context context) {
         TextView view = new TextView(context);
         view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
         view.setMaxLines(6);
@@ -1376,7 +1376,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     }
 
     // Small bold colored label on its own line, then the text.
-    private static CharSequence labeled(String label, int labelColor, CharSequence text, Paint.FontMetricsInt fm) {
+    static CharSequence labeled(String label, int labelColor, CharSequence text, Paint.FontMetricsInt fm) {
         SpannableStringBuilder sb = new SpannableStringBuilder();
         sb.append(label);
         sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1385,6 +1385,11 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         sb.append('\n');
         sb.append(Emoji.replaceEmoji(text, fm, false));
         return sb;
+    }
+
+    // "old" struck through and dimmed, then "new" on the next line (also used by the Group Action Log).
+    static CharSequence change(String oldValue, String newValue, int oldColor, int newColor, Paint.FontMetricsInt fm) {
+        return EntryCell.change(oldValue, newValue, oldColor, newColor, fm);
     }
 
     private static final class SummaryCell extends FrameLayout {
