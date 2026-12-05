@@ -76,7 +76,8 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 
 **Edit history** (`VeyraEditHistoryManager`, own SQLite DB)
 - Edits are logged from live updates and from `MessagesStorage.logEditsFromStoredMessages`. The second path compares incoming edited messages with the stored copy and covers edits received via getDifference or a history reload.
-- The history context-menu entry is added once at the end of `ChatActivity.fillMessageMenu` (before Delete); `VeyraEditHistoryManager.getHistoryMenuLabel` decides whether it shows and whether it reads "Edit History" or "Reaction History".
+- The history context-menu entry is added once at the end of `ChatActivity.fillMessageMenu` (before Delete); `VeyraEditHistoryManager.getHistoryMenuLabel` decides whether it shows and whether it reads "Edit History" or "Reaction History". "Edit History" only shows when a saved earlier version differs from the current message in text or media (`hasVisibleHistory`); the "edited" mark alone is not enough.
+- `VeyraMessageHistoryActivity` draws versions with `ChatMessageCell`. Its delegate must return `canPerformActions() == true`, or the cell ignores every press (no download, no opening media). Old versions get an unused display id (`Integer.MAX_VALUE - 1 - index`, `realId` = the real id for file-reference refreshes), because cells, text selection and the player tell messages apart by id. Long-press: Copy, Select Text (`ChatListTextSelectionHelper`), Save, Share.
 
 **Reaction history** (`VeyraUIConfig.reactionHistoryEnabled` + `VeyraScope.REACTIONS`, same DB as edit history)
 - Logged in `MessagesStorage.updateMessageReactions` via `VeyraEditHistoryManager.logReactionsChange`, which compares the stored reactions with the new ones and records only removals.

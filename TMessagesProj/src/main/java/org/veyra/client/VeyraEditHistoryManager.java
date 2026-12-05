@@ -1032,17 +1032,85 @@ public final class VeyraEditHistoryManager {
         }
         long did = msg.getDialogId();
         int mid = msg.getId();
-        boolean edits = VeyraUIConfig.editHistoryEnabled && (hasHistory(account, did, mid)
-                || msg.messageOwner != null && !msg.isOutOwner() && !msg.messageOwner.edit_hide
-                    && ((msg.messageOwner.flags & TLRPC.MESSAGE_FLAG_EDITED) != 0 || msg.messageOwner.edit_date != 0)
-                    && VeyraUIConfig.isHistoryInScope(account, did, msg.getFromChatId()));
-        if (edits) {
+        // Only when an earlier version was actually saved and differs from the message as it is now: an
+        // "edited" mark alone (edit made before Veyra saw the message, or out of scope) has nothing to show.
+        if (hasVisibleHistory(account, msg)) {
             return "Edit History";
         }
         if (hasReactionHistory(account, did, mid)) {
             return "Reaction History";
         }
         return null;
+    }
+
+    // True when a saved earlier version differs from the current message in text or media.
+    public static boolean hasVisibleHistory(int account, MessageObject msg) {
+        if (!VeyraUIConfig.editHistoryEnabled || msg == null || msg.messageOwner == null) {
+            return false;
+        }
+        long dialogId = msg.getDialogId();
+        String currentText = msg.messageOwner.message != null ? msg.messageOwner.message : "";
+        long currentMedia = mediaKey(msg.messageOwner);
+        try {
+            SQLiteDatabase db = getHelper(account).getReadableDatabase();
+            Cursor cursor = db.rawQuery("SELECT text, data FROM " + TABLE_NAME + " WHERE (dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account),
+                    withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(msg.getId())));
+            if (cursor == null) {
+                return false;
+            }
+            try {
+                while (cursor.moveToNext()) {
+                    String text = cursor.getString(0);
+                    if (!currentText.equals(text != null ? text : "")) {
+                        return true;
+                    }
+                    byte[] data = cursor.isNull(1) ? null : cursor.getBlob(1);
+                    if (data != null && data.length > 0) {
+                        TLRPC.Message old = deserialize(data);
+                        if (old != null && mediaKey(old) != currentMedia) {
+                            return true;
+                        }
+                    }
+                }
+            } finally {
+                cursor.close();
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return false;
+    }
+
+    private static TLRPC.Message deserialize(byte[] data) {
+        try {
+            NativeByteBuffer buffer = new NativeByteBuffer(data.length);
+            buffer.writeBytes(data);
+            buffer.position(0);
+            TLRPC.Message message = TLRPC.Message.TLdeserialize(buffer, buffer.readInt32(false), false);
+            buffer.reuse();
+            return message;
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    // Identifies a message's attachment: the photo or document id, 0 for none (or a kind without one).
+    private static long mediaKey(TLRPC.Message message) {
+        TLRPC.MessageMedia media = message.media;
+        if (media == null || media instanceof TLRPC.TL_messageMediaEmpty) {
+            return 0;
+        }
+        if (media.photo != null) {
+            return media.photo.id;
+        }
+        if (media.document != null) {
+            return media.document.id;
+        }
+        if (media instanceof TLRPC.TL_messageMediaWebPage) {
+            return 0; // a link preview isn't part of what was edited
+        }
+        return media.getClass().getName().hashCode();
     }
 
     // Applies the per-message reaction limit. Returns false when the limit is reached and oldest rows are kept.

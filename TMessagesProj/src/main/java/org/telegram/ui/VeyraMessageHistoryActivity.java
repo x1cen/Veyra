@@ -1,8 +1,12 @@
 package org.telegram.ui;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
@@ -12,6 +16,7 @@ import android.text.style.CharacterStyle;
 import android.text.style.URLSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -20,13 +25,19 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.core.content.FileProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.Emoji;
+import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
@@ -42,6 +53,7 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.ChatActionCell;
 import org.telegram.ui.Cells.ChatMessageCell;
+import org.telegram.ui.Cells.TextSelectionHelper;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
@@ -50,8 +62,10 @@ import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SizeNotifierFrameLayout;
+import org.telegram.ui.Components.StickersAlert;
 import org.veyra.client.VeyraEditHistoryManager;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -66,6 +80,10 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
     private final int mode;
 
     private RecyclerListView messagesListView;
+    private TextSelectionHelper.ChatListTextSelectionHelper textSelectionHelper;
+    // The message whose menu or text selection is open; drawn highlighted like a selected message in a chat.
+    private ChatMessageCell menuCell;
+    private ItemOptions menuOptions;
 
     public static class VersionEntry {
         public final int versionIndex;
@@ -202,6 +220,7 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             for (int i = 0; i < history.size(); i++) {
                 VeyraEditHistoryManager.EditEntry entry = history.get(i);
                 MessageObject msgObj = deepCopyMessageObject(entry.toMessageObject(currentAccount));
+                giveDisplayId(msgObj, i);
                 versionEntries.add(new VersionEntry(i, totalVersions, entry.date, prevDate, msgObj, entry.text));
                 prevDate = entry.date;
             }
@@ -219,6 +238,18 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             versionEntries.add(new VersionEntry(0, 1, date, 0, currentMessageObject, text));
         }
 
+        // Downloaded media shows as downloaded, as in the chat (the copies don't check it themselves).
+        for (int i = 0; i < versionEntries.size(); i++) {
+            MessageObject msg = versionEntries.get(i).messageObject;
+            if (msg != null) {
+                try {
+                    msg.checkMediaExistance();
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                }
+            }
+        }
+
         // Highlight what each version changed compared with the one before it. The text is rendered by
         // ChatMessageCell exactly as in the chat, so the highlight is a span on the message's own text.
         for (int i = 1; i < versionEntries.size(); i++) {
@@ -226,6 +257,17 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             VersionEntry cur = versionEntries.get(i);
             applyChangeHighlight(cur.messageObject, prev.rawText, cur.rawText);
         }
+    }
+
+    // Every version has the message's id, but ChatMessageCell, the text selection and the media player tell
+    // messages apart by id. Old versions get an id no real message uses; realId keeps the real one, which is
+    // what file-reference refreshes ask the server for.
+    private static void giveDisplayId(MessageObject msg, int versionIndex) {
+        if (msg == null || msg.messageOwner == null) {
+            return;
+        }
+        msg.messageOwner.realId = msg.messageOwner.id;
+        msg.messageOwner.id = Integer.MAX_VALUE - 1 - versionIndex;
     }
 
     private void loadReactions(ArrayList<RemovedReaction> out) {
@@ -312,6 +354,16 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         hasOwnBackground = true;
         SizeNotifierFrameLayout contentView = new SizeNotifierFrameLayout(context) {
             @Override
+            public boolean dispatchTouchEvent(MotionEvent ev) {
+                // A tap outside the selected text ends the selection, as in a chat.
+                if (textSelectionHelper != null && textSelectionHelper.isInSelectionMode()
+                        && textSelectionHelper.getOverlayView(getContext()).checkOnTap(ev)) {
+                    ev.setAction(MotionEvent.ACTION_CANCEL);
+                }
+                return super.dispatchTouchEvent(ev);
+            }
+
+            @Override
             protected Drawable getNewDrawable() {
                 return Theme.getCachedWallpaperNonBlocking();
             }
@@ -341,8 +393,55 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         messagesListView.setAdapter(new VersionsAdapter());
         messagesListView.setPadding(0, AndroidUtilities.dp(8), 0, AndroidUtilities.dp(20));
         messagesListView.setClipToPadding(false);
+        messagesListView.setSelectorDrawableColor(0);
+        messagesListView.setOnItemLongClickListener((view, position) -> {
+            if (view instanceof ChatMessageCell) {
+                showMessageOptions((ChatMessageCell) view);
+                return true;
+            }
+            return false;
+        });
+        messagesListView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE && textSelectionHelper != null) {
+                    textSelectionHelper.stopScrolling();
+                }
+            }
+
+            @Override
+            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                if (textSelectionHelper != null) {
+                    textSelectionHelper.onParentScrolled();
+                }
+            }
+        });
 
         contentView.addView(messagesListView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        // Text selection, as in a chat: handles, Copy / Select All, on the message picked with "Select Text".
+        textSelectionHelper = new TextSelectionHelper.ChatListTextSelectionHelper();
+        textSelectionHelper.setCallback(new TextSelectionHelper.Callback() {
+            @Override
+            public void onStateChanged(boolean isSelected) {
+                if (!isSelected && menuOptions == null) {
+                    clearMenuCell();
+                }
+            }
+
+            @Override
+            public void onTextCopied() {
+                BulletinFactory.of(VeyraMessageHistoryActivity.this).createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
+            }
+        });
+        View overlay = textSelectionHelper.getOverlayView(context);
+        if (overlay != null) {
+            if (overlay.getParent() instanceof ViewGroup) {
+                ((ViewGroup) overlay.getParent()).removeView(overlay);
+            }
+            contentView.addView(overlay, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        }
+        textSelectionHelper.setParentView(messagesListView);
         return fragmentView;
     }
 
@@ -508,31 +607,241 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         }
     }
 
-    private void showMessageOptions(MessageObject msg, String plainText) {
-        if (getParentActivity() == null || msg == null) return;
-        ItemOptions options = ItemOptions.makeOptions(this, messagesListView);
-        options.add(R.drawable.msg_copy, LocaleController.getString("Copy", R.string.Copy), () -> {
-            CharSequence text = !TextUtils.isEmpty(plainText) ? plainText : msg.messageText;
-            if (TextUtils.isEmpty(text) && msg.messageOwner != null) {
-                text = msg.messageOwner.message;
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (textSelectionHelper != null && textSelectionHelper.isInSelectionMode()) {
+            if (invoked) {
+                textSelectionHelper.clear();
             }
-            if (!TextUtils.isEmpty(text)) {
-                AndroidUtilities.addToClipboard(text.toString());
-                BulletinFactory.of(this).createCopyBulletin(LocaleController.getString("TextCopied", R.string.TextCopied)).show();
+            return false;
+        }
+        return super.onBackPressed(invoked);
+    }
+
+    @Override
+    public void onFragmentDestroy() {
+        super.onFragmentDestroy();
+        if (textSelectionHelper != null) {
+            textSelectionHelper.clear(true);
+        }
+    }
+
+    private void clearMenuCell() {
+        if (menuCell != null) {
+            menuCell.setDrawSelectionBackground(false);
+            menuCell = null;
+        }
+    }
+
+    // The message's text as shown (caption for media), or null.
+    private static CharSequence shownText(ChatMessageCell cell) {
+        MessageObject msg = cell.getMessageObject();
+        if (msg == null) {
+            return null;
+        }
+        if (cell.hasCaptionLayout() && cell.getCaptionLayout() != null) {
+            return cell.getCaptionLayout().text;
+        }
+        if (msg.textLayoutBlocks != null && !msg.textLayoutBlocks.isEmpty()) {
+            return msg.messageText;
+        }
+        return null;
+    }
+
+    // The downloaded file of a message's media, or null when there is none (yet).
+    private File mediaFile(MessageObject msg) {
+        if (msg == null || msg.messageOwner == null || msg.messageOwner.media == null) {
+            return null;
+        }
+        if (!TextUtils.isEmpty(msg.messageOwner.attachPath)) {
+            File f = new File(msg.messageOwner.attachPath);
+            if (f.exists()) {
+                return f;
+            }
+        }
+        File f = FileLoader.getInstance(currentAccount).getPathToMessage(msg.messageOwner);
+        return f != null && f.exists() ? f : null;
+    }
+
+    private static boolean isVisualMedia(MessageObject msg) {
+        return msg.type == MessageObject.TYPE_PHOTO || msg.isVideo() || msg.isGif() || msg.isRoundVideo();
+    }
+
+    private void showMessageOptions(ChatMessageCell cell) {
+        MessageObject msg = cell != null ? cell.getMessageObject() : null;
+        if (getParentActivity() == null || msg == null || menuOptions != null) {
+            return;
+        }
+        if (textSelectionHelper != null && textSelectionHelper.isInSelectionMode()) {
+            textSelectionHelper.clear();
+        }
+        clearMenuCell();
+        VersionEntry entry = findEntry(msg);
+        final String plainText = entry != null && !TextUtils.isEmpty(entry.rawText) ? entry.rawText
+                : (msg.messageOwner != null ? msg.messageOwner.message : null);
+        final CharSequence shown = shownText(cell);
+        final File file = mediaFile(msg);
+
+        ItemOptions options = ItemOptions.makeOptions(this, cell);
+        if (!TextUtils.isEmpty(plainText)) {
+            options.add(R.drawable.msg_copy, LocaleController.getString(R.string.Copy), () -> {
+                AndroidUtilities.addToClipboard(plainText);
+                BulletinFactory.of(this).createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
+            });
+        }
+        if (!TextUtils.isEmpty(shown) && textSelectionHelper != null) {
+            options.add(R.drawable.msg_select, "Select Text", () -> AndroidUtilities.runOnUIThread(() -> selectText(cell)));
+        }
+        if (file != null) {
+            boolean visual = isVisualMedia(msg);
+            options.add(visual ? R.drawable.msg_gallery : R.drawable.msg_download,
+                    LocaleController.getString(visual ? R.string.SaveToGallery : msg.isMusic() ? R.string.SaveToMusic : R.string.SaveToDownloads),
+                    () -> saveMedia(msg, file));
+            options.add(R.drawable.msg_shareout, LocaleController.getString(R.string.ShareFile), () -> shareFile(msg, file));
+        }
+        if (!TextUtils.isEmpty(plainText)) {
+            options.add(R.drawable.msg_share, file != null ? "Share Text" : LocaleController.getString(R.string.ShareFile), () -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_SEND);
+                    intent.setType("text/plain");
+                    intent.putExtra(Intent.EXTRA_TEXT, plainText);
+                    getParentActivity().startActivity(Intent.createChooser(intent, "Share"));
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+            });
+        }
+        if (options.getItemsCount() == 0) {
+            return;
+        }
+        menuCell = cell;
+        cell.setDrawSelectionBackground(true);
+        options.setOnDismiss(() -> {
+            menuOptions = null;
+            if (textSelectionHelper == null || !textSelectionHelper.isInSelectionMode()) {
+                clearMenuCell();
             }
         });
-        options.add(R.drawable.msg_share, LocaleController.getString("ShareFile", R.string.ShareFile), () -> {
+        menuOptions = options;
+        options.show();
+    }
+
+    // Selects the whole text; the handles then narrow it down to a part.
+    private void selectText(ChatMessageCell cell) {
+        CharSequence text = shownText(cell);
+        if (textSelectionHelper == null || TextUtils.isEmpty(text) || cell.getMessageObject() == null || !cell.isAttachedToWindow()) {
+            return;
+        }
+        if (menuCell != cell) {
+            clearMenuCell();
+            menuCell = cell;
+        }
+        cell.setDrawSelectionBackground(true);
+        textSelectionHelper.select(cell, 0, text.length());
+    }
+
+    private void saveMedia(MessageObject msg, File file) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 23 && (Build.VERSION.SDK_INT <= 28 || BuildVars.NO_SCOPED_STORAGE)
+                && getParentActivity().checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            getParentActivity().requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 4);
+            return;
+        }
+        int type;
+        BulletinFactory.FileType fileType;
+        if (msg.type == MessageObject.TYPE_PHOTO) {
+            type = 0;
+            fileType = BulletinFactory.FileType.PHOTO;
+        } else if (isVisualMedia(msg)) {
+            type = 1;
+            fileType = BulletinFactory.FileType.VIDEO;
+        } else if (msg.isMusic()) {
+            type = 3;
+            fileType = BulletinFactory.FileType.AUDIO;
+        } else {
+            type = 2;
+            fileType = BulletinFactory.FileType.UNKNOWN;
+        }
+        String name = type >= 2 ? FileLoader.getDocumentFileName(msg.getDocument()) : null;
+        String mime = type >= 2 && msg.getDocument() != null ? msg.getDocument().mime_type : null;
+        MediaController.saveFile(file.getAbsolutePath(), getParentActivity(), type, name, mime, uri -> {
+            if (getParentActivity() != null && fragmentView != null) {
+                BulletinFactory.of(this).createDownloadBulletin(fileType).show();
+            }
+        }, true, () -> {
+            if (getParentActivity() != null && fragmentView != null) {
+                BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.ErrorOccurred)).show();
+            }
+        });
+    }
+
+    private void shareFile(MessageObject msg, File file) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            String mime = msg.getDocument() != null && !TextUtils.isEmpty(msg.getDocument().mime_type) ? msg.getDocument().mime_type
+                    : msg.type == MessageObject.TYPE_PHOTO ? "image/jpeg" : "application/octet-stream";
+            intent.setType(mime);
+            intent.putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(getParentActivity(), ApplicationLoader.getApplicationId() + ".provider", file));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getParentActivity().startActivity(Intent.createChooser(intent, LocaleController.getString(R.string.ShareFile)));
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    // Opens a version's media the way the chat does: photos and videos in the viewer, files in their app.
+    private void openMedia(ChatMessageCell cell) {
+        MessageObject msg = cell.getMessageObject();
+        if (msg == null || getParentActivity() == null) {
+            return;
+        }
+        if (msg.getInputStickerSet() != null) {
+            showDialog(new StickersAlert(getParentActivity(), this, msg.getInputStickerSet(), null, null, false));
+        } else if (msg.type == MessageObject.TYPE_PHOTO || msg.isVideo() || msg.isGif() || msg.type == MessageObject.TYPE_TEXT && !msg.isWebpageDocument()) {
+            PhotoViewer.getInstance().setParentActivity(this);
+            PhotoViewer.getInstance().openPhoto(msg, null, 0, 0, 0, photoViewerProvider);
+        } else {
             try {
-                android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_SEND);
-                intent.setType("text/plain");
-                intent.putExtra(android.content.Intent.EXTRA_TEXT, !TextUtils.isEmpty(plainText) ? plainText : msg.messageText);
-                getParentActivity().startActivity(android.content.Intent.createChooser(intent, "Share"));
+                AndroidUtilities.openForView(msg, getParentActivity(), null, false);
             } catch (Exception e) {
                 FileLog.e(e);
             }
-        });
-        options.show();
+        }
     }
+
+    private final PhotoViewer.PhotoViewerProvider photoViewerProvider = new PhotoViewer.EmptyPhotoViewerProvider() {
+        @Override
+        public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
+            if (messagesListView == null || messageObject == null) {
+                return null;
+            }
+            for (int a = 0; a < messagesListView.getChildCount(); a++) {
+                View view = messagesListView.getChildAt(a);
+                if (!(view instanceof ChatMessageCell)) {
+                    continue;
+                }
+                ChatMessageCell cell = (ChatMessageCell) view;
+                MessageObject message = cell.getMessageObject();
+                if (message == null || message.getId() != messageObject.getId()) {
+                    continue;
+                }
+                ImageReceiver imageReceiver = cell.getPhotoImage();
+                int[] coords = new int[2];
+                view.getLocationInWindow(coords);
+                PhotoViewer.PlaceProviderObject object = new PhotoViewer.PlaceProviderObject();
+                object.viewX = coords[0];
+                object.viewY = coords[1];
+                object.parentView = messagesListView;
+                object.imageReceiver = imageReceiver;
+                object.thumb = imageReceiver.getBitmapSafe();
+                object.radius = imageReceiver.getRoundRadius(true);
+                return object;
+            }
+            return null;
+        }
+    };
 
     // --- Versions adapter: each version is a service date pill plus the message drawn by Telegram's own
     // ChatMessageCell, so fonts, entities, emoji, media, buttons and bubbles look exactly as in the chat.
@@ -556,7 +865,7 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
 
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
-            return false;
+            return holder.getItemViewType() == VIEW_TYPE_MESSAGE;
         }
 
         @NonNull
@@ -571,11 +880,54 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             } else {
                 ChatMessageCell messageCell = new ChatMessageCell(context, currentAccount);
                 messageCell.setDelegate(new ChatMessageCell.ChatMessageCellDelegate() {
+                    // Without this the cell ignores every press: no download button, no opening media.
+                    @Override
+                    public boolean canPerformActions() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean canPerformReply() {
+                        return false;
+                    }
+
+                    @Override
+                    public TextSelectionHelper.ChatListTextSelectionHelper getTextSelectionHelper() {
+                        return textSelectionHelper;
+                    }
+
                     @Override
                     public void didLongPress(ChatMessageCell cell, float x, float y) {
-                        MessageObject message = cell.getMessageObject();
-                        VersionEntry entry = findEntry(message);
-                        showMessageOptions(message, entry != null ? entry.rawText : null);
+                        showMessageOptions(cell);
+                    }
+
+                    @Override
+                    public void didPressOther(ChatMessageCell cell, float otherX, float otherY) {
+                        showMessageOptions(cell);
+                    }
+
+                    @Override
+                    public void didPressSideButton(ChatMessageCell cell) {
+                        showMessageOptions(cell);
+                    }
+
+                    @Override
+                    public void didPressImage(ChatMessageCell cell, float x, float y, boolean fullPreview) {
+                        openMedia(cell);
+                    }
+
+                    @Override
+                    public boolean needPlayMessage(ChatMessageCell cell, MessageObject messageObject, boolean muted) {
+                        if (messageObject.isVoice() || messageObject.isRoundVideo()) {
+                            boolean result = MediaController.getInstance().playMessage(messageObject, muted);
+                            MediaController.getInstance().setVoiceMessagesPlaylist(null, false);
+                            return result;
+                        } else if (messageObject.isMusic()) {
+                            ArrayList<MessageObject> list = new ArrayList<>();
+                            list.add(messageObject);
+                            return MediaController.getInstance().setPlaylist(list, messageObject, 0);
+                        }
+                        return false;
                     }
 
                     @Override
