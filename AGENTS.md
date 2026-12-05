@@ -34,7 +34,7 @@ These rules exist because breaking them has already cost builds or features.
 | `TMessagesProj_AppStandalone/` | Shipped app module. Its `ApplicationLoaderImpl` wires the Veyra updater; its `build.gradle` holds ABI splits and the `veyra_build` resource |
 | `buildSrc/.../TelegramBuildAppPlugin.kt` | Upstream plugin. Sets APK names and version codes. Veyra extended it for per-ABI split outputs |
 | `.github/workflows/veyra-build.yml` | Build, sign and release (manual `workflow_dispatch`) |
-| `.github/workflows/upstream-sync.yml` | Every 6 h: mirrors upstream into branch `upstream`, merges it into `master` and triggers a release on a new version |
+| `.github/workflows/upstream-sync.yml` | Every 6 h: mirrors upstream into branch `upstream`, merges it into `dev` (never `master`) and triggers a beta build on a new version |
 
 Upstream files with the most Veyra hooks (merge carefully): `MessagesController`, `MessagesStorage`, `ChatActivity`, `ConnectionsManager`, `SecretChatHelper`, `LoginActivity`, `ChatActivityEnterView`, `ProfileActivity`, `DialogsActivity`, `PhotoViewer`, `SettingsActivity`, `AlertsCreator`, `SendMessagesHelper`, `MediaController`, `MessageObject`, `FileLoadOperation`, `DialogCellTags`, `FilterTabsView`.
 Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessagesProj_AppStandalone/src` for the current list.
@@ -150,10 +150,12 @@ Run `grep -rlc "org\.veyra\.\|Veyra" --include=*.java TMessagesProj/src TMessage
 
 ## 6. Upstream sync & merge conflicts
 
-- `upstream-sync.yml` merges upstream into `master` automatically (merge, never rebase). On a conflict it opens an issue and does nothing else; on a new version it triggers a release build.
-- **Expect `master` to move under you.** Fetch before you push.
+- `upstream-sync.yml` merges upstream into **`dev`** automatically (merge, never rebase); it never touches `master`. On a new Telegram version it starts a beta build of `dev`. On a conflict it opens an issue (`rebase-conflict`) and does nothing else; the issue closes once `dev` contains upstream.
+- While `dev` has an upstream commit that `master` lacks, an `upstream-review` issue stays open. The maintainer tests the beta and brings it to `master` by hand (usually by merging `dev`); the issue closes on the next run after `master` contains it. Agents don't push that to `master` without the maintainer's explicit permission (Section 2).
+- Scheduled workflows run from the default branch (`master`), so a change to `upstream-sync.yml` takes effect only once it is on `master`.
+- **Expect `dev` to move under you.** Fetch before you push.
 - Resolving a conflict by hand:
-  1. Merge upstream (`git fetch https://github.com/TelegramMessenger/Telegram-Android.git master`) into `master`. Never rebase `master`.
+  1. Merge upstream (`git fetch https://github.com/TelegramMessenger/Telegram-Android.git master`) into `dev`. Never rebase `dev` or `master`.
   2. In every conflicted file, take upstream's new structure, then re-apply each Veyra hook (Section 4).
   3. If upstream deletes a file Veyra had modified, find where the code moved and port the hook. Accept the deletion only when the feature is intentionally gone.
   4. Keep `APP_PACKAGE=org.veyra.messenger`. Take upstream's `APP_VERSION_CODE` / `APP_VERSION_NAME`.
