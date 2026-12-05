@@ -167,9 +167,9 @@ public final class VeyraChatFeaturesSheet {
 
         TextInfoPrivacyCell info = new TextInfoPrivacyCell(context, rp);
         info.setBackgroundColor(0);
-        String text = list.isEmpty() ? "" : "Switches only change this chat; your scope rules still decide for every other chat.";
+        String text = list.isEmpty() ? "" : "Switches change only this chat.";
         if (VeyraRemovedChats.isKept(account, dialogId)) {
-            text += (text.isEmpty() ? "" : "\n\n") + "You're no longer in this chat. It stays in your list, read-only, with the messages on this device.";
+            text += (text.isEmpty() ? "" : "\n\n") + "You're no longer in this chat; it stays here read-only.";
         }
         if (!text.isEmpty()) {
             info.setText(text);

@@ -282,7 +282,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 false,
                 () -> presentFragment(new VeyraScopeSettingsActivity(VeyraScope.SCOPE_GHOST_READ))
         ).enabledWhen(() -> VeyraGhost.hideRead));
-        r.add(VeyraSettingsRow.info("Read receipts are hidden only in these chats. All other chats send them as usual."));
+        r.add(VeyraSettingsRow.info("Other chats send read receipts as usual."));
 
         r.add(VeyraSettingsRow.header("Views"));
         r.add(VeyraSettingsRow.toggle(
@@ -321,7 +321,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(VeyraSettingsRow.detail("All Deleted Messages", () -> "Every kept message, by deletion date", true, () -> presentFragment(new VeyraDeletedMessagesActivity())));
         r.add(retentionRow("Keep Deleted Messages For", "deletedRetentionDays", "Keep Deleted Messages For"));
-        r.add(VeyraSettingsRow.info("Stored only on this device; manage them in Data & Storage > Manage Veyra Storage. With a period other than Forever, messages are removed that long after they were deleted."));
+        r.add(VeyraSettingsRow.info("Stored only on this device. Forever = never removed automatically."));
 
         r.add(VeyraSettingsRow.header("Edits & Reactions"));
         r.add(featureToggle(
@@ -342,7 +342,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(retentionRow("Keep Edit History For", "editRetentionDays", "Keep Edit History For"));
         r.add(retentionRow("Keep Reaction History For", "reactionRetentionDays", "Keep Reaction History For"));
-        r.add(VeyraSettingsRow.info("Long-press a message > Edit History or Reaction History. With a period other than Forever, entries are removed that long after they were saved."));
+        r.add(VeyraSettingsRow.info("Long-press a message to see its history."));
 
         r.add(VeyraSettingsRow.header("Action Log"));
         r.add(VeyraSettingsRow.toggle(
@@ -377,7 +377,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 () -> presentFragment(new VeyraActionLogDashboardActivity())
         ));
         r.add(VeyraSettingsRow.button("Clear All Action Logs", true, false, this::confirmClearActionLogs));
-        r.add(VeyraSettingsRow.info("Open a log from the clock icon in a person's profile; there you can watch them or export the log. Bots aren't logged. Stored only on this device."));
+        r.add(VeyraSettingsRow.info("Open it from the clock icon in a person's profile. Bots aren't logged."));
 
         r.add(VeyraSettingsRow.header("Group Action Log"));
         r.add(featureToggle(
@@ -390,7 +390,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(retentionRow("Keep Group Entries For", "groupLogRetentionDays", "Keep Group Action Log Entries For"));
         r.add(VeyraSettingsRow.detail("All Groups' Logs", () -> "Every logged group in one timeline", false, () -> presentFragment(new VeyraGroupLogActivity(0))));
-        r.add(VeyraSettingsRow.info("By default: small private groups you don't manage (those already have Recent Actions). Tap the row to change. Open a group's log from the clock icon in its profile. Stored only on this device."));
+        r.add(VeyraSettingsRow.info("Default: small private groups you don't manage. Open it from the clock icon in a group's profile."));
     }
 
     private VeyraSettingsRow actionLogCategory(String title, String subtitle, String key, java.util.function.BooleanSupplier getter) {
@@ -510,7 +510,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 val -> VeyraUIConfig.toggleMarkPeerDeletedChats(),
                 false
         ));
-        r.add(VeyraSettingsRow.info("Needs Keep Deleted Messages: a wiped chat is only noticed if its messages were kept."));
+        r.add(VeyraSettingsRow.info("The trash icon needs Keep Deleted Messages."));
 
         r.add(VeyraSettingsRow.header("Groups"));
         r.add(VeyraSettingsRow.toggle(
@@ -683,7 +683,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Database Backup"));
         r.add(VeyraSettingsRow.button("Export Veyra Database", false, true, () -> pickFile(true, REQUEST_EXPORT_DATABASE, "veyra-database-")));
         r.add(VeyraSettingsRow.button("Import Veyra Database", false, false, () -> pickFile(false, REQUEST_IMPORT_DATABASE, null)));
-        r.add(VeyraSettingsRow.info("One .zip with the kept messages, histories and logs of all accounts, plus your settings (no media files). Importing only adds; nothing is deleted."));
+        r.add(VeyraSettingsRow.info("All accounts' kept messages, histories, logs and settings, without media. Import only adds."));
     }
 
     public static long getVeyraDataSize(int account) {
@@ -809,7 +809,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Backup"));
         r.add(VeyraSettingsRow.button("Export Settings", false, true, this::exportSettings));
         r.add(VeyraSettingsRow.button("Import Settings", false, false, this::importSettings));
-        r.add(VeyraSettingsRow.info("Your Veyra settings and chat scopes in one file. API credentials, device identity and messages aren't included."));
+        r.add(VeyraSettingsRow.info("API credentials and device identity aren't included."));
     }
 
     private void exportSettings() {
