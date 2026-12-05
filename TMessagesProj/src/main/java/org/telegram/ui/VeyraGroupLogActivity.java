@@ -42,12 +42,14 @@ import org.telegram.ui.Components.EmptyTextProgressView;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.veyra.client.VeyraActionLog;
 import org.veyra.client.VeyraActionStats;
 import org.veyra.client.VeyraGroupLog;
 import org.veyra.client.VeyraScope;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 
 // Veyra: Group Action Log (VeyraGroupLog) of one group, or of every logged group (gid 0). Opened from
@@ -158,8 +160,57 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                 groupNames.putAll(names);
                 loaded = true;
                 rebuild();
+                checkInChat(list);
             });
         });
+    }
+
+    // ---- "Show in chat" ----
+
+    // Logged messages Telegram's storage still has ("<gid>_<mid>"); null until checked.
+    private HashSet<String> inChat;
+
+    private static boolean isMessageEntry(VeyraGroupLog.Entry e) {
+        return e.mid > 0 && (e.type == VeyraGroupLog.TYPE_MESSAGE_DELETED || e.type == VeyraGroupLog.TYPE_MESSAGE_EDITED);
+    }
+
+    private void checkInChat(ArrayList<VeyraGroupLog.Entry> list) {
+        HashMap<Long, HashSet<Integer>> wanted = new HashMap<>();
+        for (int i = 0; i < list.size(); i++) {
+            VeyraGroupLog.Entry e = list.get(i);
+            if (isMessageEntry(e)) {
+                HashSet<Integer> mids = wanted.get(e.gid);
+                if (mids == null) {
+                    wanted.put(e.gid, mids = new HashSet<>());
+                }
+                mids.add(e.mid);
+            }
+        }
+        if (wanted.isEmpty()) {
+            return;
+        }
+        VeyraActionLog.findInChat(currentAccount, wanted, found -> {
+            inChat = found;
+            if (adapter != null) {
+                adapter.notifyDataSetChanged();
+            }
+        });
+    }
+
+    // A deleted message the chat no longer has is "gone": Keep Deleted Messages was off or didn't cover it
+    // (the Group Action Log has its own scope), or Telegram reloaded the group's history. Edited messages
+    // can always be opened.
+    private int inChatState(VeyraGroupLog.Entry e) {
+        if (!isMessageEntry(e)) {
+            return VeyraActionLogActivity.IN_CHAT_UNKNOWN;
+        }
+        if (e.type != VeyraGroupLog.TYPE_MESSAGE_DELETED) {
+            return VeyraActionLogActivity.IN_CHAT_YES;
+        }
+        if (inChat == null) {
+            return VeyraActionLogActivity.IN_CHAT_UNKNOWN;
+        }
+        return inChat.contains(e.gid + "_" + e.mid) ? VeyraActionLogActivity.IN_CHAT_YES : VeyraActionLogActivity.IN_CHAT_GONE;
     }
 
     // ---- text ----
@@ -389,6 +440,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
 
     private void openInChat(VeyraGroupLog.Entry e) {
         int mid = e.type == VeyraGroupLog.TYPE_PINNED && e.extra > 0 ? e.extra : e.mid;
+        if (inChatState(e) == VeyraActionLogActivity.IN_CHAT_GONE) {
+            mid = 0; // the chat can't show it; just open the group
+        }
         Bundle args = new Bundle();
         args.putLong("chat_id", -e.gid);
         if (mid > 0) {
@@ -407,7 +461,8 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
 
     private void showItemOptions(View view, VeyraGroupLog.Entry e) {
         ItemOptions options = ItemOptions.makeOptions(this, view);
-        options.add(R.drawable.msg_message, "Open in Chat", () -> openInChat(e));
+        boolean gone = inChatState(e) == VeyraActionLogActivity.IN_CHAT_GONE;
+        options.add(R.drawable.msg_message, gone ? "Open Group" : "Open in Chat", () -> openInChat(e));
         String body = body(e);
         String copy = body != null ? body : headline(e);
         options.add(R.drawable.msg_copy, LocaleController.getString(R.string.Copy), () -> {
@@ -526,7 +581,16 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         listView.setAdapter(adapter);
         listView.setOnItemClickListener((view, position) -> {
             if (position >= 0 && position < rows.size() && rows.get(position) instanceof VeyraGroupLog.Entry) {
-                showItemOptions(view, (VeyraGroupLog.Entry) rows.get(position));
+                // A message row opens the message (or says why it can't); other rows show the options.
+                VeyraGroupLog.Entry e = (VeyraGroupLog.Entry) rows.get(position);
+                int inChat = inChatState(e);
+                if (inChat == VeyraActionLogActivity.IN_CHAT_YES) {
+                    openInChat(e);
+                } else if (inChat == VeyraActionLogActivity.IN_CHAT_GONE) {
+                    VeyraActionLogActivity.explainNotInChat(this);
+                } else {
+                    showItemOptions(view, e);
+                }
             }
         });
         listView.setOnItemLongClickListener((view, position) -> {
@@ -619,6 +683,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         private final TextView bodyView;
         private final TextView quoteView;
         private final TextView quote2View;
+        private final TextView chatLinkView;
         private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private boolean lineAbove;
         private boolean lineBelow;
@@ -663,6 +728,8 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             content.addView(quoteView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
             quote2View = VeyraActionLogActivity.quoteView(context);
             content.addView(quote2View, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+            chatLinkView = VeyraActionLogActivity.chatLinkView(context);
+            content.addView(chatLinkView, VeyraActionLogActivity.chatLinkParams());
 
             addView(content, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP,
                     rtl ? 18 : LINE_X + ICON_SIZE / 2 + 14, 15, rtl ? LINE_X + ICON_SIZE / 2 + 14 : 18, 12));
@@ -701,7 +768,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             switch (e.type) {
                 case VeyraGroupLog.TYPE_MESSAGE_DELETED:
                     if (!TextUtils.isEmpty(e.oldValue)) {
-                        quote = Emoji.replaceEmoji(e.oldValue, fm, false);
+                        quote = VeyraActionLogActivity.messageText(e.oldValue, color, fm);
                     } else {
                         body = "The text was not available";
                     }
@@ -727,6 +794,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             show(quote2View, quote2);
             ((VeyraActionLogActivity.QuoteDrawable) quoteView.getBackground()).setColor(quoteColor);
             ((VeyraActionLogActivity.QuoteDrawable) quote2View.getBackground()).setColor(quote2Color);
+            VeyraActionLogActivity.setChatLink(chatLinkView, inChatState(e));
 
             lineAbove = !firstOfDay;
             lineBelow = !lastOfDay;

@@ -1265,6 +1265,39 @@ public final class VeyraActionLog {
         return text.length() > PREVIEW_LENGTH ? text.substring(0, PREVIEW_LENGTH) + "…" : text;
     }
 
+    // Which logged messages Telegram's storage still has (kept deleted messages included), so the logs offer
+    // "Show in chat" only where the chat can show the message. wanted: dialog id -> message ids. Read on the
+    // storage queue; done gets "<dialogId>_<mid>" keys on the UI thread.
+    public static void findInChat(int account, HashMap<Long, HashSet<Integer>> wanted, Utilities.Callback<HashSet<String>> done) {
+        final MessagesStorage storage = MessagesStorage.getInstance(account);
+        storage.getStorageQueue().postRunnable(() -> {
+            HashSet<String> found = new HashSet<>();
+            SQLiteCursor cursor = null;
+            try {
+                SQLiteDatabase db = storage.getDatabase();
+                if (db != null) {
+                    for (java.util.Map.Entry<Long, HashSet<Integer>> e : wanted.entrySet()) {
+                        ArrayList<Integer> mids = new ArrayList<>(e.getValue());
+                        for (int i = 0; i < mids.size(); i += 500) {
+                            String in = TextUtils.join(",", mids.subList(i, Math.min(mids.size(), i + 500)));
+                            cursor = db.queryFinalized(String.format(Locale.US, "SELECT mid FROM messages_v2 WHERE uid = %d AND mid IN(%s)", e.getKey(), in));
+                            while (cursor.next()) {
+                                found.add(e.getKey() + "_" + cursor.intValue(0));
+                            }
+                            cursor.dispose();
+                            cursor = null;
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            } finally {
+                if (cursor != null) cursor.dispose();
+            }
+            AndroidUtilities.runOnUIThread(() -> done.run(found));
+        });
+    }
+
     // Short text for a message: its text, or the kind of media it has.
     public static String preview(TLRPC.Message m) {
         if (m == null) return "";

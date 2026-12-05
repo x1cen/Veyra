@@ -52,6 +52,7 @@ import org.telegram.ui.Components.AlertsCreator;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.ColoredImageSpan;
 import org.telegram.ui.Components.EmptyTextProgressView;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
@@ -64,6 +65,8 @@ import org.veyra.client.VeyraUIConfig;
 
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.HashMap;
+import java.util.HashSet;
 
 // Veyra: Action Log of one private chat, opened from the icon next to ⋮ in the user's profile.
 // A summary card on top, then a timeline grouped by day, newest first: each event has a tinted icon
@@ -221,7 +224,62 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             all = list;
             loaded = true;
             rebuild();
+            checkInChat(list);
         });
+    }
+
+    // ---- "Show in chat" ----
+
+    // Logged messages Telegram's storage still has ("<userId>_<mid>"); null until checked.
+    private HashSet<String> inChat;
+
+    private static boolean isMessageEntry(VeyraActionLog.Entry e) {
+        return e.mid > 0 && (e.type == VeyraActionLog.TYPE_MESSAGE_DELETED || e.type == VeyraActionLog.TYPE_MESSAGE_EDITED
+                || e.type == VeyraActionLog.TYPE_REACTION_ADDED || e.type == VeyraActionLog.TYPE_REACTION_REMOVED);
+    }
+
+    private void checkInChat(ArrayList<VeyraActionLog.Entry> list) {
+        HashSet<Integer> mids = new HashSet<>();
+        for (int i = 0; i < list.size(); i++) {
+            VeyraActionLog.Entry e = list.get(i);
+            if (isMessageEntry(e)) {
+                mids.add(e.mid);
+            }
+        }
+        if (mids.isEmpty()) {
+            return;
+        }
+        HashMap<Long, HashSet<Integer>> wanted = new HashMap<>();
+        wanted.put(userId, mids);
+        VeyraActionLog.findInChat(currentAccount, wanted, found -> {
+            inChat = found;
+            if (adapter != null) {
+                adapter.notifyDataSetChanged();
+            }
+        });
+    }
+
+    // A deleted message the chat no longer has (Veyra didn't keep it, or Telegram reloaded the history) is
+    // "gone"; edited and reacted messages can always be opened, the chat loads them from Telegram if needed.
+    private int inChatState(Item item) {
+        VeyraActionLog.Entry e = item.entry;
+        if (item.sessionStart > 0 || !isMessageEntry(e)) {
+            return IN_CHAT_UNKNOWN;
+        }
+        if (e.type != VeyraActionLog.TYPE_MESSAGE_DELETED) {
+            return IN_CHAT_YES;
+        }
+        if (inChat == null) {
+            return IN_CHAT_UNKNOWN;
+        }
+        return inChat.contains(userId + "_" + e.mid) ? IN_CHAT_YES : IN_CHAT_GONE;
+    }
+
+    private void openInChat(Item item) {
+        Bundle args = new Bundle();
+        args.putLong("user_id", userId);
+        args.putInt("message_id", item.entry.mid);
+        presentFragment(new ChatActivity(args));
     }
 
     private TLRPC.User user() {
@@ -967,10 +1025,11 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         listView.setOnItemClickListener((view, position) -> {
             Item item = itemAt(position);
             if (item != null && item.entry.mid > 0 && item.sessionStart == 0) {
-                Bundle args = new Bundle();
-                args.putLong("user_id", userId);
-                args.putInt("message_id", item.entry.mid);
-                presentFragment(new ChatActivity(args));
+                if (inChatState(item) == IN_CHAT_GONE) {
+                    explainNotInChat(this);
+                } else {
+                    openInChat(item);
+                }
             }
         });
         listView.setOnItemLongClickListener((view, position) -> {
@@ -1383,8 +1442,116 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         sb.setSpan(new ForegroundColorSpan(labelColor), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         sb.setSpan(new RelativeSizeSpan(0.86f), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         sb.append('\n');
-        sb.append(Emoji.replaceEmoji(text, fm, false));
+        sb.append(messageText(text, labelColor, fm));
         return sb;
+    }
+
+    // A logged message as text. Media is stored as "[Photo] caption" (VeyraActionLog.preview): that becomes the
+    // media's icon and kind in the given color, then the caption on the next line. The media itself isn't
+    // loaded here; "Show in chat" opens the message.
+    static CharSequence messageText(CharSequence text, int mediaColor, Paint.FontMetricsInt fm) {
+        if (text == null) {
+            return "";
+        }
+        String s = text.toString();
+        int close = s.startsWith("[") ? s.indexOf(']') : -1;
+        int icon = close > 1 ? mediaIcon(s.substring(1, close)) : 0;
+        if (icon == 0) {
+            return Emoji.replaceEmoji(text, fm, false);
+        }
+        String kind = s.substring(1, close);
+        String caption = s.substring(close + 1).trim();
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        sb.append("i ");
+        ColoredImageSpan span = new ColoredImageSpan(icon);
+        span.setSize(AndroidUtilities.dp(16));
+        sb.setSpan(span, 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append(kind);
+        sb.setSpan(new ForegroundColorSpan(mediaColor), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), 2, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (!caption.isEmpty()) {
+            sb.append('\n');
+            sb.append(Emoji.replaceEmoji(caption, fm, false));
+        }
+        return sb;
+    }
+
+    static int mediaIcon(String kind) {
+        switch (kind) {
+            case "Photo":
+                return R.drawable.msg_photos;
+            case "Video message":
+                return R.drawable.msg_videocall;
+            case "Voice message":
+                return R.drawable.msg_filled_data_voice;
+            case "Sticker":
+                return R.drawable.msg_sticker;
+            case "GIF":
+                return R.drawable.msg_gif;
+            case "Video":
+                return R.drawable.msg_video;
+            case "Music":
+            case "Audio":
+                return R.drawable.msg_filled_data_music;
+            case "File":
+                return R.drawable.msg_filled_data_files;
+            case "Location":
+                return R.drawable.msg_location;
+            case "Contact":
+                return R.drawable.msg_contact;
+            case "Poll":
+                return R.drawable.dialog_media_poll_20;
+            default:
+                return kind.startsWith("File: ") ? R.drawable.msg_filled_data_files : 0;
+        }
+    }
+
+    // Whether a logged message can be opened in its chat: unknown until the check is done (nothing shown),
+    // in the chat (a "Show in chat" link), or gone (deleted, and Telegram's storage doesn't have it).
+    static final int IN_CHAT_UNKNOWN = 0;
+    static final int IN_CHAT_YES = 1;
+    static final int IN_CHAT_GONE = 2;
+
+    static TextView chatLinkView(Context context) {
+        TextView view = new TextView(context);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        view.setSingleLine(true);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        view.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+        return view;
+    }
+
+    static LinearLayout.LayoutParams chatLinkParams() {
+        return LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 7, 0, 0);
+    }
+
+    // Not clickable on its own (RecyclerListView would also fire the row's click): tapping the row opens the
+    // message, or explains why it can't.
+    static void setChatLink(TextView view, int state) {
+        if (state == IN_CHAT_UNKNOWN) {
+            view.setVisibility(View.GONE);
+            return;
+        }
+        boolean open = state == IN_CHAT_YES;
+        int color = open ? Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4) : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+        SpannableStringBuilder sb = new SpannableStringBuilder("i ");
+        ColoredImageSpan span = new ColoredImageSpan(open ? R.drawable.msg_message : R.drawable.msg_info);
+        span.setSize(AndroidUtilities.dp(15));
+        sb.setSpan(span, 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append(open ? "Show in chat" : "Not kept in the chat");
+        if (open) {
+            sb.append(LocaleController.isRTL ? "  ‹" : "  ›");
+            sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), 2, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        view.setText(sb);
+        view.setTextColor(color);
+        view.setVisibility(View.VISIBLE);
+    }
+
+    // Shown for "Not kept in the chat".
+    static void explainNotInChat(BaseFragment fragment) {
+        BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info, "Not kept in the chat",
+                "Keep Deleted Messages was off or didn't cover it when it was deleted, or Telegram reloaded the chat's history. Only this log has it.").show();
     }
 
     // "old" struck through and dimmed, then "new" on the next line (also used by the Group Action Log).
@@ -1511,6 +1678,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         private final TextView bodyView;
         private final TextView quoteView;
         private final TextView quote2View;
+        private final TextView chatLinkView;
         private final LinearLayout photosRow;
         private final BackupImageView oldPhotoView;
         private final BackupImageView newPhotoView;
@@ -1562,6 +1730,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             content.addView(quoteView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
             quote2View = quoteView(context);
             content.addView(quote2View, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+            chatLinkView = chatLinkView(context);
+            content.addView(chatLinkView, chatLinkParams());
 
             // Old → new profile photo, from the copies the log saved.
             photosRow = new LinearLayout(context);
@@ -1583,7 +1753,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     LocaleController.isRTL ? 18 : LINE_X + ICON_SIZE / 2 + 14, 15, LocaleController.isRTL ? LINE_X + ICON_SIZE / 2 + 14 : 18, 12));
         }
 
-        void set(Item item, int account) {
+        void set(Item item, int account, int inChat) {
             VeyraActionLog.Entry e = item.entry;
             boolean session = item.sessionStart > 0;
             int color = color(e.type);
@@ -1620,7 +1790,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 switch (e.type) {
                     case VeyraActionLog.TYPE_MESSAGE_DELETED:
                         if (!isEmpty(e.oldValue)) {
-                            quote = Emoji.replaceEmoji(e.oldValue, fm, false);
+                            quote = messageText(e.oldValue, color, fm);
                         } else {
                             body = "The text was not available";
                         }
@@ -1639,7 +1809,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     case VeyraActionLog.TYPE_REACTION_ADDED:
                     case VeyraActionLog.TYPE_REACTION_REMOVED:
                         if (!isEmpty(e.oldValue)) {
-                            quote = Emoji.replaceEmoji(e.oldValue, fm, false);
+                            quote = messageText(e.oldValue, gray, fm);
                             quoteColor = gray;
                         }
                         break;
@@ -1671,6 +1841,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             show(quote2View, quote2);
             ((QuoteDrawable) quoteView.getBackground()).setColor(quoteColor);
             ((QuoteDrawable) quote2View.getBackground()).setColor(quote2Color);
+            setChatLink(chatLinkView, session ? IN_CHAT_UNKNOWN : inChat);
 
             boolean photos = false;
             if (!session && e.type == VeyraActionLog.TYPE_PHOTO) {
@@ -1908,7 +2079,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             Object o = rows.get(position);
             int type = holder.getItemViewType();
             if (type == VIEW_ENTRY) {
-                ((EntryCell) holder.itemView).set((Item) o, currentAccount);
+                Item item = (Item) o;
+                ((EntryCell) holder.itemView).set(item, currentAccount, inChatState(item));
             } else if (type == VIEW_SUMMARY) {
                 ((SummaryCell) holder.itemView).set(user(), userName(), (Summary) o);
             } else if (type == VIEW_HISTORY) {
