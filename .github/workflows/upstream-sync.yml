@@ -1,6 +1,9 @@
 name: Upstream Telegram Sync
 
-# Keeps the upstream mirror branch equal to TelegramMessenger/Telegram-Android master and merges it into master.
+# Keeps the upstream mirror branch equal to TelegramMessenger/Telegram-Android master and merges it into dev.
+# master is never touched: the maintainer tests the result on dev (a beta build is started on a new
+# version) and then brings it to master by hand. An open "review" issue tracks that until master
+# contains the upstream commit.
 # Merge (not rebase) is used on purpose: no force push is needed, and GITHUB_TOKEN can push it
 # because upstream commits never touch .github/workflows.
 
@@ -20,15 +23,16 @@ concurrency:
 
 jobs:
   sync:
-    name: Sync upstream and merge into master
+    name: Sync upstream and merge into dev
     runs-on: ubuntu-latest
     env:
       UPSTREAM_URL: https://github.com/TelegramMessenger/Telegram-Android.git
+      TARGET_BRANCH: dev
     steps:
-      - name: Checkout master
+      - name: Checkout dev
         uses: actions/checkout@v6
         with:
-          ref: master
+          ref: dev
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -49,7 +53,7 @@ jobs:
           echo "short=${SHA:0:9}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION:-unknown}" >> "$GITHUB_OUTPUT"
           echo "old_version=${OLD_VERSION:-unknown}" >> "$GITHUB_OUTPUT"
-          echo "upstream/master: $SHA ($VERSION), master version: $OLD_VERSION"
+          echo "upstream/master: $SHA ($VERSION), $TARGET_BRANCH version: $OLD_VERSION"
 
       - name: Fast-forward upstream mirror branch
         env:
@@ -66,7 +70,7 @@ jobs:
           fi
           git push origin "$SHA:refs/heads/upstream"
 
-      - name: Merge upstream into master
+      - name: Merge upstream into dev
         id: merge
         env:
           SHA: ${{ steps.fetch.outputs.sha }}
@@ -74,12 +78,12 @@ jobs:
           VERSION: ${{ steps.fetch.outputs.version }}
         run: |
           if git merge-base --is-ancestor "$SHA" HEAD; then
-            echo "master already contains $SHA"
+            echo "$TARGET_BRANCH already contains $SHA"
             echo "status=up_to_date" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if git merge --no-ff --no-edit -m "chore(upstream): merge Telegram $VERSION ($SHORT)" "$SHA"; then
-            git push origin HEAD:master
+            git push origin "HEAD:$TARGET_BRANCH"
             echo "status=merged" >> "$GITHUB_OUTPUT"
           else
             git diff --name-only --diff-filter=U > "$RUNNER_TEMP/conflicts.txt"
@@ -87,17 +91,17 @@ jobs:
             echo "status=conflict" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Trigger release build on new upstream version
+      - name: Trigger beta build on new upstream version
         if: steps.merge.outputs.status == 'merged' && steps.fetch.outputs.version != steps.fetch.outputs.old_version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.fetch.outputs.version }}
         run: |
-          gh workflow run veyra-build.yml --ref master \
-            -f arch=all \
-            -f prerelease=false \
+          gh workflow run veyra-build.yml --ref "$TARGET_BRANCH" \
+            -f arch=auto \
+            -f prerelease=true \
             -f veyra-version="$VERSION" \
-            -f veyra-changes="Automated sync with Telegram upstream $VERSION"
+            -f veyra-changes="Beta: Telegram upstream $VERSION merged into dev for testing"
 
       - name: Open issue on merge conflict
         if: steps.merge.outputs.status == 'conflict'
@@ -124,22 +128,22 @@ jobs:
               return;
             }
             const body = [
-              'Merging TelegramMessenger/Telegram-Android ' + code(env.SHA) + ' into ' + code('master') + ' hit conflicts.',
+              'Merging TelegramMessenger/Telegram-Android ' + code(env.SHA) + ' into ' + code('dev') + ' hit conflicts.',
               '',
               '### Conflicting files',
               files.length ? files.map(f => '- ' + code(f)).join('\n') : '- (see run log)',
               '',
               '### Resolve locally',
               fence + 'bash',
-              'git checkout master && git pull',
+              'git checkout dev && git pull',
               'git fetch https://github.com/TelegramMessenger/Telegram-Android.git master',
               'git merge FETCH_HEAD',
               '# fix the files above, then:',
               'git add <files> && git commit',
-              'git push origin master',
+              'git push origin dev',
               fence,
               '',
-              'The next sync run closes this issue automatically once master contains upstream.',
+              'The next sync run closes this issue automatically once dev contains upstream.',
               '',
               'Run: ' + runUrl
             ].join('\n');
@@ -154,9 +158,81 @@ jobs:
             const open = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', labels: 'upstream-sync', per_page: 100 });
             for (const i of open) {
               if (i.pull_request) continue;
-              await github.rest.issues.createComment({ owner, repo, issue_number: i.number, body: 'master now contains the latest upstream. Closing.' });
+              // Review issues stay open until master has the update (next step).
+              if (i.labels.some(l => (typeof l === 'string' ? l : l.name) === 'upstream-review')) continue;
+              await github.rest.issues.createComment({ owner, repo, issue_number: i.number, body: 'dev now contains the latest upstream. Closing.' });
               await github.rest.issues.update({ owner, repo, issue_number: i.number, state: 'closed' });
             }
+
+      # dev has the update but master doesn't yet: keep one open issue as a reminder to test the beta
+      # and bring it to master. It closes itself once master contains the upstream commit.
+      - name: Track review before master
+        id: review
+        if: steps.merge.outputs.status == 'merged' || steps.merge.outputs.status == 'up_to_date'
+        env:
+          SHA: ${{ steps.fetch.outputs.sha }}
+        run: |
+          git fetch --no-tags origin master
+          if git merge-base --is-ancestor "$SHA" origin/master; then
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update review issue
+        if: steps.review.outcome == 'success'
+        uses: actions/github-script@v8
+        env:
+          PENDING: ${{ steps.review.outputs.pending }}
+          SHA: ${{ steps.fetch.outputs.sha }}
+          SHORT: ${{ steps.fetch.outputs.short }}
+          VERSION: ${{ steps.fetch.outputs.version }}
+        with:
+          script: |
+            const env = process.env;
+            const { owner, repo } = context.repo;
+            const bt = String.fromCharCode(96);
+            const code = s => bt + s + bt;
+            const fence = bt.repeat(3);
+            const open = (await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', labels: 'upstream-review', per_page: 100 }))
+              .filter(i => !i.pull_request);
+            if (env.PENDING !== 'true') {
+              for (const i of open) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: i.number, body: 'master now contains the latest upstream. Closing.' });
+                await github.rest.issues.update({ owner, repo, issue_number: i.number, state: 'closed' });
+              }
+              return;
+            }
+            const title = 'Review on dev, then merge into master: Telegram ' + env.VERSION + ' (' + env.SHORT + ')';
+            if (open.some(i => i.title === title)) {
+              return;
+            }
+            // A newer upstream commit replaces an older reminder.
+            for (const i of open) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: i.number, body: 'Superseded by a newer upstream commit.' });
+              await github.rest.issues.update({ owner, repo, issue_number: i.number, state: 'closed' });
+            }
+            const body = [
+              'Telegram upstream ' + code(env.SHA) + ' (' + env.VERSION + ') is merged into ' + code('dev') + '; ' + code('master') + ' does not have it yet.',
+              '',
+              '1. Test the beta build of ' + code('dev') + ' (started automatically when the Telegram version changes).',
+              '2. Bump the version defaults in ' + code('veyra-build.yml') + ' and the README badge if the version changed (the sync cannot edit workflow files).',
+              '3. Bring it to master, either everything on dev:',
+              fence + 'bash',
+              'git checkout master && git pull',
+              'git merge origin/dev',
+              'git push origin master',
+              fence,
+              '   or only the upstream update (conflicts already solved on dev may come back):',
+              fence + 'bash',
+              'git checkout master && git pull',
+              'git merge ' + env.SHA,
+              'git push origin master',
+              fence,
+              '',
+              'This issue closes itself on the next sync run once master contains ' + code(env.SHORT) + '.'
+            ].join('\n');
+            await github.rest.issues.create({ owner, repo, title, body, labels: ['upstream-sync', 'upstream-review'] });
 
       - name: Open issue on sync failure
         if: failure() && steps.merge.outputs.status != 'conflict'
@@ -171,7 +247,7 @@ jobs:
             if (existing) {
               await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body: 'Failed again: ' + runUrl });
             } else {
-              await github.rest.issues.create({ owner, repo, title, labels: ['upstream-sync', 'bug'], body: 'The upstream sync job failed outside the merge step (fetch, mirror push, master push, or build trigger).\n\nRun: ' + runUrl });
+              await github.rest.issues.create({ owner, repo, title, labels: ['upstream-sync', 'bug'], body: 'The upstream sync job failed outside the merge step (fetch, mirror push, dev push, or build trigger).\n\nRun: ' + runUrl });
             }
 
       - name: Fail run on conflict
