@@ -197,9 +197,15 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                 case 3:
                     view = new TextSettingsCell(mContext);
                     break;
-                case 4:
-                    view = new TextDetailSettingsCell(mContext);
+                case 4: {
+                    // Long values wrap to a second line (ellipsized after that) instead of running past the edge.
+                    TextDetailSettingsCell detail = new TextDetailSettingsCell(mContext);
+                    detail.setMultilineDetail(true);
+                    detail.getValueTextView().setMaxLines(2);
+                    detail.getValueTextView().setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    view = detail;
                     break;
+                }
                 case 5:
                     view = new CategoryCell(mContext);
                     break;
