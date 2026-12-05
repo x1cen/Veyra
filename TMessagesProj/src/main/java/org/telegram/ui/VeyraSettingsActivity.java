@@ -319,7 +319,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 val -> VeyraUIConfig.toggleKeepRemovedChats(),
                 true
         ));
-        r.add(VeyraSettingsRow.detail("All Deleted Messages", () -> "Every kept message by the day it was deleted, with search and filters", true, () -> presentFragment(new VeyraDeletedMessagesActivity())));
+        r.add(VeyraSettingsRow.detail("All Deleted Messages", () -> "Every kept message, by deletion date", true, () -> presentFragment(new VeyraDeletedMessagesActivity())));
         r.add(retentionRow("Keep Deleted Messages For", "deletedRetentionDays", "Keep Deleted Messages For"));
         r.add(VeyraSettingsRow.info("Kept messages and their media are stored only on this device. Manage them in Data & Storage > Manage Veyra Storage. Forever means they are never deleted automatically; otherwise they are removed that long after they were deleted."));
 
@@ -370,7 +370,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 "Everyone's Action Log",
                 () -> {
                     int watched = org.veyra.client.VeyraActionWatch.count(currentAccount);
-                    String text = "Every person's events in one feed, and who changes most";
+                    String text = "Everyone's events in one feed";
                     return watched > 0 ? text + " \u2022 " + watched + " watched" : text;
                 },
                 true,
@@ -389,7 +389,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 true
         ));
         r.add(retentionRow("Keep Group Entries For", "groupLogRetentionDays", "Keep Group Action Log Entries For"));
-        r.add(VeyraSettingsRow.detail("All Groups' Logs", () -> "Every logged group in one timeline, with search and filters", false, () -> presentFragment(new VeyraGroupLogActivity(0))));
+        r.add(VeyraSettingsRow.detail("All Groups' Logs", () -> "Every logged group in one timeline", false, () -> presentFragment(new VeyraGroupLogActivity(0))));
         r.add(VeyraSettingsRow.info("Off by default. By default it covers small private groups where you're not an admin; tap the switch's row to change which groups. Groups you manage already have Telegram's own Recent Actions. Open a group's log from the clock icon next to \u22ee in its profile. Stored only on this device."));
     }
 
