@@ -112,8 +112,8 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                 () -> presentFragment(new VeyraIncludedChatsActivity(scopeId))
         ));
         r.add(VeyraSettingsRow.info(limit
-                ? "Order: chats changed by hand, then folders, then chat types. To change one chat, open it > ⋮ > Veyra in This Chat."
-                : "Turn on Limit Scope to choose chat types and folders. Chats you turn off by hand in Included Chats stay off."));
+                ? "Hand-picked chats come first, then folders, then chat types."
+                : "Turn on Limit Scope to pick chat types and folders. Chats turned off by hand stay off."));
 
         int threshold = scope.effectiveThreshold(currentAccount);
         String small = "Up to " + threshold + " members";
@@ -152,7 +152,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                 false,
                 this::showThresholdPicker
         ).enabledWhen(() -> scope.isLimitEnabled(currentAccount)));
-        r.add(VeyraSettingsRow.info("By default, a group is large once Telegram stops showing who read a message."));
+        r.add(VeyraSettingsRow.info("Default: large once Telegram stops showing who read a message."));
 
         if (!scope.isLocked(VeyraScope.OPT_PRIVATE) || !scope.isLocked(VeyraScope.OPT_PRIVATE_CHANNELS)) {
             r.add(VeyraSettingsRow.header("Channels"));
@@ -180,13 +180,13 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                 false,
                 () -> presentFragment(new VeyraFolderRulesActivity(scopeId))
         ).enabledWhen(() -> scope.isLimitEnabled(currentAccount)));
-        r.add(VeyraSettingsRow.info("Always or never include every chat in a folder. Never wins when a chat is in both kinds of folder."));
+        r.add(VeyraSettingsRow.info("Never beats Always when a chat is in both."));
 
         if (scope.supportsSenderRules()) {
             r.add(VeyraSettingsRow.header("People"));
             r.add(VeyraSettingsRow.detail("Always Include", () -> peopleCount(true), true, () -> openPeople(true)));
             r.add(VeyraSettingsRow.detail("Never Include", () -> peopleCount(false), false, () -> openPeople(false)));
-            r.add(VeyraSettingsRow.info("Applies to messages from these people in every chat, whatever the other rules say."));
+            r.add(VeyraSettingsRow.info("Beats every other rule, in every chat."));
         }
 
         r.add(VeyraSettingsRow.header("Manage"));

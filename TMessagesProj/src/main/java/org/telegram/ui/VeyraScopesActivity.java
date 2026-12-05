@@ -55,7 +55,7 @@ public class VeyraScopesActivity extends VeyraSettingsBaseActivity {
                     () -> presentFragment(new VeyraScopeSettingsActivity(scope.id))
             ));
         }
-        r.add(VeyraSettingsRow.info("A scope decides in which chats a feature works. To change a single chat, open it and choose ⋮ > Veyra in This Chat."));
+        r.add(VeyraSettingsRow.info("For a single chat: ⋮ > Veyra in This Chat."));
 
         r.add(VeyraSettingsRow.header("Accounts"));
         r.add(VeyraSettingsRow.toggle(
@@ -68,8 +68,8 @@ public class VeyraScopesActivity extends VeyraSettingsBaseActivity {
                 false
         ));
         r.add(VeyraSettingsRow.info(VeyraScope.isPerAccount()
-                ? "You're editing the scopes of the current account. Turning this off makes every account use the first account's scopes again."
-                : "All accounts share the same scopes. When you turn this on, each account starts with a copy of them."));
+                ? "Editing this account's scopes. Off: every account uses the first account's."
+                : "All accounts share these scopes."));
         return r;
     }
 }
