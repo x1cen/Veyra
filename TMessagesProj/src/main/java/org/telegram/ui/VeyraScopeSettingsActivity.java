@@ -33,6 +33,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
             case VeyraScope.SCOPE_ANTI_DELETE: return "Keep Deleted Messages";
             case VeyraScope.SCOPE_HISTORY: return "Edit History";
             case VeyraScope.SCOPE_REACTIONS: return "Reaction History";
+            case VeyraScope.SCOPE_GROUP_LOG: return "Group Action Log";
             default: return "Feature";
         }
     }
@@ -48,6 +49,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
             case VeyraScope.SCOPE_ANTI_DELETE: return "Deleted messages are kept";
             case VeyraScope.SCOPE_HISTORY: return "Edits are logged";
             case VeyraScope.SCOPE_REACTIONS: return "Removed reactions are logged";
+            case VeyraScope.SCOPE_GROUP_LOG: return "Groups are logged";
             default: return "The feature applies";
         }
     }
@@ -117,12 +119,15 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         String small = "Up to " + threshold + " members";
         String large = "More than " + threshold + " members";
 
-        r.add(VeyraSettingsRow.header("Private Chats"));
-        r.add(opt("Private Chats", "One-on-one chats and secret chats", VeyraScope.OPT_PRIVATE, true, true));
-        r.add(subOpt("Contacts", "People in your contacts", VeyraScope.OPT_CONTACTS, VeyraScope.OPT_PRIVATE, true));
-        r.add(subOpt("Non-Contacts", "Everyone else", VeyraScope.OPT_NON_CONTACTS, VeyraScope.OPT_PRIVATE, true));
-        r.add(opt("Bots", scope.isLocked(VeyraScope.OPT_BOTS) ? null : "Chats with bots and messages sent by bots", VeyraScope.OPT_BOTS, false, false));
-        r.add(VeyraSettingsRow.shadow());
+        // Group Action Log only covers groups: its private-chat and channel sections are left out.
+        if (!scope.isLocked(VeyraScope.OPT_PRIVATE)) {
+            r.add(VeyraSettingsRow.header("Private Chats"));
+            r.add(opt("Private Chats", "One-on-one chats and secret chats", VeyraScope.OPT_PRIVATE, true, true));
+            r.add(subOpt("Contacts", "People in your contacts", VeyraScope.OPT_CONTACTS, VeyraScope.OPT_PRIVATE, true));
+            r.add(subOpt("Non-Contacts", "Everyone else", VeyraScope.OPT_NON_CONTACTS, VeyraScope.OPT_PRIVATE, true));
+            r.add(opt("Bots", scope.isLocked(VeyraScope.OPT_BOTS) ? null : "Chats with bots and messages sent by bots", VeyraScope.OPT_BOTS, false, false));
+            r.add(VeyraSettingsRow.shadow());
+        }
 
         r.add(VeyraSettingsRow.header("Private Groups"));
         r.add(opt("Private Groups", "Joined by invite link, no public @username", VeyraScope.OPT_PRIVATE_GROUPS, true, true));
@@ -149,11 +154,13 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         ).enabledWhen(() -> scope.isLimitEnabled(currentAccount)));
         r.add(VeyraSettingsRow.info("By default a group is large when Telegram no longer shows who has seen a message in it."));
 
-        r.add(VeyraSettingsRow.header("Channels"));
-        r.add(opt("Private Channels", "Channels without a public link", VeyraScope.OPT_PRIVATE_CHANNELS, false, true));
-        r.add(opt("Public Channels", "Channels with a public @username link", VeyraScope.OPT_PUBLIC_CHANNELS, false, true));
-        r.add(opt("Skip Channels I Manage", "Leave out channels where you're the owner or an admin", VeyraScope.OPT_SKIP_CHANNELS_OWN_ADMIN, false, false));
-        r.add(VeyraSettingsRow.shadow());
+        if (!scope.isLocked(VeyraScope.OPT_PRIVATE) || !scope.isLocked(VeyraScope.OPT_PRIVATE_CHANNELS)) {
+            r.add(VeyraSettingsRow.header("Channels"));
+            r.add(opt("Private Channels", "Channels without a public link", VeyraScope.OPT_PRIVATE_CHANNELS, false, true));
+            r.add(opt("Public Channels", "Channels with a public @username link", VeyraScope.OPT_PUBLIC_CHANNELS, false, true));
+            r.add(opt("Skip Channels I Manage", "Leave out channels where you're the owner or an admin", VeyraScope.OPT_SKIP_CHANNELS_OWN_ADMIN, false, false));
+            r.add(VeyraSettingsRow.shadow());
+        }
 
         r.add(VeyraSettingsRow.header("Folders"));
         r.add(VeyraSettingsRow.detail(

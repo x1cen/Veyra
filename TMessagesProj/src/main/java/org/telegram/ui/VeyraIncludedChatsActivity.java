@@ -260,7 +260,9 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         ArrayList<Integer> ids = new ArrayList<>();
         ArrayList<String> titles = new ArrayList<>();
         ids.add(TAB_ALL); titles.add("All");
-        ids.add(TAB_PRIVATE); titles.add("Private");
+        if (!scope.isLocked(VeyraScope.OPT_PRIVATE)) {
+            ids.add(TAB_PRIVATE); titles.add("Private");
+        }
         ids.add(TAB_GROUPS); titles.add("Groups");
         if (!scope.isLocked(VeyraScope.OPT_PRIVATE_CHANNELS) || !scope.isLocked(VeyraScope.OPT_PUBLIC_CHANNELS)) {
             ids.add(TAB_CHANNELS); titles.add("Channels");

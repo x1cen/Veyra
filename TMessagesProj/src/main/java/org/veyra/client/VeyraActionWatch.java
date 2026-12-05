@@ -24,16 +24,32 @@ import org.telegram.ui.VeyraActionLogActivity;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-// Veyra: "watched" people of the Action Log. Every new entry of a watched person (except going offline,
-// which would come right after every "came online") shows a local notification; tapping it opens the chat.
-// Stored in SharedPreferences "veyra_action_watch" (key "<account>_<uid>"), kept in memory because the
-// check runs for every logged event.
+// Veyra: "watched" people of the Action Log. Every new entry of a watched person in the categories chosen
+// for them (except going offline, which would come right after every "came online") shows a local
+// notification; tapping it opens the chat.
+// Stored in SharedPreferences "veyra_action_watch" (key "<account>_<uid>"): an int mask of WATCH_* bits,
+// or boolean true from older versions (= every category). Kept in memory because the check runs for
+// every logged event.
 public final class VeyraActionWatch {
 
     private static final String PREFS = "veyra_action_watch";
     private static final String CHANNEL = "veyra_action_watch";
 
-    private static final ConcurrentHashMap<String, Boolean> watched = new ConcurrentHashMap<>();
+    // What a watched person notifies about (bits of the mask).
+    public static final int WATCH_MESSAGES = 1;        // deleted / edited messages, chat deleted for both
+    public static final int WATCH_REACTIONS = 2;
+    public static final int WATCH_PROFILE = 4;         // name, username, photo, phone, bio, Premium, contact, emoji status, birthday
+    public static final int WATCH_ONLINE = 8;          // came online
+    public static final int WATCH_TYPING = 16;         // typed without sending
+    public static final int WATCH_LAST_SEEN = 32;
+    public static final int WATCH_STORIES = 64;
+    public static final int WATCH_ACCOUNT_DELETED = 128;
+    public static final int WATCH_ALL = 255;
+    public static final int[] CATEGORIES = {WATCH_MESSAGES, WATCH_REACTIONS, WATCH_PROFILE, WATCH_ONLINE, WATCH_TYPING, WATCH_LAST_SEEN, WATCH_STORIES, WATCH_ACCOUNT_DELETED};
+    public static final String[] CATEGORY_TITLES = {"Deleted & Edited Messages", "Reactions", "Profile Changes", "Coming Online",
+            "Typing Without Sending", "Last Seen Hidden or Shown", "New Stories", "Account Deleted"};
+
+    private static final ConcurrentHashMap<String, Integer> watched = new ConcurrentHashMap<>();
     private static volatile boolean loaded;
     private static boolean channelCreated;
 
@@ -58,8 +74,11 @@ public final class VeyraActionWatch {
             }
             try {
                 for (Map.Entry<String, ?> e : prefs().getAll().entrySet()) {
-                    if (Boolean.TRUE.equals(e.getValue())) {
-                        watched.put(e.getKey(), Boolean.TRUE);
+                    Object v = e.getValue();
+                    if (Boolean.TRUE.equals(v)) {
+                        watched.put(e.getKey(), WATCH_ALL);
+                    } else if (v instanceof Integer && (Integer) v != 0) {
+                        watched.put(e.getKey(), (Integer) v);
                     }
                 }
             } catch (Throwable t) {
@@ -75,13 +94,49 @@ public final class VeyraActionWatch {
     }
 
     public static void setWatched(int account, long uid, boolean value) {
+        setMask(account, uid, value ? WATCH_ALL : 0);
+    }
+
+    // The categories a person is watched for; 0 = not watched.
+    public static int getMask(int account, long uid) {
+        ensureLoaded();
+        Integer m = watched.get(key(account, uid));
+        return m != null ? m : 0;
+    }
+
+    public static void setMask(int account, long uid, int mask) {
         ensureLoaded();
         String k = key(account, uid);
-        if (value) {
-            watched.put(k, Boolean.TRUE);
-            prefs().edit().putBoolean(k, true).apply();
+        if (mask != 0) {
+            watched.put(k, mask);
+            prefs().edit().remove(k).putInt(k, mask).apply();
         } else if (watched.remove(k) != null) {
             prefs().edit().remove(k).apply();
+        }
+    }
+
+    private static int categoryOf(int type) {
+        switch (type) {
+            case VeyraActionLog.TYPE_MESSAGE_DELETED:
+            case VeyraActionLog.TYPE_MESSAGES_DELETED:
+            case VeyraActionLog.TYPE_MESSAGE_EDITED:
+            case VeyraActionLog.TYPE_CHAT_WIPED:
+                return WATCH_MESSAGES;
+            case VeyraActionLog.TYPE_REACTION_ADDED:
+            case VeyraActionLog.TYPE_REACTION_REMOVED:
+                return WATCH_REACTIONS;
+            case VeyraActionLog.TYPE_ONLINE:
+                return WATCH_ONLINE;
+            case VeyraActionLog.TYPE_TYPED_NOT_SENT:
+                return WATCH_TYPING;
+            case VeyraActionLog.TYPE_LAST_SEEN:
+                return WATCH_LAST_SEEN;
+            case VeyraActionLog.TYPE_STORY:
+                return WATCH_STORIES;
+            case VeyraActionLog.TYPE_ACCOUNT_DELETED:
+                return WATCH_ACCOUNT_DELETED;
+            default:
+                return WATCH_PROFILE;
         }
     }
 
@@ -112,6 +167,9 @@ public final class VeyraActionWatch {
     // Log queue, right after the entry was written.
     static void onEvent(int account, VeyraActionLog.Entry e) {
         if (e.type == VeyraActionLog.TYPE_ONLINE && !"1".equals(e.newValue)) {
+            return;
+        }
+        if ((getMask(account, e.uid) & categoryOf(e.type)) == 0) {
             return;
         }
         try {

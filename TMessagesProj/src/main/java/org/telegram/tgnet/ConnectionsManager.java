@@ -462,7 +462,9 @@ public class ConnectionsManager extends BaseController {
             }
             return;
         }
-        if (object instanceof TLRPC.TL_messages_readHistory) {
+        if (org.veyra.client.VeyraGhost.consumeExplicitRequest(object)) {
+            // Veyra: "Mark as Read up to Here" built this exact request; it goes out as is.
+        } else if (object instanceof TLRPC.TL_messages_readHistory) {
             long peerDialogId = org.telegram.messenger.DialogObject.getPeerDialogId(((TLRPC.TL_messages_readHistory) object).peer);
             if (org.veyra.client.VeyraGhost.shouldHideRead(currentAccount, peerDialogId)) {
                 if (onComplete != null) {

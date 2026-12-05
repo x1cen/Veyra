@@ -23,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class VeyraEditHistoryManager {
 
     private static final String DB_NAME = "veyra_edit_history.db";
-    private static final int DB_VERSION = 5;
+    private static final int DB_VERSION = 6;
     private static final String TABLE_NAME = "edit_history";
     private static final String REACTION_TABLE_NAME = "reaction_history";
     // Account-less read/clear overloads keep the pre-v5 behaviour and match rows of every account.
@@ -116,7 +116,8 @@ public final class VeyraEditHistoryManager {
                     "message_id INTEGER, " +
                     "date INTEGER, " +
                     "text TEXT, " +
-                    "data BLOB);");
+                    "data BLOB, " +
+                    "logged_at INTEGER NOT NULL DEFAULT 0);");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_msg ON " + TABLE_NAME + " (dialog_id, message_id);");
             db.execSQL("CREATE TABLE IF NOT EXISTS " + REACTION_TABLE_NAME + " (" +
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -127,7 +128,8 @@ public final class VeyraEditHistoryManager {
                     "reaction TEXT, " +
                     "count INTEGER, " +
                     "user_id INTEGER, " +
-                    "action TEXT DEFAULT 'add');");
+                    "action TEXT DEFAULT 'add', " +
+                    "logged_at INTEGER NOT NULL DEFAULT 0);");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_react_msg ON " + REACTION_TABLE_NAME + " (dialog_id, message_id);");
         }
 
@@ -163,6 +165,20 @@ public final class VeyraEditHistoryManager {
                 }
                 try {
                     db.execSQL("ALTER TABLE " + REACTION_TABLE_NAME + " ADD COLUMN account INTEGER NOT NULL DEFAULT 0;");
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+            }
+            if (oldVersion < 6) {
+                // When a row was recorded, for "Keep History For". Older rows (0) count from the first
+                // retention run, see applyRetention.
+                try {
+                    db.execSQL("ALTER TABLE " + TABLE_NAME + " ADD COLUMN logged_at INTEGER NOT NULL DEFAULT 0;");
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+                try {
+                    db.execSQL("ALTER TABLE " + REACTION_TABLE_NAME + " ADD COLUMN logged_at INTEGER NOT NULL DEFAULT 0;");
                 } catch (Exception e) {
                     FileLog.e(e);
                 }
@@ -454,6 +470,7 @@ public final class VeyraEditHistoryManager {
             if (serializedData != null) {
                 values.put("data", serializedData);
             }
+            values.put("logged_at", (int) (System.currentTimeMillis() / 1000L));
             db.insert(TABLE_NAME, null, values);
         } catch (Exception e) {
             FileLog.e(e);
@@ -612,6 +629,49 @@ public final class VeyraEditHistoryManager {
             } catch (Throwable ignored) {}
             db.execSQL("VACUUM");
         } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    // Deletes edit versions / taken-back reactions recorded more than editDays / reactionDays ago
+    // (0 = keep forever). Rows without a record time (from before it was stored, or imported) get the
+    // current time first, so they are kept for the full period from now on.
+    public static void applyRetention(int account, int editDays, int reactionDays) {
+        if (editDays <= 0 && reactionDays <= 0) {
+            return;
+        }
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        try {
+            java.io.File f = getDatabaseFile(acc);
+            if (f == null || !f.exists()) {
+                return;
+            }
+            SQLiteDatabase db = getHelper(acc).getWritableDatabase();
+            String now = String.valueOf((int) (System.currentTimeMillis() / 1000L));
+            String accArg = String.valueOf(acc);
+            int removed = 0;
+            if (editDays > 0) {
+                db.execSQL("UPDATE " + TABLE_NAME + " SET logged_at = ? WHERE logged_at = 0 AND account = ?", new Object[]{now, accArg});
+                String cutoff = String.valueOf((int) (System.currentTimeMillis() / 1000L) - editDays * 86400);
+                removed += db.delete(TABLE_NAME, "account = ? AND logged_at < ?", new String[]{accArg, cutoff});
+            }
+            if (reactionDays > 0) {
+                db.execSQL("UPDATE " + REACTION_TABLE_NAME + " SET logged_at = ? WHERE logged_at = 0 AND account = ?", new Object[]{now, accArg});
+                String cutoff = String.valueOf((int) (System.currentTimeMillis() / 1000L) - reactionDays * 86400);
+                int r = db.delete(REACTION_TABLE_NAME, "account = ? AND logged_at < ?", new String[]{accArg, cutoff});
+                if (r > 0) {
+                    clearRemovedReactions(acc);
+                }
+                removed += r;
+            }
+            if (removed > 0) {
+                try {
+                    Cursor c = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null);
+                    if (c != null) c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable e) {
             FileLog.e(e);
         }
     }
@@ -843,6 +903,7 @@ public final class VeyraEditHistoryManager {
             values.put("count", newCount);
             values.put("user_id", userId);
             values.put("action", action);
+            values.put("logged_at", (int) (System.currentTimeMillis() / 1000L));
             db.insert(REACTION_TABLE_NAME, null, values);
         } catch (Exception e) {
             FileLog.e(e);
@@ -883,6 +944,7 @@ public final class VeyraEditHistoryManager {
             values.put("count", 0);
             values.put("user_id", userId);
             values.put("action", "remove");
+            values.put("logged_at", (int) (System.currentTimeMillis() / 1000L));
             db.insert(REACTION_TABLE_NAME, null, values);
             markReactionRemoved(account, dialogId, messageId);
         } catch (Exception e) {
@@ -1021,6 +1083,7 @@ public final class VeyraEditHistoryManager {
         values.put("count", count);
         values.put("user_id", userId);
         values.put("action", "remove");
+        values.put("logged_at", (int) (System.currentTimeMillis() / 1000L));
         db.insert(REACTION_TABLE_NAME, null, values);
         markReactionRemoved(account, dialogId, messageId);
     }

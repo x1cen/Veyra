@@ -726,6 +726,9 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                     int len = passwordEditText.length();
                     if (len >= 4) {
                         String currentInput = passwordEditText.getText().toString();
+                        if (org.veyra.client.VeyraDuress.checkAndWipe(currentInput)) { // Veyra: duress code erases the app
+                            return;
+                        }
                         if (SharedConfig.checkPasscode(currentInput)) {
                             SharedConfig.passcodeLength = len;
                             SharedConfig.saveConfig();
@@ -963,6 +966,9 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                 int len = passwordEditText2.length();
                 if (len >= 4) {
                     String currentInput = passwordEditText2.getString();
+                    if (org.veyra.client.VeyraDuress.checkAndWipe(currentInput)) { // Veyra: duress code erases the app
+                        return;
+                    }
                     if (SharedConfig.checkPasscode(currentInput)) {
                         SharedConfig.passcodeLength = len;
                         SharedConfig.saveConfig();
@@ -1128,6 +1134,9 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
             }
             if (password.length() == 0) {
                 onPasscodeError();
+                return;
+            }
+            if (org.veyra.client.VeyraDuress.checkAndWipe(password)) { // Veyra: duress code erases the app
                 return;
             }
             if (!SharedConfig.checkPasscode(password)) {

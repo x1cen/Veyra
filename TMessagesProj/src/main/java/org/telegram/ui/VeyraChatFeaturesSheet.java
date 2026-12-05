@@ -48,6 +48,9 @@ public final class VeyraChatFeaturesSheet {
         if (VeyraUIConfig.reactionHistoryEnabled && !VeyraScope.REACTIONS.isLockedType(account, dialogId)) {
             list.add(new Item(VeyraScope.REACTIONS, "Log Removed Reactions"));
         }
+        if (VeyraUIConfig.groupLogEnabled && dialogId < 0 && !VeyraScope.GROUP_LOG.isLockedType(account, dialogId)) {
+            list.add(new Item(VeyraScope.GROUP_LOG, "Group Action Log"));
+        }
         return list;
     }
 

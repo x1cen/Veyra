@@ -608,6 +608,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private final static int add_photo = 36;
     private final static int gift_premium = 38;
     private final static int veyra_action_log = 921; // Veyra: Action Log button next to ⋮
+    private final static int veyra_group_log = 922; // Veyra: Group Action Log button next to ⋮
     private final static int channel_stories = 39;
     private final static int edit_color = 40;
     private final static int edit_profile = 41;
@@ -2582,6 +2583,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     finishFragment();
                 } else if (id == veyra_action_log) {
                     presentFragment(new org.telegram.ui.VeyraActionLogActivity(userId)); // Veyra: Action Log
+                } else if (id == veyra_group_log) {
+                    presentFragment(new org.telegram.ui.VeyraGroupLogActivity(-chatId)); // Veyra: Group Action Log
                 } else if (id == block_contact) {
                     onBlockContactClicked(false);
                 } else if (id == add_contact) {
@@ -4053,6 +4056,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         if (org.telegram.ui.VeyraActionLogActivity.isAvailable(currentAccount, userId, myProfile)) {
             // Veyra: Action Log of this private chat, next to ⋮
             menu.addItem(veyra_action_log, R.drawable.msg_recent).setContentDescription("Action Log");
+        }
+        if (chatId != 0 && org.telegram.ui.VeyraGroupLogActivity.isAvailable(currentAccount, chatId)) {
+            // Veyra: Group Action Log of this group, next to ⋮
+            menu.addItem(veyra_group_log, R.drawable.msg_recent).setContentDescription("Group Action Log");
         }
         otherItem = menu.addItem(10, R.drawable.ic_ab_other, resourcesProvider);
 
