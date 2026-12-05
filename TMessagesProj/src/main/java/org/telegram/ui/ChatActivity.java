@@ -4506,7 +4506,7 @@ public class ChatActivity extends BaseFragment implements
                 headerItem.lazilyAddSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
             }
             if (chatMode == 0 && !isTopic && org.telegram.ui.VeyraChatFeaturesSheet.isAvailable(currentAccount, dialog_id)) {
-                headerItem.lazilyAddSubItem(veyra_chat_features, R.drawable.outline_shield_plain_24, "Veyra in This Chat"); // Veyra: per-chat feature toggles
+                headerItem.lazilyAddSubItem(veyra_chat_features, R.drawable.outline_shield_plain_24, "Observation"); // Veyra: per-chat feature toggles
             }
             if (!isTopic && !ChatObject.isMonoForum(currentChat)) {
                 clearHistoryItem = headerItem.lazilyAddSubItem(clear_history, R.drawable.msg_clear,

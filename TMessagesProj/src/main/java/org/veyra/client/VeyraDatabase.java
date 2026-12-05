@@ -912,6 +912,7 @@ public final class VeyraDatabase {
                 vDb.deleteForDialog(specificDialogId);
                 if (alsoHistory) {
                     VeyraEditHistoryManager.clearDialog(account, specificDialogId);
+                    VeyraReactions.clear(account, specificDialogId);
                 }
             } else {
                 VeyraAntiDelete.clearAll(account);

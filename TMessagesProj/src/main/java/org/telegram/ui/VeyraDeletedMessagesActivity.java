@@ -126,7 +126,7 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
     public VeyraDeletedMessagesActivity() {
     }
 
-    // Opened from Veyra in This Chat: only this chat's kept messages (the filter can be cleared as usual).
+    // Opened from the Action Logs: only this chat's kept messages (the filter can be cleared as usual).
     public VeyraDeletedMessagesActivity(long dialogId, String chatName) {
         filterDialogId = dialogId;
         filterName = chatName;

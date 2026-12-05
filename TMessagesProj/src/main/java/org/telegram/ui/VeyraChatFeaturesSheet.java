@@ -5,12 +5,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
 import org.telegram.messenger.DialogObject;
-import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.HeaderCell;
-import org.telegram.ui.Cells.TextCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Components.LayoutHelper;
@@ -22,11 +20,11 @@ import org.veyra.client.VeyraUIConfig;
 
 import java.util.ArrayList;
 
-// Veyra: "Veyra in This Chat" from the chat's ⋮ menu.
+// Veyra: "Observation" from the chat's ⋮ menu.
 // - Features: turns each enabled scoped feature on or off for the open chat only (the same per-chat
 //   override Included Chats stores); names match the Veyra settings.
-// - This Chat: Watch This Person and the chat's deleted messages. The Action Log and the Group Action
-//   Log open from the clock icon in the profile, not from here.
+// - This Chat: Watch This Person. The Action Log and the Group Action Log (which also lead to the chat's
+//   deleted messages) open from the clock icon in the profile, not from here.
 public final class VeyraChatFeaturesSheet {
 
     private VeyraChatFeaturesSheet() {
@@ -69,8 +67,7 @@ public final class VeyraChatFeaturesSheet {
     }
 
     public static boolean isAvailable(int account, long dialogId) {
-        return dialogId != 0 && (!items(account, dialogId).isEmpty() || VeyraUIConfig.antiDeleteEnabled
-                || hasActionLog(account, dialogId));
+        return dialogId != 0 && (!items(account, dialogId).isEmpty() || hasActionLog(account, dialogId));
     }
 
     private static String state(VeyraScope scope, int account, long dialogId) {
@@ -102,11 +99,9 @@ public final class VeyraChatFeaturesSheet {
         final Theme.ResourcesProvider rp = fragment.getResourceProvider();
         ArrayList<Item> list = items(account, dialogId);
         final boolean actionLog = hasActionLog(account, dialogId);
-        final boolean deleted = VeyraUIConfig.antiDeleteEnabled;
-        if (list.isEmpty() && !actionLog && !deleted) {
+        if (list.isEmpty() && !actionLog) {
             return;
         }
-        final AlertDialog[] dialogRef = new AlertDialog[1];
         LinearLayout layout = new LinearLayout(context);
         layout.setOrientation(LinearLayout.VERTICAL);
 
@@ -134,24 +129,18 @@ public final class VeyraChatFeaturesSheet {
             }
         }
 
-        if (actionLog || deleted) {
+        if (actionLog) {
             addHeader(context, rp, layout, "This Chat");
-            if (actionLog) {
-                final TextCheckCell watch = new TextCheckCell(context, rp);
-                watch.setBackground(Theme.getSelectorDrawable(false));
-                watch.setTextAndValueAndCheck("Watch This Person", watchState(account, dialogId),
-                        VeyraActionWatch.isWatched(account, dialogId), true, deleted);
-                watch.setOnClickListener(v -> {
-                    boolean value = !VeyraActionWatch.isWatched(account, dialogId);
-                    VeyraActionWatch.setWatched(account, dialogId, value);
-                    watch.setTextAndValueAndCheck("Watch This Person", watchState(account, dialogId), value, true, deleted);
-                });
-                layout.addView(watch, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            }
-            if (deleted) {
-                addLink(context, rp, layout, "Deleted Messages in This Chat", R.drawable.msg_delete, false, dialogRef,
-                        () -> fragment.presentFragment(new VeyraDeletedMessagesActivity(dialogId, chatName(account, dialogId))));
-            }
+            final TextCheckCell watch = new TextCheckCell(context, rp);
+            watch.setBackground(Theme.getSelectorDrawable(false));
+            watch.setTextAndValueAndCheck("Watch This Person", watchState(account, dialogId),
+                    VeyraActionWatch.isWatched(account, dialogId), true, false);
+            watch.setOnClickListener(v -> {
+                boolean value = !VeyraActionWatch.isWatched(account, dialogId);
+                VeyraActionWatch.setWatched(account, dialogId, value);
+                watch.setTextAndValueAndCheck("Watch This Person", watchState(account, dialogId), value, true, false);
+            });
+            layout.addView(watch, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
 
         TextInfoPrivacyCell info = new TextInfoPrivacyCell(context, rp);
@@ -169,14 +158,13 @@ public final class VeyraChatFeaturesSheet {
         scroll.addView(layout);
 
         AlertDialog.Builder builder = new AlertDialog.Builder(context, rp);
-        builder.setTitle("Veyra in This Chat");
+        builder.setTitle("Observation");
         builder.setView(scroll);
         builder.setPositiveButton("Done", null);
         if (!list.isEmpty()) {
             builder.setNeutralButton("Scope Settings", (dialog, which) -> fragment.presentFragment(new VeyraScopesActivity()));
         }
         AlertDialog dialog = builder.create();
-        dialogRef[0] = dialog;
         fragment.showDialog(dialog);
     }
 
@@ -184,34 +172,5 @@ public final class VeyraChatFeaturesSheet {
         HeaderCell header = new HeaderCell(context, rp);
         header.setText(title);
         layout.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-    }
-
-    private static void addLink(Context context, Theme.ResourcesProvider rp, LinearLayout layout, String title, int icon,
-                                boolean divider, AlertDialog[] dialogRef, Runnable open) {
-        TextCell cell = new TextCell(context, rp);
-        cell.setBackground(Theme.getSelectorDrawable(false));
-        cell.setTextAndIcon(title, icon, divider);
-        cell.setOnClickListener(v -> {
-            if (dialogRef[0] != null) {
-                dialogRef[0].dismiss();
-            }
-            open.run();
-        });
-        layout.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-    }
-
-    private static String chatName(int account, long dialogId) {
-        org.telegram.messenger.MessagesController mc = org.telegram.messenger.MessagesController.getInstance(account);
-        if (DialogObject.isEncryptedDialog(dialogId)) {
-            org.telegram.tgnet.TLRPC.EncryptedChat enc = mc.getEncryptedChat(DialogObject.getEncryptedChatId(dialogId));
-            org.telegram.tgnet.TLRPC.User user = enc != null ? mc.getUser(enc.user_id) : null;
-            return user != null ? org.telegram.messenger.UserObject.getUserName(user) : "Secret Chat";
-        }
-        if (dialogId > 0) {
-            org.telegram.tgnet.TLRPC.User user = mc.getUser(dialogId);
-            return user != null ? org.telegram.messenger.UserObject.getUserName(user) : null;
-        }
-        org.telegram.tgnet.TLRPC.Chat chat = mc.getChat(-dialogId);
-        return chat != null ? chat.title : null;
     }
 }

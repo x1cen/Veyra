@@ -55,7 +55,7 @@ public class VeyraScopesActivity extends VeyraSettingsBaseActivity {
                     () -> presentFragment(new VeyraScopeSettingsActivity(scope.id))
             ));
         }
-        r.add(VeyraSettingsRow.info("For a single chat: ⋮ > Veyra in This Chat."));
+        r.add(VeyraSettingsRow.info("For a single chat: ⋮ > Observation."));
 
         r.add(VeyraSettingsRow.header("Accounts"));
         r.add(VeyraSettingsRow.toggle(

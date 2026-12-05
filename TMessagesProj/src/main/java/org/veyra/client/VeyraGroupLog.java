@@ -14,6 +14,7 @@ import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -42,11 +43,18 @@ public final class VeyraGroupLog {
     public static final int TYPE_MESSAGE_DELETED = 8; // old_value = preview, extra = 1 if it was your message
     public static final int TYPE_MESSAGES_DELETED = 9;// extra = count, new_value = "count:senders"
     public static final int TYPE_MESSAGE_EDITED = 10; // old_value / new_value = text before / after
+    // Not stored here: rows of VeyraReactions (the one reaction record, shared with Reaction History and the
+    // Action Log) shown as entries. actor = reactor (0 = unknown), new_value = reaction key, old_value = the
+    // message's preview, extra = how many reactions the row stands for.
+    public static final int TYPE_REACTION_ADDED = 11;
+    public static final int TYPE_REACTION_REMOVED = 12;
 
     public static final int GROUP_ALL = 0;
     public static final int GROUP_MEMBERS = 1;
     public static final int GROUP_MESSAGES = 2;
     public static final int GROUP_CHAT = 3;
+    public static final int GROUP_ACTIVITY = 4; // members and group changes: GROUP_MEMBERS + GROUP_CHAT
+    public static final int GROUP_REACTIONS = 5;
 
     private static final int MAX_SINGLE_DELETIONS = 20;
     private static final int MAX_ENTRIES_PER_GROUP = 10000;
@@ -65,6 +73,7 @@ public final class VeyraGroupLog {
         public String oldValue;
         public String newValue;
         public int extra;
+        public boolean onMyMessage; // reactions: the message is yours
     }
 
     public interface Listener {
@@ -91,7 +100,7 @@ public final class VeyraGroupLog {
         listeners.remove(l);
     }
 
-    private static void notifyChanged(int account, long gid) {
+    static void notifyChanged(int account, long gid) {
         if (listeners.isEmpty()) {
             return;
         }
@@ -116,7 +125,7 @@ public final class VeyraGroupLog {
     }
 
     // With the people rules: "Always Include" people are logged in every group, "Never Include" in none.
-    private static boolean isInScope(int account, long gid, long sender) {
+    static boolean isInScope(int account, long gid, long sender) {
         return isEnabled() && isGroup(account, gid) && VeyraScope.GROUP_LOG.isMessageInScope(account, gid, sender, false);
     }
 
@@ -305,6 +314,41 @@ public final class VeyraGroupLog {
         return type == TYPE_JOINED || type == TYPE_ADDED || type == TYPE_LEFT || type == TYPE_REMOVED;
     }
 
+    public static boolean isReactionType(int type) {
+        return type == TYPE_REACTION_ADDED || type == TYPE_REACTION_REMOVED;
+    }
+
+    // Any thread but the UI thread. The group's reactions (gid 0 = every group's) as entries, newest first.
+    public static ArrayList<Entry> loadReactions(int account, long gid, int from, int to, int limit) {
+        ArrayList<VeyraReactions.Entry> rows = gid != 0
+                ? VeyraReactions.load(account, gid, 0, from, to, limit)
+                : VeyraReactions.loadGroups(account, from, to, limit);
+        ArrayList<Entry> list = new ArrayList<>(rows.size());
+        HashMap<Long, String> names = new HashMap<>();
+        for (int i = 0; i < rows.size(); i++) {
+            VeyraReactions.Entry r = rows.get(i);
+            Entry e = new Entry();
+            e.id = -r.id;
+            e.gid = r.did;
+            e.date = r.date;
+            e.type = r.op == VeyraReactions.OP_REMOVED ? TYPE_REACTION_REMOVED : TYPE_REACTION_ADDED;
+            e.actor = r.reactor;
+            if (r.reactor != 0) {
+                if (!names.containsKey(r.reactor)) {
+                    names.put(r.reactor, peerName(account, r.reactor));
+                }
+                e.actorName = names.get(r.reactor);
+            }
+            e.mid = r.mid;
+            e.oldValue = r.preview;
+            e.newValue = r.reaction;
+            e.extra = Math.max(1, r.count);
+            e.onMyMessage = r.out;
+            list.add(e);
+        }
+        return list;
+    }
+
     public static boolean isMessageType(int type) {
         return type == TYPE_MESSAGE_DELETED || type == TYPE_MESSAGES_DELETED || type == TYPE_MESSAGE_EDITED;
     }
@@ -317,6 +361,8 @@ public final class VeyraGroupLog {
                 return " AND type IN(" + TYPE_MESSAGE_DELETED + "," + TYPE_MESSAGES_DELETED + "," + TYPE_MESSAGE_EDITED + ")";
             case GROUP_CHAT:
                 return " AND type IN(" + TYPE_TITLE + "," + TYPE_PHOTO + "," + TYPE_PINNED + ")";
+            case GROUP_ACTIVITY:
+                return " AND type NOT IN(" + TYPE_MESSAGE_DELETED + "," + TYPE_MESSAGES_DELETED + "," + TYPE_MESSAGE_EDITED + ")";
             default:
                 return "";
         }
@@ -359,6 +405,47 @@ public final class VeyraGroupLog {
         return out != null ? out : new ArrayList<>();
     }
 
+    public interface CountCallback {
+        void run(int total, int mine);
+    }
+
+    // The General tab: messages of these groups stored on this device since `from` (0 = all), and how many of
+    // them are yours. Read on the storage queue; the result arrives on the UI thread.
+    public static void countStoredMessages(int account, java.util.Collection<Long> gids, int from, CountCallback callback) {
+        final ArrayList<Long> ids = new ArrayList<>(gids);
+        MessagesStorage storage = MessagesStorage.getInstance(account);
+        storage.getStorageQueue().postRunnable(() -> {
+            int total = 0;
+            int mine = 0;
+            if (!ids.isEmpty()) {
+                StringBuilder in = new StringBuilder();
+                for (int i = 0; i < ids.size(); i++) {
+                    if (i > 0) in.append(',');
+                    in.append(ids.get(i));
+                }
+                SQLiteCursor c = null;
+                try {
+                    SQLiteDatabase db = storage.getDatabase();
+                    if (db != null) {
+                        c = db.queryFinalized(String.format(Locale.US,
+                                "SELECT COUNT(*), SUM(out) FROM messages_v2 WHERE uid IN(%s) AND mid > 0 AND date >= %d", in, Math.max(0, from)));
+                        if (c.next()) {
+                            total = c.intValue(0);
+                            mine = c.isNull(1) ? 0 : c.intValue(1);
+                        }
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                } finally {
+                    if (c != null) c.dispose();
+                }
+            }
+            final int t = total;
+            final int m = mine;
+            AndroidUtilities.runOnUIThread(() -> callback.run(t, m));
+        });
+    }
+
     public static int count(int account, long gid) {
         Integer n = run(account, db -> {
             SQLiteCursor c = null;
@@ -381,6 +468,12 @@ public final class VeyraGroupLog {
                 db.executeFast(gid != 0 ? "DELETE FROM veyra_group_log WHERE gid = " + gid : "DELETE FROM veyra_group_log").stepThis().dispose();
                 return null;
             });
+            // The groups' reactions are shown in the logs' Reactions tabs (one record with Reaction History).
+            if (gid != 0) {
+                VeyraReactions.clear(account, gid);
+            } else {
+                VeyraReactions.clearGroups(account);
+            }
             notifyChanged(account, gid);
             if (done != null) AndroidUtilities.runOnUIThread(done);
         });
