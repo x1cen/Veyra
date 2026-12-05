@@ -180,7 +180,7 @@ public final class VeyraDuress {
         f.delete();
     }
 
-    // ---- setup (Passcode settings, Veyra > Privacy & Security) ----
+    // ---- setup (Passcode Lock settings) ----
 
     public static String stateText() {
         if (TextUtils.isEmpty(SharedConfig.passcodeHash)) return "Needs a passcode";

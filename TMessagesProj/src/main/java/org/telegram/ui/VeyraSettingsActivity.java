@@ -192,15 +192,9 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 "Mask your phone number in accounts list and profile screen",
                 () -> VeyraUIConfig.hidePhoneNumber,
                 val -> VeyraUIConfig.toggleHidePhoneNumber(),
-                true
+                false
         ));
-        r.add(VeyraSettingsRow.detail(
-                "Duress Code",
-                org.veyra.client.VeyraDuress::stateText,
-                false,
-                () -> org.veyra.client.VeyraDuress.showSettings(this, this::reloadRows)
-        ));
-        r.add(VeyraSettingsRow.info("A second passcode for your Passcode Lock. Entering it instead of the real one logs out every account and erases all of Veyra's data on this phone. Also in Privacy and Security > Passcode Lock."));
+        r.add(VeyraSettingsRow.shadow());
     }
 
     private void showSyncWithTelegramAlert() {
