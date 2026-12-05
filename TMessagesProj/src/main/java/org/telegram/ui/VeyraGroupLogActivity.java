@@ -59,11 +59,12 @@ import java.util.Map;
 
 // Veyra: Group Action Log (VeyraGroupLog) of one group, or of every logged group (gid 0). Opened from
 // the clock icon in a group's profile, or Settings > Message History > Group Action Log. Tabs:
-// - General: overview and numbers (stored messages, events, deletions, edits, reactions, members, the most
-//   active people, events over time); while searching it lists matches of every category instead;
+// - General: numbers (stored messages, events, deletions, edits, reactions, members, group changes) and
+//   events over time; while searching it lists matches of every category instead;
 // - Activity: members (joined, added, left, removed) and group changes (title, photo, pins);
 // - Messages: deleted and edited messages with the sender's photo (and a link to the kept deleted messages);
-// - Reactions: added and taken back (VeyraReactions, shared with Reaction History).
+// - Reactions: added and taken back (VeyraReactions, shared with Reaction History); one line each, a tap
+//   opens the message.
 // Search, a period and a filter for one person apply to every tab.
 public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog.Listener {
 
@@ -445,15 +446,6 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
 
     // ---- General ----
 
-    private static final class Person {
-        long id;
-        String name;
-        int events;
-        int deleted;
-        int edited;
-        int reactions;
-    }
-
     private void openDeletedMessages() {
         TLRPC.Chat chat = getMessagesController().getChat(-gid);
         presentFragment(new VeyraDeletedMessagesActivity(gid, chat != null ? chat.title : groupNames.get(gid)));
@@ -493,7 +485,6 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         int reactionsAdded = 0, reactionsRemoved = 0;
         int joined = 0, left = 0, removed = 0;
         int titles = 0, photos = 0, pins = 0;
-        HashMap<Long, Person> people = new HashMap<>();
         ArrayList<VeyraGroupLog.Entry> shown = new ArrayList<>();
         for (int i = 0; i < all.size(); i++) {
             VeyraGroupLog.Entry e = all.get(i);
@@ -538,26 +529,11 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                     pins++;
                     break;
             }
-            if (e.actor != 0 && e.type != VeyraGroupLog.TYPE_MESSAGES_DELETED) {
-                Person p = people.get(e.actor);
-                if (p == null) {
-                    p = new Person();
-                    p.id = e.actor;
-                    p.name = actorName(e);
-                    people.put(e.actor, p);
-                }
-                p.events++;
-                if (e.type == VeyraGroupLog.TYPE_MESSAGE_DELETED) p.deleted++;
-                else if (e.type == VeyraGroupLog.TYPE_MESSAGE_EDITED) p.edited++;
-                else if (VeyraGroupLog.isReactionType(e.type)) p.reactions++;
-            }
         }
-
-        generalLayout.addView(overview(context, events, first), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, -12, 0, 0));
 
         VeyraStatsViews.ChipsRow chips = new VeyraStatsViews.ChipsRow(context);
         chips.set(RANGE_IDS, RANGE_TITLES, rangePreset, id -> setRange(id));
-        generalLayout.addView(chips, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+        generalLayout.addView(chips, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         if (filterName != null) {
             TextView person = new TextView(context);
@@ -603,19 +579,6 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
 
         addEventsChart(context, shown);
 
-        if (filterPerson == 0 && !people.isEmpty()) {
-            ArrayList<Person> top = new ArrayList<>(people.values());
-            java.util.Collections.sort(top, (a, b) -> Integer.compare(b.events, a.events));
-            LinearLayout list = new LinearLayout(context);
-            list.setOrientation(LinearLayout.VERTICAL);
-            for (int i = 0; i < Math.min(5, top.size()); i++) {
-                Person p = top.get(i);
-                list.addView(personRow(context, p), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, i == 0 ? 0 : 6, 0, 0));
-            }
-            generalLayout.addView(VeyraStatsViews.chartCard(context, "Most active", "By logged events  ·  tap to see only them", list),
-                    LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 12, 12, 0));
-        }
-
         TextView note = new TextView(context);
         note.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         note.setTextColor(gray);
@@ -641,86 +604,6 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             default: rangeFrom = 0; break;
         }
         rebuild();
-    }
-
-    // Group photo, title and how much is logged.
-    private View overview(Context context, int events, int first) {
-        LinearLayout box = new LinearLayout(context);
-        box.setOrientation(LinearLayout.HORIZONTAL);
-        box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-        box.setPadding(AndroidUtilities.dp(18), AndroidUtilities.dp(16), AndroidUtilities.dp(18), AndroidUtilities.dp(16));
-        TLRPC.Chat chat = gid != 0 ? getMessagesController().getChat(-gid) : null;
-        if (gid != 0) {
-            BackupImageView avatar = new BackupImageView(context);
-            avatar.setRoundRadius(AndroidUtilities.dp(26));
-            AvatarDrawable drawable = new AvatarDrawable();
-            if (chat != null) {
-                drawable.setInfo(currentAccount, chat);
-                avatar.setForUserOrChat(chat, drawable);
-            } else {
-                drawable.setInfo(gid, groupNames.get(gid), null);
-                avatar.setImageDrawable(drawable);
-            }
-            box.addView(avatar, LayoutHelper.createLinear(52, 52, 0, 0, 14, 0));
-        }
-        LinearLayout texts = new LinearLayout(context);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        TextView title = new TextView(context);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
-        title.setTypeface(AndroidUtilities.bold());
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-        String name = gid != 0 ? (chat != null ? chat.title : groupNames.get(gid)) : "All Groups";
-        title.setText(Emoji.replaceEmoji(name != null ? name : "Group", title.getPaint().getFontMetricsInt(), false));
-        texts.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        TextView sub = new TextView(context);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        sub.setSingleLine(true);
-        sub.setEllipsize(TextUtils.TruncateAt.END);
-        sub.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
-        String info = (events == 1 ? "1 event" : events + " events") + (first > 0 ? "  ·  since " + LocaleController.formatDateChat(first, true) : "");
-        if (gid == 0) {
-            int groups = groupNames.size();
-            info = (groups == 1 ? "1 group" : groups + " groups") + "  ·  " + info;
-        }
-        sub.setText(info);
-        texts.addView(sub, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 3, 0, 0));
-        box.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-        return box;
-    }
-
-    private View personRow(Context context, Person p) {
-        TextView row = new TextView(context);
-        row.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        row.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-        row.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-        row.setPadding(0, AndroidUtilities.dp(4), 0, AndroidUtilities.dp(4));
-        StringBuilder detail = new StringBuilder();
-        if (p.deleted > 0) detail.append(p.deleted).append(" deleted");
-        if (p.edited > 0) detail.append(detail.length() > 0 ? "  ·  " : "").append(p.edited).append(" edited");
-        if (p.reactions > 0) detail.append(detail.length() > 0 ? "  ·  " : "").append(p.reactions).append(p.reactions == 1 ? " reaction" : " reactions");
-        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
-        sb.append(p.name).append("  ");
-        int start = sb.length();
-        sb.append(String.valueOf(p.events));
-        sb.setSpan(new org.telegram.ui.Components.TypefaceSpan(AndroidUtilities.bold()), start, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        if (detail.length() > 0) {
-            sb.append('\n');
-            int d = sb.length();
-            sb.append(detail);
-            sb.setSpan(new android.text.style.ForegroundColorSpan(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText)), d, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            sb.setSpan(new android.text.style.RelativeSizeSpan(0.9f), d, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        row.setText(Emoji.replaceEmoji(sb, row.getPaint().getFontMetricsInt(), false));
-        row.setBackground(Theme.getSelectorDrawable(false));
-        row.setOnClickListener(v -> {
-            filterPerson = p.id;
-            filterName = p.name;
-            rebuild();
-        });
-        return row;
     }
 
     // Events per day (per week for longer periods, per month beyond half a year), by kind.
@@ -1234,16 +1117,6 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                     break;
                 case VeyraGroupLog.TYPE_TITLE:
                     body = VeyraActionLogActivity.change(e.oldValue, e.newValue, gray, black, bodyView.getPaint().getFontMetricsInt());
-                    break;
-                case VeyraGroupLog.TYPE_REACTION_ADDED:
-                case VeyraGroupLog.TYPE_REACTION_REMOVED:
-                    if (!TextUtils.isEmpty(e.oldValue)) {
-                        quote = VeyraActionLogActivity.messageText(e.oldValue, gray, fm);
-                        quoteColor = gray;
-                    }
-                    if (e.onMyMessage) {
-                        body = "On your message";
-                    }
                     break;
             }
             show(bodyView, body);
