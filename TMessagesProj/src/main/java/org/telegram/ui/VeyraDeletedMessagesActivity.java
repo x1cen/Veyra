@@ -232,13 +232,16 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
                 if (buffer != null) buffer.reuse();
             }
         }
-        if (message != null) {
-            if (item.date == 0) item.date = message.date;
-            item.out = message.out;
-            item.text = message.message;
-            item.media = mediaLabel(message);
-            item.senderId = message.from_id != null ? MessageObject.getPeerId(message.from_id) : 0;
+        if (message == null || message instanceof TLRPC.TL_messageEmpty) {
+            // Anti-delete also remembers ids of deleted messages that never reached this device (a
+            // deletion in a group whose history wasn't loaded). Nothing of them is kept, so they're not listed.
+            return null;
         }
+        if (item.date == 0) item.date = message.date;
+        item.out = message.out;
+        item.text = message.message;
+        item.media = mediaLabel(message);
+        item.senderId = message.from_id != null ? MessageObject.getPeerId(message.from_id) : 0;
         long did = k.dialogId;
         if (DialogObject.isEncryptedDialog(did)) {
             TLRPC.EncryptedChat enc = org.telegram.messenger.MessagesController.getInstance(account).getEncryptedChat(DialogObject.getEncryptedChatId(did));
