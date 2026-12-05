@@ -86,6 +86,7 @@ public final class VeyraActionLog {
     public static final int GROUP_MESSAGES = 1;
     public static final int GROUP_PROFILE = 2;
     public static final int GROUP_ACTIVITY = 3;
+    public static final int GROUP_REACTIONS = 4;
 
     // A batch with more deleted messages than this is logged as one "deleted N messages" entry.
     private static final int MAX_SINGLE_DELETIONS = 10;
@@ -100,10 +101,11 @@ public final class VeyraActionLog {
             case TYPE_MESSAGE_DELETED:
             case TYPE_MESSAGES_DELETED:
             case TYPE_MESSAGE_EDITED:
-            case TYPE_REACTION_ADDED:
-            case TYPE_REACTION_REMOVED:
             case TYPE_CHAT_WIPED:
                 return GROUP_MESSAGES;
+            case TYPE_REACTION_ADDED:
+            case TYPE_REACTION_REMOVED:
+                return GROUP_REACTIONS;
             case TYPE_ONLINE:
             case TYPE_TYPED_NOT_SENT:
             case TYPE_LAST_SEEN:
@@ -171,7 +173,7 @@ public final class VeyraActionLog {
         listeners.remove(l);
     }
 
-    private static void notifyChanged(int account, long uid) {
+    static void notifyChanged(int account, long uid) {
         if (listeners.isEmpty()) {
             return;
         }
@@ -783,31 +785,31 @@ public final class VeyraActionLog {
         });
     }
 
-    // MessagesStorage.updateMessageReactions, storage queue. In a private chat every reaction that
-    // isn't yours ("chosen") is the other person's.
-    public static void onReactionsChanged(int account, long dialogId, int mid, TLRPC.MessageReactions before, TLRPC.MessageReactions after) {
-        if (!isEnabled() || !VeyraUIConfig.actionLogReactions || dialogId <= 0 || before == null || !isLoggableUserId(account, dialogId)) {
-            return;
-        }
-        HashSet<String> was = peerReactions(before);
-        HashSet<String> now = peerReactions(after);
-        if (was.equals(now)) {
-            return;
-        }
-        ArrayList<String> added = new ArrayList<>();
-        ArrayList<String> removed = new ArrayList<>();
-        for (String k : now) if (!was.contains(k)) added.add(k);
-        for (String k : was) if (!now.contains(k)) removed.add(k);
-        String preview = null;
-        TLRPC.Message msg = loadMessage(account, dialogId, mid);
-        if (msg != null) {
-            preview = preview(msg);
-        }
-        final String p = preview;
-        final int when = now(account, 0);
-        queue.postRunnable(() -> {
-            for (String k : added) insert(account, dialogId, when, TYPE_REACTION_ADDED, mid, p, k, 0, false);
-            for (String k : removed) insert(account, dialogId, when, TYPE_REACTION_REMOVED, mid, p, k, 0, false);
+    // Reactions are recorded by VeyraReactions (one record shared with Reaction History and the Group Action
+    // Log); this log shows the other person's rows of a private chat. Whether it wants them:
+    static boolean wantsReactions(int account, long uid) {
+        return isEnabled() && VeyraUIConfig.actionLogReactions && isLoggableUserId(account, uid);
+    }
+
+    // A reaction row as an entry of this log: oldValue = the message, newValue = the reaction, extra = count.
+    private static Entry fromReaction(VeyraReactions.Entry r) {
+        Entry e = new Entry();
+        e.id = -r.id;
+        e.uid = r.did;
+        e.date = r.date;
+        e.type = r.op == VeyraReactions.OP_ADDED ? TYPE_REACTION_ADDED : TYPE_REACTION_REMOVED;
+        e.mid = r.mid;
+        e.oldValue = r.preview;
+        e.newValue = r.reaction;
+        e.extra = r.count;
+        return e;
+    }
+
+    // Newest first, by date then id; reaction rows (negative ids) go after log rows of the same second.
+    private static void sortNewestFirst(ArrayList<Entry> list) {
+        java.util.Collections.sort(list, (a, b) -> {
+            if (a.date != b.date) return Integer.compare(b.date, a.date);
+            return Long.compare(b.id, a.id);
         });
     }
 
@@ -845,6 +847,11 @@ public final class VeyraActionLog {
                 return out;
             });
             final ArrayList<Entry> list = result != null ? result : new ArrayList<>();
+            ArrayList<VeyraReactions.Entry> reactions = VeyraReactions.loadPersonal(account, uid, 0);
+            if (!reactions.isEmpty()) {
+                for (int i = 0; i < reactions.size(); i++) list.add(fromReaction(reactions.get(i)));
+                sortNewestFirst(list);
+            }
             AndroidUtilities.runOnUIThread(() -> callback.run(list));
         });
     }
@@ -866,6 +873,12 @@ public final class VeyraActionLog {
                 return out;
             });
             final ArrayList<Entry> list = result != null ? result : new ArrayList<>();
+            ArrayList<VeyraReactions.Entry> reactions = VeyraReactions.loadPersonal(account, 0, limit == Integer.MAX_VALUE ? 0 : Math.max(1, limit));
+            if (!reactions.isEmpty()) {
+                for (int i = 0; i < reactions.size(); i++) list.add(fromReaction(reactions.get(i)));
+                sortNewestFirst(list);
+                while (list.size() > limit) list.remove(list.size() - 1);
+            }
             AndroidUtilities.runOnUIThread(() -> callback.run(list));
         });
     }
@@ -926,6 +939,27 @@ public final class VeyraActionLog {
                 return out;
             });
             final ArrayList<PersonStats> list = result != null ? result : new ArrayList<>();
+            // Reactions come from VeyraReactions: {added, removed, first, last} per person.
+            HashMap<Long, int[]> reactions = VeyraReactions.personalTotals(account);
+            if (!reactions.isEmpty()) {
+                HashMap<Long, PersonStats> byUid = new HashMap<>();
+                for (int i = 0; i < list.size(); i++) byUid.put(list.get(i).uid, list.get(i));
+                for (java.util.Map.Entry<Long, int[]> e : reactions.entrySet()) {
+                    int[] v = e.getValue();
+                    PersonStats p = byUid.get(e.getKey());
+                    if (p == null) {
+                        p = new PersonStats();
+                        p.uid = e.getKey();
+                        p.first = v[2];
+                        p.last = v[3];
+                        list.add(p);
+                    }
+                    p.reactions += v[0] + v[1];
+                    p.total += v[0] + v[1];
+                    if (v[2] > 0 && (p.first == 0 || v[2] < p.first)) p.first = v[2];
+                    if (v[3] > p.last) p.last = v[3];
+                }
+            }
             AndroidUtilities.runOnUIThread(() -> callback.run(list));
         });
     }
@@ -939,7 +973,7 @@ public final class VeyraActionLog {
                     return 0;
                 }
             });
-            final int value = n != null ? n : 0;
+            final int value = (n != null ? n : 0) + VeyraReactions.loadPersonal(account, uid, 0).size();
             AndroidUtilities.runOnUIThread(() -> callback.run(value));
         });
     }
@@ -958,6 +992,12 @@ public final class VeyraActionLog {
                 }
                 return null;
             });
+            // The person's reactions are part of their log (the chat's reaction record, also Reaction History's).
+            if (uid != 0) {
+                VeyraReactions.clear(account, uid);
+            } else {
+                VeyraReactions.clearPersonal(account);
+            }
             deletePhotos(account, uid);
             notifyChanged(account, uid);
             if (done != null) AndroidUtilities.runOnUIThread(done);
@@ -1321,23 +1361,6 @@ public final class VeyraActionLog {
             return text.isEmpty() ? "[" + kind + "]" : "[" + kind + "] " + trim(text);
         }
         return trim(text);
-    }
-
-    private static HashSet<String> peerReactions(TLRPC.MessageReactions reactions) {
-        HashSet<String> out = new HashSet<>();
-        if (reactions == null || reactions.results == null) {
-            return out;
-        }
-        for (int i = 0; i < reactions.results.size(); i++) {
-            TLRPC.ReactionCount rc = reactions.results.get(i);
-            if (rc == null) continue;
-            int theirs = rc.count - (rc.chosen ? 1 : 0);
-            String key = VeyraEditHistoryManager.reactionKey(rc.reaction);
-            if (theirs > 0 && key != null) {
-                out.add(key);
-            }
-        }
-        return out;
     }
 
     private static TLRPC.Message readMessage(SQLiteCursor cursor, int column) {

@@ -17940,7 +17940,11 @@ public class MessagesController extends BaseController implements NotificationCe
                 final int editMessageId = message.id;
                 final String editNewText = message.message;
                 final boolean editIsOutgoing = message.out;
+                final TLRPC.MessageReactions editReactions = message.reactions; // Veyra
+                final boolean editHidden = message.edit_hide; // Veyra
                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
+                    // Veyra: private chats and basic groups get reaction changes as edited messages (also on your own messages)
+                    org.veyra.client.VeyraReactions.onMessageEdited(currentAccount, editDialogId, editMessageId, editReactions, editHidden);
                     if (editIsOutgoing) {
                         // Veyra: never log our own edits; only the other party's edits are tracked.
                         return;

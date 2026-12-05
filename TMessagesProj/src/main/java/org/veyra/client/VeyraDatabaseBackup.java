@@ -48,6 +48,7 @@ public final class VeyraDatabaseBackup {
     public static final int VERSION = 1;
 
     private static final String GROUP_LOG_COLUMNS = "gid, date, type, actor, actor_name, target, target_name, mid, old_value, new_value, extra";
+    private static final String REACTION_COLUMNS = "did, mid, date, reactor, reaction, op, count, msg_out, preview, logged_at";
     private static final String[] VEYRA_TABLES = {
             "veyra_deleted_index", "veyra_deleted_messages", "veyra_deleted_chats", "veyra_action_profile",
             "veyra_deleted_times"
@@ -114,12 +115,17 @@ public final class VeyraDatabaseBackup {
         CountDownLatch groupFlushed = new CountDownLatch(1);
         VeyraGroupLog.flush(groupFlushed::countDown);
         groupFlushed.await(10, TimeUnit.SECONDS);
+        CountDownLatch reactionsFlushed = new CountDownLatch(1);
+        VeyraReactions.flush(reactionsFlushed::countDown);
+        reactionsFlushed.await(10, TimeUnit.SECONDS);
+        VeyraReactions.count(account, 0); // moves rows of the older reaction tables here first
 
         file.delete();
         Boolean ok = VeyraDatabase.getInstance(account).runLocked(db -> {
             try {
                 VeyraActionLog.ensureTables(db);
                 VeyraGroupLog.ensureTables(db);
+                VeyraReactions.ensureTables(db);
                 db.executeFast("ATTACH DATABASE '" + quote(file.getAbsolutePath()) + "' AS ex").stepThis().dispose();
                 try {
                     for (String t : VEYRA_TABLES) {
@@ -127,6 +133,7 @@ public final class VeyraDatabaseBackup {
                     }
                     db.executeFast("CREATE TABLE ex.veyra_action_log AS SELECT uid, date, type, mid, old_value, new_value, extra FROM main.veyra_action_log").stepThis().dispose();
                     db.executeFast("CREATE TABLE ex.veyra_group_log AS SELECT " + GROUP_LOG_COLUMNS + " FROM main.veyra_group_log").stepThis().dispose();
+                    db.executeFast("CREATE TABLE ex.veyra_reactions AS SELECT " + REACTION_COLUMNS + " FROM main.veyra_reactions").stepThis().dispose();
                 } finally {
                     db.executeFast("DETACH DATABASE ex").stepThis().dispose();
                 }
@@ -315,6 +322,7 @@ public final class VeyraDatabaseBackup {
             try {
                 VeyraActionLog.ensureTables(db);
                 VeyraGroupLog.ensureTables(db);
+                VeyraReactions.ensureTables(db);
                 db.executeFast("ATTACH DATABASE '" + quote(file.getAbsolutePath()) + "' AS bk").stepThis().dispose();
                 try {
                     for (String t : VEYRA_TABLES) {
@@ -333,6 +341,14 @@ public final class VeyraDatabaseBackup {
                                 + "SELECT " + GROUP_LOG_COLUMNS.replace("gid,", "b.gid,") + " FROM bk.veyra_group_log b "
                                 + "WHERE NOT EXISTS (SELECT 1 FROM main.veyra_group_log m WHERE m.gid = b.gid AND m.date = b.date "
                                 + "AND m.type = b.type AND m.mid = b.mid AND m.target = b.target AND m.new_value IS b.new_value)").stepThis().dispose();
+                    }
+                    // Backups made before reactions had their own table carry them in reaction_history and the
+                    // Action Log's rows; VeyraReactions moves those over after the import (resetCache).
+                    if (hasTable(db, "veyra_reactions")) {
+                        db.executeFast("INSERT INTO main.veyra_reactions (" + REACTION_COLUMNS + ") "
+                                + "SELECT " + REACTION_COLUMNS.replace("did,", "b.did,") + " FROM bk.veyra_reactions b "
+                                + "WHERE NOT EXISTS (SELECT 1 FROM main.veyra_reactions m WHERE m.did = b.did AND m.mid = b.mid AND m.date = b.date "
+                                + "AND m.reactor = b.reactor AND m.reaction IS b.reaction AND m.op = b.op)").stepThis().dispose();
                     }
                 } finally {
                     db.executeFast("DETACH DATABASE bk").stepThis().dispose();
@@ -365,6 +381,7 @@ public final class VeyraDatabaseBackup {
         });
         done.await(2, TimeUnit.MINUTES);
         VeyraActionLog.resetCache(account);
+        VeyraReactions.resetCache(account);
         AndroidUtilities.runOnUIThread(() -> {
             NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.dialogsNeedReload);
             NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_ALL);

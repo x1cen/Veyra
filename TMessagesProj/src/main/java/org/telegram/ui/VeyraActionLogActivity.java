@@ -90,9 +90,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private static final int MENU_EXPORT_JSON = 12;
     private static final int MENU_DASHBOARD = 13;
     private static final int MENU_WATCH_RULES = 14;
+    private static final int MENU_DELETED = 15;
 
-    // Tab id of the Stats page (the others are VeyraActionLog.GROUP_*).
-    private static final int TAB_STATS = 100;
 
     // Period presets: all time, today, last N days; custom = RANGE_CUSTOM.
     private static final int RANGE_ALL = 0;
@@ -103,10 +102,14 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     // Telegram's launch: the earliest day the date pickers offer for a custom period.
     private static final long FIRST_DAY_MS = 1376438400000L;
 
-    private static final int VIEW_SUMMARY = 0;
     private static final int VIEW_DAY = 1;
     private static final int VIEW_ENTRY = 2;
     private static final int VIEW_HISTORY = 3;
+    private static final int VIEW_LINK = 4;
+
+    // Top of the Messages tab: the chat's kept deleted messages.
+    private static final class DeletedLink {
+    }
 
     // Event colors: destructive, changes to messages, profile, presence.
     static final int COLOR_RED = 0xFFE5534B;
@@ -128,7 +131,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private VeyraSettingsBaseActivity.TabsCell tabsCell;
 
     private ArrayList<VeyraActionLog.Entry> all = new ArrayList<>();
-    // What the list shows: Summary, day headers (String) and Item.
+    // What the list shows: ProfileHistory / DeletedLink, day headers (String) and Item.
     private final ArrayList<Object> rows = new ArrayList<>();
     private int currentTab = VeyraActionLog.GROUP_ALL;
     private boolean loaded;
@@ -228,7 +231,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         });
     }
 
-    // ---- "Show in chat" ----
+    // ---- opening logged messages in the chat ----
 
     // Logged messages Telegram's storage still has ("<userId>_<mid>"); null until checked.
     private HashSet<String> inChat;
@@ -421,12 +424,6 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             rangePreset = RANGE_ALL;
             rangeFrom = rangeTo = 0;
         }
-        if (currentTab == TAB_STATS) {
-            currentTab = VeyraActionLog.GROUP_ALL;
-            if (tabsCell != null) {
-                tabsCell.select(currentTab);
-            }
-        }
         rebuild();
         int target = -1;
         for (int i = 0; i < rows.size(); i++) {
@@ -588,9 +585,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         return chain;
     }
 
-    private boolean hasActivity() {
+    private boolean has(int group) {
         for (int i = 0; i < all.size(); i++) {
-            if (VeyraActionLog.groupOf(all.get(i).type) == VeyraActionLog.GROUP_ACTIVITY) {
+            if (VeyraActionLog.groupOf(all.get(i).type) == group) {
                 return true;
             }
         }
@@ -602,16 +599,32 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             return;
         }
         boolean activity = VeyraUIConfig.actionLogOnline || VeyraUIConfig.actionLogTyping || VeyraUIConfig.actionLogLastSeen
-                || VeyraUIConfig.actionLogStories || hasActivity();
-        if (!activity && currentTab == VeyraActionLog.GROUP_ACTIVITY) {
+                || VeyraUIConfig.actionLogStories || has(VeyraActionLog.GROUP_ACTIVITY);
+        boolean reactions = VeyraUIConfig.actionLogReactions || has(VeyraActionLog.GROUP_REACTIONS);
+        if (!activity && currentTab == VeyraActionLog.GROUP_ACTIVITY || !reactions && currentTab == VeyraActionLog.GROUP_REACTIONS) {
             currentTab = VeyraActionLog.GROUP_ALL;
         }
-        int[] ids = activity
-                ? new int[]{VeyraActionLog.GROUP_ALL, TAB_STATS, VeyraActionLog.GROUP_MESSAGES, VeyraActionLog.GROUP_PROFILE, VeyraActionLog.GROUP_ACTIVITY}
-                : new int[]{VeyraActionLog.GROUP_ALL, TAB_STATS, VeyraActionLog.GROUP_MESSAGES, VeyraActionLog.GROUP_PROFILE};
-        String[] titles = activity
-                ? new String[]{"All", "Stats", "Messages", "Profile", "Activity"}
-                : new String[]{"All", "Stats", "Messages", "Profile"};
+        ArrayList<Integer> idList = new ArrayList<>();
+        ArrayList<String> titleList = new ArrayList<>();
+        idList.add(VeyraActionLog.GROUP_ALL);
+        titleList.add("General");
+        idList.add(VeyraActionLog.GROUP_MESSAGES);
+        titleList.add("Messages");
+        if (reactions) {
+            idList.add(VeyraActionLog.GROUP_REACTIONS);
+            titleList.add("Reactions");
+        }
+        idList.add(VeyraActionLog.GROUP_PROFILE);
+        titleList.add("Profile");
+        if (activity) {
+            idList.add(VeyraActionLog.GROUP_ACTIVITY);
+            titleList.add("Activity");
+        }
+        int[] ids = new int[idList.size()];
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = idList.get(i);
+        }
+        String[] titles = titleList.toArray(new String[0]);
         tabsCell.set(VeyraSettingsRow.tabs(ids, titles, currentTab, id -> {
             currentTab = id;
             rebuild();
@@ -621,7 +634,11 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private void rebuild() {
         rows.clear();
         setupTabs();
-        boolean stats = currentTab == TAB_STATS;
+        // General shows the overview and the stats; while searching it lists matches of every category.
+        boolean stats = isGeneralPage();
+        if (otherItem != null) {
+            otherItem.setSubItemShown(MENU_JUMP, !stats);
+        }
         if (statsScroll != null) {
             statsScroll.setVisibility(stats ? View.VISIBLE : View.GONE);
         }
@@ -661,8 +678,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (previous != null) {
             previous.lastOfDay = true;
         }
-        if (shown > 0 && currentTab == VeyraActionLog.GROUP_ALL && query == null) {
-            rows.add(0, buildSummary());
+        if (shown > 0 && currentTab == VeyraActionLog.GROUP_MESSAGES && query == null) {
+            rows.add(0, new DeletedLink());
         }
         if (currentTab == VeyraActionLog.GROUP_PROFILE && query == null) {
             ProfileHistory history = buildHistory();
@@ -681,6 +698,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     emptyView.setText("Nothing logged yet.\nDeleted and edited messages and profile changes will show up here.");
                 } else if (query != null) {
                     emptyView.setText("Nothing found.");
+                } else if (currentTab == VeyraActionLog.GROUP_REACTIONS && !VeyraUIConfig.actionLogReactions) {
+                    emptyView.setText("Reaction logging is off.\nTurn it on in Action Log Settings.");
+                } else if (currentTab == VeyraActionLog.GROUP_REACTIONS) {
+                    emptyView.setText("No reactions yet.\nReactions they add to messages, and take back, show up here.");
                 } else if (rangeFrom > 0 || rangeTo > 0) {
                     emptyView.setText("Nothing in this period.\nTap the calendar to choose another one.");
                 } else {
@@ -692,6 +713,14 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (adapter != null) {
             adapter.notifyDataSetChanged();
         }
+    }
+
+    private boolean isGeneralPage() {
+        return currentTab == VeyraActionLog.GROUP_ALL && query == null;
+    }
+
+    private void openDeletedMessages() {
+        presentFragment(new VeyraDeletedMessagesActivity(userId, userName()));
     }
 
     private void updateSubtitle() {
@@ -751,16 +780,25 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
         final int generation = ++statsGeneration;
         if (statsLayout.getChildCount() == 0) {
-            statsLayout.addView(statsHeader(), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            addOverview(statsLayout.getContext());
         }
         VeyraActionLog.readDelay(currentAccount, userId, read -> VeyraActionStats.compute(currentAccount, userId, rangeFrom, rangeTo, all, result -> {
-            if (generation != statsGeneration || fragmentView == null || currentTab != TAB_STATS) {
+            if (generation != statsGeneration || fragmentView == null || !isGeneralPage()) {
                 return;
             }
             result.readCount = read[0];
             result.readAverage = read[1];
             renderStats(result);
         }));
+    }
+
+    // Top of General: who, how many events since when, and the counts per kind; then the period chips.
+    private void addOverview(Context context) {
+        SummaryCell summary = new SummaryCell(context);
+        summary.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        summary.set(user(), userName(), buildSummary());
+        statsLayout.addView(summary, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, -12, 0, 0));
+        statsLayout.addView(statsHeader(), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
     }
 
     private View statsHeader() {
@@ -807,7 +845,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private void renderStats(VeyraActionStats.Result r) {
         Context context = statsLayout.getContext();
         statsLayout.removeAllViews();
-        statsLayout.addView(statsHeader(), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        addOverview(context);
 
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
         TextView period = new TextView(context);
@@ -842,10 +880,15 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         kpis.add(percent(r.startedByThem, started), "They start chats", count(started, "conversation", "conversations") + "\nThem " + r.startedByThem + "  ·  You " + r.startedByMe, COLOR_PURPLE);
         int peakHour = peak(r.theirByHour);
         kpis.add(peakHour >= 0 ? hour(peakHour) : "—", "Their busiest hour", peakHour >= 0 ? count(r.theirByHour[peakHour], "message", "messages") + " in that hour" : "No messages from them", COLOR_ORANGE);
-        kpis.add(String.valueOf(deleted), "Deleted", "Theirs " + r.deletedTheirs + "  ·  Yours " + r.deletedMine, COLOR_RED);
-        kpis.add(String.valueOf(r.edits), "Edited", r.theirMessages > 0 ? percent(r.edits, r.theirMessages) + " of their messages" : null, COLOR_ORANGE);
-        kpis.add(String.valueOf(r.reactionsAdded), "Reactions", r.reactionsRemoved > 0 ? count(r.reactionsRemoved, "taken back", "taken back") : "None taken back", COLOR_PURPLE);
-        kpis.add(String.valueOf(r.profileChanges), "Profile changes", "Name, photo, username, bio…", COLOR_BLUE);
+        if (deleted > 0) {
+            kpis.add(String.valueOf(deleted), "Deleted", "Theirs " + r.deletedTheirs + "  ·  Yours " + r.deletedMine, COLOR_RED);
+        }
+        if (r.edits > 0 && r.theirMessages > 0) {
+            kpis.add(percent(r.edits, r.theirMessages), "Edit rate", count(r.edits, "edit", "edits") + " of their messages", COLOR_ORANGE);
+        }
+        if (r.reactionsAdded + r.reactionsRemoved > 0) {
+            kpis.add(String.valueOf(r.reactionsAdded), "Reactions", r.reactionsRemoved > 0 ? count(r.reactionsRemoved, "taken back", "taken back") : "None taken back", COLOR_PURPLE);
+        }
         if (r.readCount > 0) {
             kpis.add(duration(r.readAverage), "They read you in", "Average over " + count(r.readCount, "read", "reads") + "\nAll time, not only this period", COLOR_PURPLE);
         }
@@ -963,6 +1006,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     VeyraActionExport.share(VeyraActionLogActivity.this, visible(), names, id == MENU_EXPORT_JSON, userName());
                 } else if (id == MENU_DASHBOARD) {
                     presentFragment(new VeyraActionLogDashboardActivity());
+                } else if (id == MENU_DELETED) {
+                    openDeletedMessages();
                 }
             }
         });
@@ -978,20 +1023,15 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             public void onTextChanged(EditText editText) {
                 String text = editText.getText().toString().trim().toLowerCase();
                 query = text.isEmpty() ? null : text;
-                if (currentTab == TAB_STATS) {
-                    currentTab = VeyraActionLog.GROUP_ALL;
-                    if (tabsCell != null) {
-                        tabsCell.select(currentTab);
-                    }
-                }
                 rebuild();
             }
         });
-        searchItem.setSearchFieldHint("Search this log");
+        searchItem.setSearchFieldHint("Search this log"); // on General: every category
         menu.addItem(MENU_RANGE, R.drawable.msg_calendar2).setContentDescription("Period");
         ActionBarMenuItem other = menu.addItem(MENU_OTHER, R.drawable.ic_ab_other);
         otherItem = other;
         other.addSubItem(MENU_JUMP, R.drawable.msg_calendar, "Jump to Date");
+        other.addSubItem(MENU_DELETED, R.drawable.msg_delete, "Deleted Messages in This Chat");
         other.addSubItem(MENU_WATCH, R.drawable.msg_notifications, "Watch This Person");
         other.addSubItem(MENU_WATCH_RULES, R.drawable.msg_notifications, "Notify Me About…");
         other.addSubItem(MENU_UNWATCH, R.drawable.msg_mute, "Stop Watching");
@@ -1023,6 +1063,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         adapter = new ListAdapter(context);
         listView.setAdapter(adapter);
         listView.setOnItemClickListener((view, position) -> {
+            if (position >= 0 && position < rows.size() && rows.get(position) instanceof DeletedLink) {
+                openDeletedMessages();
+                return;
+            }
             Item item = itemAt(position);
             if (item != null && item.entry.mid > 0 && item.sessionStart == 0) {
                 if (inChatState(item) == IN_CHAT_GONE) {
@@ -1043,7 +1087,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         });
         frame.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
 
-        // The Stats page covers the list (and its empty view) while its tab is selected.
+        // The General page (overview and stats) covers the list and its empty view while it is selected.
         statsScroll = new ScrollView(context);
         statsScroll.setFillViewport(true);
         statsScroll.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
@@ -1448,7 +1492,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
     // A logged message as text. Media is stored as "[Photo] caption" (VeyraActionLog.preview): that becomes the
     // media's icon and kind in the given color, then the caption on the next line. The media itself isn't
-    // loaded here; "Show in chat" opens the message.
+    // loaded here; tapping the row opens the message.
     static CharSequence messageText(CharSequence text, int mediaColor, Paint.FontMetricsInt fm) {
         if (text == null) {
             return "";
@@ -1506,8 +1550,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
     }
 
-    // Whether a logged message can be opened in its chat: unknown until the check is done (nothing shown),
-    // in the chat (a "Show in chat" link), or gone (deleted, and Telegram's storage doesn't have it).
+    // Whether a logged message can be opened in its chat: unknown until the check is done, in the chat
+    // (tapping the row opens it; nothing is shown), or gone (deleted, and Telegram's storage doesn't have it).
     static final int IN_CHAT_UNKNOWN = 0;
     static final int IN_CHAT_YES = 1;
     static final int IN_CHAT_GONE = 2;
@@ -1528,23 +1572,17 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     // Not clickable on its own (RecyclerListView would also fire the row's click): tapping the row opens the
     // message, or explains why it can't.
     static void setChatLink(TextView view, int state) {
-        if (state == IN_CHAT_UNKNOWN) {
+        if (state != IN_CHAT_GONE) {
             view.setVisibility(View.GONE);
             return;
         }
-        boolean open = state == IN_CHAT_YES;
-        int color = open ? Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4) : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
         SpannableStringBuilder sb = new SpannableStringBuilder("i ");
-        ColoredImageSpan span = new ColoredImageSpan(open ? R.drawable.msg_message : R.drawable.msg_info);
+        ColoredImageSpan span = new ColoredImageSpan(R.drawable.msg_info);
         span.setSize(AndroidUtilities.dp(15));
         sb.setSpan(span, 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        sb.append(open ? "Show in chat" : "Not kept in the chat");
-        if (open) {
-            sb.append(LocaleController.isRTL ? "  ‹" : "  ›");
-            sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), 2, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
+        sb.append("Not kept in the chat");
         view.setText(sb);
-        view.setTextColor(color);
+        view.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
         view.setVisibility(View.VISIBLE);
     }
 
@@ -2048,12 +2086,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         @Override
         public int getItemViewType(int position) {
             Object o = rows.get(position);
-            return o instanceof Item ? VIEW_ENTRY : o instanceof Summary ? VIEW_SUMMARY : o instanceof ProfileHistory ? VIEW_HISTORY : VIEW_DAY;
+            return o instanceof Item ? VIEW_ENTRY : o instanceof DeletedLink ? VIEW_LINK : o instanceof ProfileHistory ? VIEW_HISTORY : VIEW_DAY;
         }
 
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
-            return holder.getItemViewType() == VIEW_ENTRY;
+            return holder.getItemViewType() == VIEW_ENTRY || holder.getItemViewType() == VIEW_LINK;
         }
 
         @NonNull
@@ -2063,8 +2101,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             if (viewType == VIEW_ENTRY) {
                 view = new EntryCell(context);
                 view.setBackground(Theme.getSelectorDrawable(false));
-            } else if (viewType == VIEW_SUMMARY) {
-                view = new SummaryCell(context);
+            } else if (viewType == VIEW_LINK) {
+                org.telegram.ui.Cells.TextCell cell = new org.telegram.ui.Cells.TextCell(context);
+                cell.setBackground(Theme.getSelectorDrawable(false));
+                view = cell;
             } else if (viewType == VIEW_HISTORY) {
                 view = new ProfileHistoryCell(context);
             } else {
@@ -2081,8 +2121,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             if (type == VIEW_ENTRY) {
                 Item item = (Item) o;
                 ((EntryCell) holder.itemView).set(item, currentAccount, inChatState(item));
-            } else if (type == VIEW_SUMMARY) {
-                ((SummaryCell) holder.itemView).set(user(), userName(), (Summary) o);
+            } else if (type == VIEW_LINK) {
+                ((org.telegram.ui.Cells.TextCell) holder.itemView).setTextAndIcon("Deleted Messages in This Chat", R.drawable.msg_delete, true);
             } else if (type == VIEW_HISTORY) {
                 ((ProfileHistoryCell) holder.itemView).set((ProfileHistory) o);
             } else {

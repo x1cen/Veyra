@@ -5353,6 +5353,7 @@ public class MessagesStorage extends BaseController {
                     org.veyra.client.VeyraAntiDelete.clearDialog(currentAccount, did);
                     org.veyra.client.VeyraEditHistoryManager.clearDialog(currentAccount, did);
                     if (messagesOnly == 0) {
+                        org.veyra.client.VeyraReactions.clear(currentAccount, did); // Veyra: the chat's reaction record goes with the chat
                         org.veyra.client.VeyraScope.GHOST_READ.remove(currentAccount, did);
                         org.veyra.client.VeyraScope.ANTI_DELETE.remove(currentAccount, did);
                         org.veyra.client.VeyraScope.HISTORY.remove(currentAccount, did);
@@ -6237,9 +6238,8 @@ public class MessagesStorage extends BaseController {
                 if (dialogId == selfId && pastReactions != null) {
                     onReactionsUpdate(topicId, pastReactions, reactions);
                 }
-                // Veyra: log reactions that were removed (stored state vs. the new one)
-                org.veyra.client.VeyraEditHistoryManager.logReactionsChange(currentAccount, dialogId, msgId, pastReactions, reactions);
-                org.veyra.client.VeyraActionLog.onReactionsChanged(currentAccount, dialogId, msgId, pastReactions, reactions); // Veyra: Action Log
+                // Veyra: reactions added / taken back (stored state vs. the new one), for Reaction History and the Action Logs
+                org.veyra.client.VeyraReactions.onReactionsUpdate(currentAccount, dialogId, msgId, pastReactions, reactions);
             } catch (Exception e) {
                 checkSQLException(e);
             } finally {

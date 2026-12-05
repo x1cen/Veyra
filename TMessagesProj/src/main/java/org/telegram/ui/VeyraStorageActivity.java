@@ -111,9 +111,9 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         r.add(category(0xFF8E7CF0, 0xFF7360D9, R.drawable.msg_reactions2, "Reaction History",
                 s == null ? null : count(s.reactionCount, "record", "records"),
                 s != null && s.reactionCount > 0,
-                "No removed reactions have been recorded yet.",
+                "No reaction changes have been recorded yet.",
                 () -> confirm("Clear Reaction History",
-                        "All recorded reaction changes are deleted for this account.",
+                        "All recorded reaction changes are deleted for this account, also from the Action Logs.",
                         "Clear",
                         done -> onStorage(() -> VeyraEditHistoryManager.clearAllReactions(currentAccount), done))));
         r.add(VeyraSettingsRow.shadow());
@@ -246,7 +246,7 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         if (u.reactionCount > 0) {
             items.add("Clear reaction history (" + u.reactionCount + ")");
             icons.add(R.drawable.msg_reactions2);
-            actions.add(() -> confirm("Clear Reaction History", "Recorded reaction changes in " + name + " are deleted.", "Clear",
+            actions.add(() -> confirm("Clear Reaction History", "Recorded reaction changes in " + name + " are deleted, also from the Action Logs.", "Clear",
                     done -> onStorage(() -> {
                         VeyraEditHistoryManager.clearDialogReactions(currentAccount, u.dialogId);
                         if (u.dialogId != 0) VeyraEditHistoryManager.clearDialogReactions(currentAccount, -u.dialogId);
@@ -259,6 +259,7 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
             actions.add(() -> confirm("Clear Everything", "All Veyra data for " + name + " is deleted: kept messages, their media, edit and reaction history.", "Clear",
                     done -> VeyraDatabase.purgeAntiDeletedMessages(currentAccount, u.dialogId, true, () -> onStorage(() -> {
                         VeyraEditHistoryManager.clearDialog(currentAccount, u.dialogId);
+                        org.veyra.client.VeyraReactions.clear(currentAccount, u.dialogId);
                         VeyraEditHistoryManager.compact(currentAccount);
                     }, done))));
         }
