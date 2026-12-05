@@ -106,7 +106,7 @@ public final class VeyraChatFeaturesSheet {
         layout.setOrientation(LinearLayout.VERTICAL);
 
         if (!list.isEmpty()) {
-            if (actionLog || deleted) {
+            if (actionLog) {
                 addHeader(context, rp, layout, "Features");
             }
             for (int i = 0; i < list.size(); i++) {
