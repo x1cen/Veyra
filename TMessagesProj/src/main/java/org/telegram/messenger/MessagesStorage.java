@@ -5353,10 +5353,13 @@ public class MessagesStorage extends BaseController {
                     org.veyra.client.VeyraAntiDelete.clearDialog(currentAccount, did);
                     org.veyra.client.VeyraEditHistoryManager.clearDialog(currentAccount, did);
                     if (messagesOnly == 0) {
+                        org.veyra.client.VeyraReactions.clear(currentAccount, did); // Veyra: the chat's reaction record goes with the chat
                         org.veyra.client.VeyraScope.GHOST_READ.remove(currentAccount, did);
                         org.veyra.client.VeyraScope.ANTI_DELETE.remove(currentAccount, did);
                         org.veyra.client.VeyraScope.HISTORY.remove(currentAccount, did);
                         org.veyra.client.VeyraScope.REACTIONS.remove(currentAccount, did);
+                        org.veyra.client.VeyraScope.GROUP_LOG.remove(currentAccount, did);
+                        org.veyra.client.VeyraRemovedChats.forget(currentAccount, did); // Veyra: deleting a kept removed-from chat yourself
                         org.veyra.client.VeyraDeletedAccounts.onDialogDeleted(currentAccount, did); // Veyra: a deleted account's chat takes its Action Log and remembered profile with it
                     }
                 } catch (Throwable ignored) {}
@@ -5435,10 +5438,11 @@ public class MessagesStorage extends BaseController {
                     long did = cursor.longValue(0);
                     int pinnedNum = cursor.intValue(1);
                     if (!DialogObject.isEncryptedDialog(did)) {
-                        if (DialogObject.isUserDialog(did)
-                                && (new_dialogs_dict == null || new_dialogs_dict.get(did) == null)
-                                && (org.veyra.client.VeyraAntiDelete.isChatDeleted(currentAccount, did, null)
-                                    || org.veyra.client.VeyraDatabase.getInstance(currentAccount).isPeerDeletedChatInDb(did))) {
+                        if ((new_dialogs_dict == null || new_dialogs_dict.get(did) == null)
+                                && (DialogObject.isUserDialog(did)
+                                    && (org.veyra.client.VeyraAntiDelete.isChatDeleted(currentAccount, did, null)
+                                        || org.veyra.client.VeyraDatabase.getInstance(currentAccount).isPeerDeletedChatInDb(did))
+                                    || org.veyra.client.VeyraRemovedChats.isKept(currentAccount, did))) { // Veyra: also chats you were removed from
                             preservedPeerDids.add(did);
                             continue;
                         }
@@ -6234,9 +6238,8 @@ public class MessagesStorage extends BaseController {
                 if (dialogId == selfId && pastReactions != null) {
                     onReactionsUpdate(topicId, pastReactions, reactions);
                 }
-                // Veyra: log reactions that were removed (stored state vs. the new one)
-                org.veyra.client.VeyraEditHistoryManager.logReactionsChange(currentAccount, dialogId, msgId, pastReactions, reactions);
-                org.veyra.client.VeyraActionLog.onReactionsChanged(currentAccount, dialogId, msgId, pastReactions, reactions); // Veyra: Action Log
+                // Veyra: reactions added / taken back (stored state vs. the new one), for Reaction History and the Action Logs
+                org.veyra.client.VeyraReactions.onReactionsUpdate(currentAccount, dialogId, msgId, pastReactions, reactions);
             } catch (Exception e) {
                 checkSQLException(e);
             } finally {
@@ -12888,7 +12891,7 @@ public class MessagesStorage extends BaseController {
     // Compare every incoming edited message with the stored copy and keep the previous text in the edit log.
     // VeyraEditHistoryManager.logEdit ignores a text that was already logged, so the live update path can't double up.
     private void logEditsFromStoredMessages(ArrayList<TLRPC.Message> messages) {
-        if (messages == null || messages.isEmpty() || !org.veyra.client.VeyraUIConfig.editHistoryEnabled && !org.veyra.client.VeyraActionLog.isEnabled()) {
+        if (messages == null || messages.isEmpty() || !org.veyra.client.VeyraUIConfig.editHistoryEnabled && !org.veyra.client.VeyraActionLog.isEnabled() && !org.veyra.client.VeyraGroupLog.isEnabled()) {
             return;
         }
         for (int i = 0, N = messages.size(); i < N; i++) {
@@ -12908,6 +12911,7 @@ public class MessagesStorage extends BaseController {
                 }
                 org.veyra.client.VeyraEditHistoryManager.logEdit(currentAccount, did, message.id, old.edit_date > 0 ? old.edit_date : old.date, old.message, old);
                 org.veyra.client.VeyraActionLog.onMessageEdited(currentAccount, did, message.id, old.message, message.message); // Veyra: Action Log
+                org.veyra.client.VeyraGroupLog.onMessageEdited(currentAccount, did, old, message.message); // Veyra: Group Action Log
             } catch (Throwable e) {
                 FileLog.e(e);
             }
@@ -12933,6 +12937,7 @@ public class MessagesStorage extends BaseController {
 
         if (mode == ChatActivity.MODE_DEFAULT) {
             logEditsFromStoredMessages(messages);
+            org.veyra.client.VeyraGroupLog.onMessagesStored(currentAccount, messages); // Veyra: Group Action Log (joins, leaves, title, photo, pins)
         }
 
         boolean databaseInTransaction = false;

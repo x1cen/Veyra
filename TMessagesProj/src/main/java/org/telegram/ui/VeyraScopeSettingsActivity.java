@@ -33,6 +33,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
             case VeyraScope.SCOPE_ANTI_DELETE: return "Keep Deleted Messages";
             case VeyraScope.SCOPE_HISTORY: return "Edit History";
             case VeyraScope.SCOPE_REACTIONS: return "Reaction History";
+            case VeyraScope.SCOPE_GROUP_LOG: return "Group Action Log";
             default: return "Feature";
         }
     }
@@ -48,6 +49,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
             case VeyraScope.SCOPE_ANTI_DELETE: return "Deleted messages are kept";
             case VeyraScope.SCOPE_HISTORY: return "Edits are logged";
             case VeyraScope.SCOPE_REACTIONS: return "Removed reactions are logged";
+            case VeyraScope.SCOPE_GROUP_LOG: return "Groups are logged";
             default: return "The feature applies";
         }
     }
@@ -110,34 +112,37 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                 () -> presentFragment(new VeyraIncludedChatsActivity(scopeId))
         ));
         r.add(VeyraSettingsRow.info(limit
-                ? "Rules apply from top to bottom: chats you change by hand, then folders, then chat types. You can also change one chat from its ⋮ menu > Veyra in This Chat."
-                : "Turn on Limit Scope to choose chat types and folders. Chats you turn off by hand in Included Chats stay off."));
+                ? "Hand-picked chats come first, then folders, then chat types."
+                : "Turn on Limit Scope to pick chat types and folders. Chats turned off by hand stay off."));
 
         int threshold = scope.effectiveThreshold(currentAccount);
         String small = "Up to " + threshold + " members";
         String large = "More than " + threshold + " members";
 
-        r.add(VeyraSettingsRow.header("Private Chats"));
-        r.add(opt("Private Chats", "One-on-one chats and secret chats", VeyraScope.OPT_PRIVATE, true, true));
-        r.add(subOpt("Contacts", "People in your contacts", VeyraScope.OPT_CONTACTS, VeyraScope.OPT_PRIVATE, true));
-        r.add(subOpt("Non-Contacts", "Everyone else", VeyraScope.OPT_NON_CONTACTS, VeyraScope.OPT_PRIVATE, true));
-        r.add(opt("Bots", scope.isLocked(VeyraScope.OPT_BOTS) ? null : "Chats with bots and messages sent by bots", VeyraScope.OPT_BOTS, false, false));
-        r.add(VeyraSettingsRow.shadow());
+        // Group Action Log only covers groups: its private-chat and channel sections are left out.
+        if (!scope.isLocked(VeyraScope.OPT_PRIVATE)) {
+            r.add(VeyraSettingsRow.header("Private Chats"));
+            r.add(opt("Private Chats", "One-on-one chats and secret chats", VeyraScope.OPT_PRIVATE, true, true));
+            r.add(subOpt("Contacts", "People in your contacts", VeyraScope.OPT_CONTACTS, VeyraScope.OPT_PRIVATE, true));
+            r.add(subOpt("Non-Contacts", "Everyone else", VeyraScope.OPT_NON_CONTACTS, VeyraScope.OPT_PRIVATE, true));
+            r.add(opt("Bots", scope.isLocked(VeyraScope.OPT_BOTS) ? null : "Chats with bots and messages sent by bots", VeyraScope.OPT_BOTS, false, false));
+            r.add(VeyraSettingsRow.shadow());
+        }
 
         r.add(VeyraSettingsRow.header("Private Groups"));
-        r.add(opt("Private Groups", "Joined by invite link, no public @username", VeyraScope.OPT_PRIVATE_GROUPS, true, true));
+        r.add(opt("Private Groups", "No public @username", VeyraScope.OPT_PRIVATE_GROUPS, true, true));
         r.add(subOpt("Small Groups", small, VeyraScope.OPT_PRIVATE_GROUPS_SMALL, VeyraScope.OPT_PRIVATE_GROUPS, true));
         r.add(subOpt("Large Groups", large, VeyraScope.OPT_PRIVATE_GROUPS_LARGE, VeyraScope.OPT_PRIVATE_GROUPS, false));
         r.add(VeyraSettingsRow.shadow());
 
         r.add(VeyraSettingsRow.header("Public Groups"));
-        r.add(opt("Public Groups", "Anyone can find and join them by @username", VeyraScope.OPT_PUBLIC_GROUPS, true, true));
+        r.add(opt("Public Groups", "Have a public @username", VeyraScope.OPT_PUBLIC_GROUPS, true, true));
         r.add(subOpt("Small Groups", small, VeyraScope.OPT_PUBLIC_GROUPS_SMALL, VeyraScope.OPT_PUBLIC_GROUPS, true));
         r.add(subOpt("Large Groups", large, VeyraScope.OPT_PUBLIC_GROUPS_LARGE, VeyraScope.OPT_PUBLIC_GROUPS, false));
         r.add(VeyraSettingsRow.shadow());
 
         r.add(VeyraSettingsRow.header("All Groups"));
-        r.add(opt("Skip Groups I Manage", "Leave out groups where you're the owner or an admin", VeyraScope.OPT_SKIP_GROUPS_OWN_ADMIN, false, true));
+        r.add(opt("Skip Groups I Manage", "Groups you own or admin", VeyraScope.OPT_SKIP_GROUPS_OWN_ADMIN, false, true));
         r.add(VeyraSettingsRow.detail(
                 "Large Group Limit",
                 () -> {
@@ -147,13 +152,15 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                 false,
                 this::showThresholdPicker
         ).enabledWhen(() -> scope.isLimitEnabled(currentAccount)));
-        r.add(VeyraSettingsRow.info("By default a group is large when Telegram no longer shows who has seen a message in it."));
+        r.add(VeyraSettingsRow.info("Default: large once Telegram stops showing who read a message."));
 
-        r.add(VeyraSettingsRow.header("Channels"));
-        r.add(opt("Private Channels", "Channels without a public link", VeyraScope.OPT_PRIVATE_CHANNELS, false, true));
-        r.add(opt("Public Channels", "Channels with a public @username link", VeyraScope.OPT_PUBLIC_CHANNELS, false, true));
-        r.add(opt("Skip Channels I Manage", "Leave out channels where you're the owner or an admin", VeyraScope.OPT_SKIP_CHANNELS_OWN_ADMIN, false, false));
-        r.add(VeyraSettingsRow.shadow());
+        if (!scope.isLocked(VeyraScope.OPT_PRIVATE) || !scope.isLocked(VeyraScope.OPT_PRIVATE_CHANNELS)) {
+            r.add(VeyraSettingsRow.header("Channels"));
+            r.add(opt("Private Channels", "No public @username", VeyraScope.OPT_PRIVATE_CHANNELS, false, true));
+            r.add(opt("Public Channels", "Have a public @username", VeyraScope.OPT_PUBLIC_CHANNELS, false, true));
+            r.add(opt("Skip Channels I Manage", "Channels you own or admin", VeyraScope.OPT_SKIP_CHANNELS_OWN_ADMIN, false, false));
+            r.add(VeyraSettingsRow.shadow());
+        }
 
         r.add(VeyraSettingsRow.header("Folders"));
         r.add(VeyraSettingsRow.detail(
@@ -173,13 +180,13 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                 false,
                 () -> presentFragment(new VeyraFolderRulesActivity(scopeId))
         ).enabledWhen(() -> scope.isLimitEnabled(currentAccount)));
-        r.add(VeyraSettingsRow.info("Always or never include every chat in a folder. Never wins when a chat is in both kinds of folder."));
+        r.add(VeyraSettingsRow.info("Never beats Always when a chat is in both."));
 
         if (scope.supportsSenderRules()) {
             r.add(VeyraSettingsRow.header("People"));
             r.add(VeyraSettingsRow.detail("Always Include", () -> peopleCount(true), true, () -> openPeople(true)));
             r.add(VeyraSettingsRow.detail("Never Include", () -> peopleCount(false), false, () -> openPeople(false)));
-            r.add(VeyraSettingsRow.info("Applies to messages from these people in every chat, whatever the other rules say."));
+            r.add(VeyraSettingsRow.info("Beats every other rule, in every chat."));
         }
 
         r.add(VeyraSettingsRow.header("Manage"));

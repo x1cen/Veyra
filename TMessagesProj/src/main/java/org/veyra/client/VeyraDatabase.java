@@ -97,6 +97,11 @@ public final class VeyraDatabase {
                 database.executeFast("CREATE TABLE IF NOT EXISTS veyra_deleted_index (mid INTEGER, uid INTEGER, isdel INTEGER, PRIMARY KEY (mid, uid));").stepThis().dispose();
                 database.executeFast("CREATE TABLE IF NOT EXISTS veyra_deleted_messages (mid INTEGER, uid INTEGER, date INTEGER, data BLOB, PRIMARY KEY (mid, uid));").stepThis().dispose();
                 database.executeFast("CREATE TABLE IF NOT EXISTS veyra_deleted_chats (uid INTEGER PRIMARY KEY, deleted_at INTEGER);").stepThis().dispose();
+                // When each kept message was deleted (for "Keep Deleted Messages For" and the All Deleted
+                // Messages screen). A table of its own: veyra_deleted_index keeps its columns, so backups
+                // made by older versions still import with SELECT *. Rows without a time get one the first
+                // time retention runs (see fillMissingDeletionTimes).
+                database.executeFast("CREATE TABLE IF NOT EXISTS veyra_deleted_times (mid INTEGER, uid INTEGER, deleted_at INTEGER, PRIMARY KEY (mid, uid));").stepThis().dispose();
 
                 // Migrate legacy entries from Telegram's cache4.db if any exist
                 if (telegramDb != null) {
@@ -143,6 +148,7 @@ public final class VeyraDatabase {
                 FileLog.e(t);
             }
         }
+        VeyraRetention.scheduleStartup(currentAccount);
     }
 
     public void loadAllIntoMemory() {
@@ -312,11 +318,13 @@ public final class VeyraDatabase {
             if (database == null) return;
             try {
                 database.executeFast(String.format(Locale.US, "INSERT OR REPLACE INTO veyra_deleted_index (mid, uid, isdel) VALUES (%d, %d, 1);", mid, uid)).stepThis().dispose();
+                database.executeFast(String.format(Locale.US, "INSERT OR IGNORE INTO veyra_deleted_times (mid, uid, deleted_at) VALUES (%d, %d, %d);", mid, uid, (int) (System.currentTimeMillis() / 1000L))).stepThis().dispose();
             } catch (Throwable t) {
                 FileLog.e(t);
             }
         }
         VeyraAntiDelete.addDeletedMessage(currentAccount, uid, mid);
+        VeyraRetention.maybeRun(currentAccount);
     }
 
     public void saveDeletedMessage(long uid, int mid, int date, byte[] dataBytes) {
@@ -532,6 +540,7 @@ public final class VeyraDatabase {
                 try {
                     collectMediaFilesFromDbQuery(database, String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND (uid = %d OR uid = %d)", uid, -uid), filesToDelete);
                     database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_index WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_times WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
                     database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_messages WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
                     database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_chats WHERE uid = %d OR uid = %d", uid, -uid)).stepThis().dispose();
                 } catch (Throwable t) {
@@ -559,6 +568,7 @@ public final class VeyraDatabase {
                     String ids = TextUtils.join(",", mids);
                     collectMediaFilesFromDbQuery(database, String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND mid IN(%s) AND (uid = %d OR uid = %d)", ids, uid, -uid), filesToDelete);
                     database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_index WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, uid, -uid)).stepThis().dispose();
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_times WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, uid, -uid)).stepThis().dispose();
                     database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_messages WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, uid, -uid)).stepThis().dispose();
                 } catch (Throwable t) {
                     FileLog.e(t);
@@ -588,6 +598,7 @@ public final class VeyraDatabase {
                     cursor = null;
                     collectMediaFilesFromDbQuery(database, String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND mid > 0 AND mid <= %d AND (uid = %d OR uid = %d)", maxMid, uid, -uid), filesToDelete);
                     database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_index WHERE mid > 0 AND mid <= %d AND (uid = %d OR uid = %d)", maxMid, uid, -uid)).stepThis().dispose();
+                    database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_times WHERE mid > 0 AND mid <= %d AND (uid = %d OR uid = %d)", maxMid, uid, -uid)).stepThis().dispose();
                     database.executeFast(String.format(Locale.US, "DELETE FROM veyra_deleted_messages WHERE mid > 0 AND mid <= %d AND (uid = %d OR uid = %d)", maxMid, uid, -uid)).stepThis().dispose();
                 } catch (Throwable t) {
                     FileLog.e(t);
@@ -664,6 +675,100 @@ public final class VeyraDatabase {
 
     public SQLiteDatabase getDatabase() {
         return database;
+    }
+
+    // Gives every kept message without a deletion time the current time (rows from before the times
+    // table existed, or imported from a backup). Must run under the lock.
+    private void fillMissingDeletionTimesLocked() {
+        if (database == null) return;
+        try {
+            database.executeFast(String.format(Locale.US,
+                    "INSERT OR IGNORE INTO veyra_deleted_times (mid, uid, deleted_at) SELECT mid, uid, %d FROM veyra_deleted_index",
+                    (int) (System.currentTimeMillis() / 1000L))).stepThis().dispose();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    // Kept messages deleted before cutoff (unix seconds), by dialog. For "Keep Deleted Messages For".
+    public LongSparseArray<ArrayList<Integer>> getDeletedBefore(int cutoff) {
+        LongSparseArray<ArrayList<Integer>> result = new LongSparseArray<>();
+        synchronized (lock) {
+            ensureDbIfExistsLocked();
+            if (database == null) return result;
+            fillMissingDeletionTimesLocked();
+            SQLiteCursor cursor = null;
+            try {
+                cursor = database.queryFinalized(String.format(Locale.US,
+                        "SELECT i.uid, i.mid FROM veyra_deleted_index i JOIN veyra_deleted_times t ON t.mid = i.mid AND t.uid = i.uid WHERE t.deleted_at < %d", cutoff));
+                while (cursor.next()) {
+                    long uid = cursor.longValue(0);
+                    ArrayList<Integer> list = result.get(uid);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        result.put(uid, list);
+                    }
+                    list.add(cursor.intValue(1));
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            } finally {
+                if (cursor != null) cursor.dispose();
+            }
+        }
+        return result;
+    }
+
+    // A kept message for the All Deleted Messages screen. data is the stored message, or null when only
+    // Telegram's own storage has it (the caller reads it from messages_v2).
+    public static final class KeptMessage {
+        public final long dialogId;
+        public final int mid;
+        public final int deletedAt;
+        public final int date;
+        public byte[] data;
+
+        KeptMessage(long dialogId, int mid, int deletedAt, int date, byte[] data) {
+            this.dialogId = dialogId;
+            this.mid = mid;
+            this.deletedAt = deletedAt;
+            this.date = date;
+            this.data = data;
+        }
+    }
+
+    // Every kept message, newest deletion first.
+    public ArrayList<KeptMessage> loadKeptMessages() {
+        ArrayList<KeptMessage> result = new ArrayList<>();
+        synchronized (lock) {
+            ensureDbIfExistsLocked();
+            if (database == null) return result;
+            fillMissingDeletionTimesLocked();
+            SQLiteCursor cursor = null;
+            try {
+                cursor = database.queryFinalized("SELECT i.uid, i.mid, IFNULL(t.deleted_at, 0), IFNULL(m.date, 0), m.data FROM veyra_deleted_index i "
+                        + "LEFT JOIN veyra_deleted_times t ON t.mid = i.mid AND t.uid = i.uid "
+                        + "LEFT JOIN veyra_deleted_messages m ON m.mid = i.mid AND m.uid = i.uid "
+                        + "ORDER BY 3 DESC, i.mid DESC");
+                while (cursor.next()) {
+                    byte[] data = null;
+                    if (!cursor.isNull(4)) {
+                        NativeByteBuffer buffer = cursor.byteBufferValue(4);
+                        if (buffer != null) {
+                            data = new byte[buffer.limit()];
+                            buffer.readBytes(data, false);
+                            buffer.reuse();
+                        }
+                    }
+                    result.add(new KeptMessage(cursor.longValue(0), cursor.intValue(1), cursor.intValue(2), cursor.intValue(3), data));
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            } finally {
+                if (cursor != null) cursor.dispose();
+            }
+        }
+        return result;
     }
 
     // Runs task with the open database under the lock, creating the file if needed (action log).
@@ -807,6 +912,7 @@ public final class VeyraDatabase {
                 vDb.deleteForDialog(specificDialogId);
                 if (alsoHistory) {
                     VeyraEditHistoryManager.clearDialog(account, specificDialogId);
+                    VeyraReactions.clear(account, specificDialogId);
                 }
             } else {
                 VeyraAntiDelete.clearAll(account);
@@ -908,6 +1014,112 @@ public final class VeyraDatabase {
         });
     }
 
+    // Removes some kept messages for good (retention, or deleted from the All Deleted Messages screen):
+    // from Telegram's storage, from veyra.db and from open chats. A chat deleted for both sides that is
+    // left without any message is removed from the chat list, as when everything is cleared.
+    public static void purgeKeptMessages(final int account, final LongSparseArray<ArrayList<Integer>> subset, final Runnable onComplete) {
+        if (subset == null || subset.size() == 0) {
+            if (onComplete != null) AndroidUtilities.runOnUIThread(onComplete);
+            return;
+        }
+        MessagesStorage storage = MessagesStorage.getInstance(account);
+        storage.getStorageQueue().postRunnable(() -> {
+            SQLiteDatabase db = storage.getDatabase();
+            if (db == null) {
+                if (onComplete != null) AndroidUtilities.runOnUIThread(onComplete);
+                return;
+            }
+            VeyraDatabase vDb = VeyraDatabase.getInstance(account);
+            SQLiteDatabase vSqliteDb = vDb.getDatabase();
+            ArrayList<File> filesToDelete = new ArrayList<>();
+            final LongSparseArray<Long> resolvedChannelIds = new LongSparseArray<>();
+            final ArrayList<Long> removedEmptyDialogs = new ArrayList<>();
+            String[] extraTables = new String[]{
+                "messages_topics", "media_v4", "media_topics",
+                "chat_pinned_v2", "polls_v2", "widget_state",
+                "widget_heights", "bot_keyboard", "bot_keyboard_topics"
+            };
+            for (int a = 0; a < subset.size(); a++) {
+                long did = subset.keyAt(a);
+                ArrayList<Integer> mids = subset.valueAt(a);
+                if (mids == null || mids.isEmpty()) continue;
+                for (int start = 0; start < mids.size(); start += 500) {
+                    String ids = TextUtils.join(",", mids.subList(start, Math.min(mids.size(), start + 500)));
+                    vDb.collectMediaFilesFromDbQuery(db, String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did), filesToDelete);
+                    if (vSqliteDb != null) {
+                        vDb.collectMediaFilesFromDbQuery(vSqliteDb, String.format(Locale.US, "SELECT data FROM veyra_deleted_messages WHERE data IS NOT NULL AND mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did), filesToDelete);
+                    }
+                    try {
+                        db.executeFast(String.format(Locale.US, "DELETE FROM messages_v2 WHERE mid IN(%s) AND (uid = %d OR uid = %d)", ids, did, -did)).stepThis().dispose();
+                    } catch (Throwable t) {
+                        FileLog.e(t);
+                    }
+                    for (String table : extraTables) {
+                        try {
+                            db.executeFast(String.format(Locale.US, "DELETE FROM %s WHERE mid IN(%s) AND (uid = %d OR uid = %d)", table, ids, did, -did)).stepThis().dispose();
+                        } catch (Throwable ignore) {
+                        }
+                    }
+                }
+                vDb.deleteMessages(did, mids);
+                if (did < 0) {
+                    TLRPC.Chat chat = VeyraScope.findChat(account, -did);
+                    if (chat != null && org.telegram.messenger.ChatObject.isChannel(chat)) {
+                        resolvedChannelIds.put(did, chat.id);
+                    }
+                }
+                if (vDb.isPeerDeletedChatInDb(did)) {
+                    SQLiteCursor checkCursor = null;
+                    boolean hasRemaining = false;
+                    try {
+                        checkCursor = db.queryFinalized(String.format(Locale.US, "SELECT 1 FROM messages_v2 WHERE uid = %d LIMIT 1", did));
+                        hasRemaining = checkCursor.next();
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (checkCursor != null) checkCursor.dispose();
+                    }
+                    if (!hasRemaining) {
+                        try {
+                            db.executeFast("DELETE FROM dialogs WHERE did = " + did).stepThis().dispose();
+                            vDb.deleteDeletedChat(did);
+                            removedEmptyDialogs.add(did);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+            deleteCollectedFiles(filesToDelete);
+            for (int a = 0; a < subset.size(); a++) {
+                long did = subset.keyAt(a);
+                ArrayList<Integer> mids = subset.valueAt(a);
+                if (mids == null || mids.isEmpty() || removedEmptyDialogs.contains(did)) continue;
+                VeyraAntiDelete.addSelfDeletedMessages(account, did, mids);
+                if (did != 0) {
+                    VeyraAntiDelete.addSelfDeletedMessages(account, -did, mids);
+                }
+                Long cid = resolvedChannelIds.get(did);
+                storage.updateDialogsWithDeletedMessages(did, cid != null ? cid : 0, mids, null);
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                MessagesController mc = MessagesController.getInstance(account);
+                for (int i = 0; i < removedEmptyDialogs.size(); i++) {
+                    long did = removedEmptyDialogs.get(i);
+                    mc.removeDialogFromMemory(did);
+                    NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.dialogDeleted, did, 0);
+                }
+                for (int a = 0; a < subset.size(); a++) {
+                    long did = subset.keyAt(a);
+                    ArrayList<Integer> mids = subset.valueAt(a);
+                    if (mids == null || mids.isEmpty() || removedEmptyDialogs.contains(did)) continue;
+                    Long cid = resolvedChannelIds.get(did);
+                    NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.messagesDeleted, mids, cid != null ? cid : 0L, false, false, 0, 0);
+                }
+                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_ALL);
+                if (onComplete != null) onComplete.run();
+            });
+        });
+    }
+
     public void clearAll() {
         ArrayList<File> filesToDelete = new ArrayList<>();
         synchronized (lock) {
@@ -918,10 +1130,19 @@ public final class VeyraDatabase {
                     database.executeFast("DELETE FROM veyra_deleted_messages").stepThis().dispose();
                     database.executeFast("DELETE FROM veyra_deleted_chats").stepThis().dispose();
                     try {
+                        database.executeFast("DELETE FROM veyra_deleted_times").stepThis().dispose();
+                    } catch (Throwable ignore) {
+                    }
+                    try {
                         database.executeFast("DELETE FROM veyra_action_log").stepThis().dispose();
                         database.executeFast("DELETE FROM veyra_action_profile").stepThis().dispose();
                     } catch (Throwable ignore) {
                         // action log tables not created yet
+                    }
+                    try {
+                        database.executeFast("DELETE FROM veyra_group_log").stepThis().dispose();
+                    } catch (Throwable ignore) {
+                        // group log table not created yet
                     }
                     database.executeFast("PRAGMA journal_size_limit = 0").stepThis().dispose();
                     database.executeFast("VACUUM").stepThis().dispose();

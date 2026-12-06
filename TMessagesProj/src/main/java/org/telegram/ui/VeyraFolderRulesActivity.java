@@ -45,7 +45,7 @@ public class VeyraFolderRulesActivity extends VeyraSettingsBaseActivity {
         }
         if (folders.isEmpty()) {
             r.add(VeyraSettingsRow.shadow());
-            r.add(VeyraSettingsRow.info("You have no chat folders. Create folders in Telegram Settings > Folders to use them here."));
+            r.add(VeyraSettingsRow.info("No folders yet. Create them in Settings > Folders."));
             return r;
         }
         r.add(VeyraSettingsRow.header("Folders"));
@@ -59,7 +59,7 @@ public class VeyraFolderRulesActivity extends VeyraSettingsBaseActivity {
                     () -> showRulePicker(f.id, name)
             ));
         }
-        r.add(VeyraSettingsRow.info("Chats you change by hand in Included Chats are not affected. If a chat is in an Always folder and a Never folder, Never wins."));
+        r.add(VeyraSettingsRow.info("Hand-picked chats aren't affected. Never beats Always."));
         return r;
     }
 

@@ -14510,6 +14510,7 @@ public class MessagesController extends BaseController implements NotificationCe
             org.veyra.client.VeyraEditHistoryManager.clearAll(currentAccount);
             org.veyra.client.VeyraSecretChatRequests.getInstance(currentAccount).clear(); // Veyra: pending secret chat requests belong to this account
             org.veyra.client.VeyraDeletedAccounts.clearAccount(currentAccount); // Veyra: remembered deleted accounts belong to this account
+            org.veyra.client.VeyraRemovedChats.clearAccount(currentAccount); // Veyra: kept removed-from chats belong to this account
         } catch (Throwable ignored) {}
 
         boolean shouldHandle = true;
@@ -17939,7 +17940,11 @@ public class MessagesController extends BaseController implements NotificationCe
                 final int editMessageId = message.id;
                 final String editNewText = message.message;
                 final boolean editIsOutgoing = message.out;
+                final TLRPC.MessageReactions editReactions = message.reactions; // Veyra
+                final boolean editHidden = message.edit_hide; // Veyra
                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
+                    // Veyra: private chats and basic groups get reaction changes as edited messages (also on your own messages)
+                    org.veyra.client.VeyraReactions.onMessageEdited(currentAccount, editDialogId, editMessageId, editReactions, editHidden);
                     if (editIsOutgoing) {
                         // Veyra: never log our own edits; only the other party's edits are tracked.
                         return;
@@ -17955,6 +17960,7 @@ public class MessagesController extends BaseController implements NotificationCe
                                 oldMessage
                         );
                         org.veyra.client.VeyraActionLog.onMessageEdited(currentAccount, editDialogId, editMessageId, oldMessage.message, editNewText); // Veyra: Action Log
+                        org.veyra.client.VeyraGroupLog.onMessageEdited(currentAccount, editDialogId, oldMessage, editNewText); // Veyra: Group Action Log
                     }
                 });
                 AndroidUtilities.runOnUIThread(() -> {
@@ -18738,7 +18744,8 @@ public class MessagesController extends BaseController implements NotificationCe
                         if (chat != null) {
                             if (dialog == null && chat instanceof TLRPC.TL_channel && !chat.left) {
                                 Utilities.stageQueue.postRunnable(() -> getChannelDifference(update.channel_id, 1, 0, null));
-                            } else if (ChatObject.isNotInChat(chat) && dialog != null && !isNewsOnlyDialog(dialog.id) && (promoDialog == null || promoDialog.id != dialog.id)) {
+                            } else if (ChatObject.isNotInChat(chat) && dialog != null && !isNewsOnlyDialog(dialog.id) && (promoDialog == null || promoDialog.id != dialog.id)
+                                    && !org.veyra.client.VeyraRemovedChats.keepOnRemoval(this, currentAccount, chat)) { // Veyra: keep chats you were removed from, read-only
                                 deleteDialog(dialog.id, 0);
                             }
                             if (chat instanceof TLRPC.TL_channelForbidden || chat.kicked) {
@@ -18777,7 +18784,7 @@ public class MessagesController extends BaseController implements NotificationCe
                                 }
                             }
                             TLRPC.Dialog dialog = dialogs_dict.get(-chat.id);
-                            if (dialog != null) {
+                            if (dialog != null && !org.veyra.client.VeyraRemovedChats.keepOnRemoval(this, currentAccount, chat)) { // Veyra: keep chats you were removed from, read-only
                                 deleteDialog(dialog.id, 0);
                             }
                         }
@@ -19762,6 +19769,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 ArrayList<Integer> arrayList = deletedMessages.valueAt(a);
                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
                     org.veyra.client.VeyraActionLog.onMessagesDeleted(currentAccount, key, arrayList); // Veyra: Action Log, before the messages are marked deleted
+                    org.veyra.client.VeyraGroupLog.onMessagesDeleted(currentAccount, key, arrayList); // Veyra: Group Action Log, before the messages are marked deleted
                     ArrayList<Integer> selfDelList = new ArrayList<>();
                     ArrayList<Integer> retainedList = new ArrayList<>();
                     for (int i = 0; i < arrayList.size(); i++) {

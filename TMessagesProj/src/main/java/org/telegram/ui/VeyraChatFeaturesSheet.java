@@ -7,17 +7,24 @@ import android.widget.ScrollView;
 import org.telegram.messenger.DialogObject;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.HeaderCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Components.LayoutHelper;
+import org.veyra.client.VeyraActionWatch;
 import org.veyra.client.VeyraGhost;
+import org.veyra.client.VeyraRemovedChats;
 import org.veyra.client.VeyraScope;
 import org.veyra.client.VeyraUIConfig;
 
 import java.util.ArrayList;
 
-// Veyra: "Veyra in This Chat" from the chat's ⋮ menu. Turns each enabled Veyra feature on or off
-// for the open chat only; the change is the same per-chat override Included Chats stores.
+// Veyra: "Observation" from the chat's ⋮ menu.
+// - Features: turns each enabled scoped feature on or off for the open chat only (the same per-chat
+//   override Included Chats stores); names match the Veyra settings.
+// - This Chat: Watch This Person. The Action Log and the Group Action Log (which also lead to the chat's
+//   deleted messages) open from the clock icon in the profile, not from here.
 public final class VeyraChatFeaturesSheet {
 
     private VeyraChatFeaturesSheet() {
@@ -43,20 +50,44 @@ public final class VeyraChatFeaturesSheet {
             list.add(new Item(VeyraScope.ANTI_DELETE, "Keep Deleted Messages"));
         }
         if (VeyraUIConfig.editHistoryEnabled) {
-            list.add(new Item(VeyraScope.HISTORY, "Log Edited Messages"));
+            list.add(new Item(VeyraScope.HISTORY, "Edit History"));
         }
         if (VeyraUIConfig.reactionHistoryEnabled && !VeyraScope.REACTIONS.isLockedType(account, dialogId)) {
-            list.add(new Item(VeyraScope.REACTIONS, "Log Removed Reactions"));
+            list.add(new Item(VeyraScope.REACTIONS, "Reaction History"));
+        }
+        if (VeyraUIConfig.groupLogEnabled && dialogId < 0 && !VeyraScope.GROUP_LOG.isLockedType(account, dialogId)) {
+            list.add(new Item(VeyraScope.GROUP_LOG, "Group Action Log"));
         }
         return list;
     }
 
+    // The person's Action Log (private chats with people, not secret chats).
+    private static boolean hasActionLog(int account, long dialogId) {
+        return VeyraUIConfig.actionLogEnabled && dialogId > 0 && VeyraActionLogActivity.isAvailable(account, dialogId, false);
+    }
+
     public static boolean isAvailable(int account, long dialogId) {
-        return dialogId != 0 && !items(account, dialogId).isEmpty();
+        return dialogId != 0 && (!items(account, dialogId).isEmpty() || hasActionLog(account, dialogId));
     }
 
     private static String state(VeyraScope scope, int account, long dialogId) {
-        return scope.getOverride(account, dialogId) != null ? "Set for this chat" : "Follows your scope rules";
+        boolean on = scope.isInScope(account, dialogId, true);
+        if (scope.getOverride(account, dialogId) != null) {
+            return on ? "On for this chat" : "Off for this chat";
+        }
+        return on ? "On by your scope rules" : "Off by your scope rules";
+    }
+
+    private static String watchState(int account, long uid) {
+        int mask = VeyraActionWatch.getMask(account, uid);
+        if (mask == 0) {
+            return "A notification for each new event";
+        }
+        if ((mask & VeyraActionWatch.WATCH_ALL) == VeyraActionWatch.WATCH_ALL) {
+            return "On for every event";
+        }
+        int n = Integer.bitCount(mask & VeyraActionWatch.WATCH_ALL);
+        return "On for " + n + (n == 1 ? " kind of event" : " kinds of events") + ". Change in the Action Log";
     }
 
     public static void show(BaseFragment fragment, long dialogId, Runnable onChanged) {
@@ -65,43 +96,81 @@ public final class VeyraChatFeaturesSheet {
             return;
         }
         final int account = fragment.getCurrentAccount();
+        final Theme.ResourcesProvider rp = fragment.getResourceProvider();
         ArrayList<Item> list = items(account, dialogId);
-        if (list.isEmpty()) {
+        final boolean actionLog = hasActionLog(account, dialogId);
+        if (list.isEmpty() && !actionLog) {
             return;
         }
         LinearLayout layout = new LinearLayout(context);
         layout.setOrientation(LinearLayout.VERTICAL);
-        for (int i = 0; i < list.size(); i++) {
-            final Item item = list.get(i);
-            final boolean divider = i < list.size() - 1;
-            final TextCheckCell cell = new TextCheckCell(context, fragment.getResourceProvider());
-            cell.setBackground(org.telegram.ui.ActionBar.Theme.getSelectorDrawable(false));
-            cell.setTextAndValueAndCheck(item.title, state(item.scope, account, dialogId),
-                    item.scope.isInScope(account, dialogId, true), false, divider);
-            cell.setOnClickListener(v -> {
-                boolean value = !item.scope.isInScope(account, dialogId, true);
-                item.scope.setIncluded(account, dialogId, value);
+
+        if (!list.isEmpty()) {
+            if (actionLog) {
+                addHeader(context, rp, layout, "Features");
+            }
+            for (int i = 0; i < list.size(); i++) {
+                final Item item = list.get(i);
+                final boolean divider = i < list.size() - 1;
+                final TextCheckCell cell = new TextCheckCell(context, rp);
+                cell.setBackground(Theme.getSelectorDrawable(false));
                 cell.setTextAndValueAndCheck(item.title, state(item.scope, account, dialogId),
                         item.scope.isInScope(account, dialogId, true), false, divider);
-                if (onChanged != null) {
-                    onChanged.run();
-                }
-            });
-            layout.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                cell.setOnClickListener(v -> {
+                    boolean value = !item.scope.isInScope(account, dialogId, true);
+                    item.scope.setIncluded(account, dialogId, value);
+                    cell.setTextAndValueAndCheck(item.title, state(item.scope, account, dialogId),
+                            item.scope.isInScope(account, dialogId, true), false, divider);
+                    if (onChanged != null) {
+                        onChanged.run();
+                    }
+                });
+                layout.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
         }
-        TextInfoPrivacyCell info = new TextInfoPrivacyCell(context, fragment.getResourceProvider());
+
+        if (actionLog) {
+            addHeader(context, rp, layout, "This Chat");
+            final TextCheckCell watch = new TextCheckCell(context, rp);
+            watch.setBackground(Theme.getSelectorDrawable(false));
+            watch.setTextAndValueAndCheck("Watch This Person", watchState(account, dialogId),
+                    VeyraActionWatch.isWatched(account, dialogId), true, false);
+            watch.setOnClickListener(v -> {
+                boolean value = !VeyraActionWatch.isWatched(account, dialogId);
+                VeyraActionWatch.setWatched(account, dialogId, value);
+                watch.setTextAndValueAndCheck("Watch This Person", watchState(account, dialogId), value, true, false);
+            });
+            layout.addView(watch, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
+
+        TextInfoPrivacyCell info = new TextInfoPrivacyCell(context, rp);
         info.setBackgroundColor(0);
-        info.setText("Only changes this chat. Your scope rules still decide for every other chat.");
-        layout.addView(info, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        String text = list.isEmpty() ? "" : "Switches change only this chat.";
+        if (VeyraRemovedChats.isKept(account, dialogId)) {
+            text += (text.isEmpty() ? "" : "\n\n") + "You're no longer in this chat; it stays here read-only.";
+        }
+        if (!text.isEmpty()) {
+            info.setText(text);
+            layout.addView(info, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
 
         ScrollView scroll = new ScrollView(context);
         scroll.addView(layout);
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(context, fragment.getResourceProvider());
-        builder.setTitle("Veyra in This Chat");
+        AlertDialog.Builder builder = new AlertDialog.Builder(context, rp);
+        builder.setTitle("Observation");
         builder.setView(scroll);
         builder.setPositiveButton("Done", null);
-        builder.setNeutralButton("Scope Settings", (dialog, which) -> fragment.presentFragment(new VeyraScopesActivity()));
-        fragment.showDialog(builder.create());
+        if (!list.isEmpty()) {
+            builder.setNeutralButton("Scope Settings", (dialog, which) -> fragment.presentFragment(new VeyraScopesActivity()));
+        }
+        AlertDialog dialog = builder.create();
+        fragment.showDialog(dialog);
+    }
+
+    private static void addHeader(Context context, Theme.ResourcesProvider rp, LinearLayout layout, String title) {
+        HeaderCell header = new HeaderCell(context, rp);
+        header.setText(title);
+        layout.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
     }
 }

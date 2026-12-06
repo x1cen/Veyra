@@ -23,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class VeyraEditHistoryManager {
 
     private static final String DB_NAME = "veyra_edit_history.db";
-    private static final int DB_VERSION = 5;
+    private static final int DB_VERSION = 6;
     private static final String TABLE_NAME = "edit_history";
     private static final String REACTION_TABLE_NAME = "reaction_history";
     // Account-less read/clear overloads keep the pre-v5 behaviour and match rows of every account.
@@ -116,7 +116,8 @@ public final class VeyraEditHistoryManager {
                     "message_id INTEGER, " +
                     "date INTEGER, " +
                     "text TEXT, " +
-                    "data BLOB);");
+                    "data BLOB, " +
+                    "logged_at INTEGER NOT NULL DEFAULT 0);");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_msg ON " + TABLE_NAME + " (dialog_id, message_id);");
             db.execSQL("CREATE TABLE IF NOT EXISTS " + REACTION_TABLE_NAME + " (" +
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -127,7 +128,8 @@ public final class VeyraEditHistoryManager {
                     "reaction TEXT, " +
                     "count INTEGER, " +
                     "user_id INTEGER, " +
-                    "action TEXT DEFAULT 'add');");
+                    "action TEXT DEFAULT 'add', " +
+                    "logged_at INTEGER NOT NULL DEFAULT 0);");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_react_msg ON " + REACTION_TABLE_NAME + " (dialog_id, message_id);");
         }
 
@@ -163,6 +165,20 @@ public final class VeyraEditHistoryManager {
                 }
                 try {
                     db.execSQL("ALTER TABLE " + REACTION_TABLE_NAME + " ADD COLUMN account INTEGER NOT NULL DEFAULT 0;");
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+            }
+            if (oldVersion < 6) {
+                // When a row was recorded, for "Keep History For". Older rows (0) count from the first
+                // retention run, see applyRetention.
+                try {
+                    db.execSQL("ALTER TABLE " + TABLE_NAME + " ADD COLUMN logged_at INTEGER NOT NULL DEFAULT 0;");
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+                try {
+                    db.execSQL("ALTER TABLE " + REACTION_TABLE_NAME + " ADD COLUMN logged_at INTEGER NOT NULL DEFAULT 0;");
                 } catch (Exception e) {
                     FileLog.e(e);
                 }
@@ -454,6 +470,7 @@ public final class VeyraEditHistoryManager {
             if (serializedData != null) {
                 values.put("data", serializedData);
             }
+            values.put("logged_at", (int) (System.currentTimeMillis() / 1000L));
             db.insert(TABLE_NAME, null, values);
         } catch (Exception e) {
             FileLog.e(e);
@@ -570,6 +587,7 @@ public final class VeyraEditHistoryManager {
 
     public static void clearAll(int account) {
         int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        VeyraReactions.clear(acc, 0);
         try {
             clearRemovedReactions(acc);
             java.io.File f = getDatabaseFile(acc);
@@ -616,10 +634,60 @@ public final class VeyraEditHistoryManager {
         }
     }
 
+    // Deletes edit versions / taken-back reactions recorded more than editDays / reactionDays ago
+    // (0 = keep forever). Rows without a record time (from before it was stored, or imported) get the
+    // current time first, so they are kept for the full period from now on.
+    public static void applyRetention(int account, int editDays, int reactionDays) {
+        if (editDays <= 0 && reactionDays <= 0) {
+            return;
+        }
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        VeyraReactions.applyRetention(acc, reactionDays);
+        try {
+            java.io.File f = getDatabaseFile(acc);
+            if (f == null || !f.exists()) {
+                return;
+            }
+            SQLiteDatabase db = getHelper(acc).getWritableDatabase();
+            String now = String.valueOf((int) (System.currentTimeMillis() / 1000L));
+            String accArg = String.valueOf(acc);
+            int removed = 0;
+            if (editDays > 0) {
+                db.execSQL("UPDATE " + TABLE_NAME + " SET logged_at = ? WHERE logged_at = 0 AND account = ?", new Object[]{now, accArg});
+                String cutoff = String.valueOf((int) (System.currentTimeMillis() / 1000L) - editDays * 86400);
+                removed += db.delete(TABLE_NAME, "account = ? AND logged_at < ?", new String[]{accArg, cutoff});
+            }
+            if (reactionDays > 0) {
+                db.execSQL("UPDATE " + REACTION_TABLE_NAME + " SET logged_at = ? WHERE logged_at = 0 AND account = ?", new Object[]{now, accArg});
+                String cutoff = String.valueOf((int) (System.currentTimeMillis() / 1000L) - reactionDays * 86400);
+                int r = db.delete(REACTION_TABLE_NAME, "account = ? AND logged_at < ?", new String[]{accArg, cutoff});
+                if (r > 0) {
+                    clearRemovedReactions(acc);
+                }
+                removed += r;
+            }
+            if (removed > 0) {
+                try {
+                    Cursor c = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null);
+                    if (c != null) c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
     // Per-dialog usage for the Storage screen: dialogId -> {edit count, edit bytes, reaction count}.
     public static java.util.HashMap<Long, long[]> getDialogUsage(int account) {
         java.util.HashMap<Long, long[]> result = new java.util.HashMap<>();
         int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        // Reactions: VeyraReactions (shared with the Action Logs).
+        for (java.util.Map.Entry<Long, Integer> e : VeyraReactions.countByDialog(acc).entrySet()) {
+            long[] v = result.get(e.getKey());
+            if (v == null) result.put(e.getKey(), v = new long[3]);
+            v[2] += e.getValue();
+        }
         if (!hasAnyHistory(acc)) {
             return result;
         }
@@ -633,13 +701,6 @@ public final class VeyraEditHistoryManager {
                 if (v == null) result.put(c.getLong(0), v = new long[3]);
                 v[0] += c.getLong(1);
                 v[1] += c.getLong(2);
-            }
-            if (c != null) c.close();
-            c = db.rawQuery("SELECT dialog_id, COUNT(*) FROM " + REACTION_TABLE_NAME + " WHERE account = ? GROUP BY dialog_id", args);
-            while (c != null && c.moveToNext()) {
-                long[] v = result.get(c.getLong(0));
-                if (v == null) result.put(c.getLong(0), v = new long[3]);
-                v[2] += c.getLong(1);
             }
         } catch (Throwable e) {
             FileLog.e(e);
@@ -693,6 +754,7 @@ public final class VeyraEditHistoryManager {
 
     public static void clearAllReactions(int account) {
         int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        VeyraReactions.clear(acc, 0);
         try {
             SQLiteDatabase db = getHelper(acc).getWritableDatabase();
             db.delete(REACTION_TABLE_NAME, null, null);
@@ -712,6 +774,8 @@ public final class VeyraEditHistoryManager {
         clearDialog(ACCOUNT_ANY, dialogId);
     }
 
+    // Edits of a chat (also when only its messages are cleared). Its reactions (VeyraReactions) are a record of
+    // what people did, like the Action Log, and go only with the chat itself or by an explicit clear.
     public static void clearDialog(int account, long dialogId) {
         try {
             SQLiteDatabase db = getHelper(account).getWritableDatabase();
@@ -744,147 +808,13 @@ public final class VeyraEditHistoryManager {
     }
 
     public static void clearDialogReactions(int account, long dialogId) {
+        if (account >= 0) {
+            VeyraReactions.clear(account, dialogId);
+        }
         try {
             SQLiteDatabase db = getHelper(account).getWritableDatabase();
             db.delete(REACTION_TABLE_NAME, "dialog_id = ?" + accountClause(account), withAccount(account, String.valueOf(dialogId)));
             clearRemovedReactions(account, dialogId);
-        } catch (Exception e) {
-            FileLog.e(e);
-        }
-    }
-
-    /**
-     * Log a reaction change event. Only logs reactions from OTHER users (not self).
-     * Determines if this is an "add" or "remove" by comparing to previous state.
-     *
-     * @param dialogId   the dialog
-     * @param messageId  the message
-     * @param date       timestamp
-     * @param reaction   emoji string
-     * @param newCount   current total count for this reaction
-     * @param userId     peer who reacted (0 if unknown)
-     * @param selfUserId current user id — reactions from self are ignored
-     */
-    public static void logReaction(long dialogId, int messageId, int date, String reaction,
-                                   int newCount, long userId, long selfUserId) {
-        logReaction(legacyAccount(), dialogId, messageId, date, reaction, newCount, userId, selfUserId);
-    }
-
-    public static void logReaction(int account, long dialogId, int messageId, int date, String reaction,
-                                   int newCount, long userId, long selfUserId) {
-        if (!VeyraUIConfig.isChatTypeAllowedForReactionHistory(dialogId) || !VeyraScope.REACTIONS.isMessageInScope(account, dialogId, userId, true) || TextUtils.isEmpty(reaction)) {
-            return;
-        }
-        // Ignore own reactions unless enabled in settings
-        long currentSelfId = org.telegram.messenger.UserConfig.getInstance(account).getClientUserId();
-        if (!VeyraUIConfig.reactionHistoryIncludeSelf) {
-            if (selfUserId != 0 && userId == selfUserId) {
-                return;
-            }
-            if (currentSelfId != 0 && userId == currentSelfId) {
-                return;
-            }
-        }
-        try {
-            SQLiteDatabase db = getHelper(account).getWritableDatabase();
-            String acc = String.valueOf(account);
-
-            // Determine action: compare newCount to last logged count for this reaction
-            String action = "add";
-            Cursor lastCursor = db.rawQuery(
-                    "SELECT count FROM " + REACTION_TABLE_NAME +
-                            " WHERE dialog_id = ? AND message_id = ? AND reaction = ? AND account = ? ORDER BY id DESC LIMIT 1",
-                    new String[]{String.valueOf(dialogId), String.valueOf(messageId), reaction, acc});
-            if (lastCursor != null) {
-                if (lastCursor.moveToFirst()) {
-                    int lastCount = lastCursor.getInt(0);
-                    if (newCount < lastCount) {
-                        action = "remove";
-                    }
-                }
-                lastCursor.close();
-            }
-
-            // Only log reactions when removed (user requirement)
-            if (!"remove".equals(action)) {
-                return;
-            }
-
-            // For user-specific reactions: avoid duplicate user+reaction entry for same action
-            if (userId != 0) {
-                Cursor c = db.rawQuery(
-                        "SELECT COALESCE(action, 'add') FROM " + REACTION_TABLE_NAME +
-                                " WHERE dialog_id = ? AND message_id = ? AND user_id = ? AND reaction = ? AND account = ? ORDER BY id DESC LIMIT 1",
-                        new String[]{String.valueOf(dialogId), String.valueOf(messageId),
-                                String.valueOf(userId), reaction, acc});
-                if (c != null) {
-                    if (c.moveToFirst()) {
-                        String lastAction = c.getString(0);
-                        c.close();
-                        if (action.equals(lastAction)) {
-                            return; // same action repeated by this user — skip
-                        }
-                    } else {
-                        c.close();
-                    }
-                }
-            }
-
-            if (!trimReactions(db, account, dialogId, messageId)) {
-                return;
-            }
-
-            ContentValues values = new ContentValues();
-            values.put("account", account);
-            values.put("dialog_id", dialogId);
-            values.put("message_id", messageId);
-            values.put("date", date);
-            values.put("reaction", reaction);
-            values.put("count", newCount);
-            values.put("user_id", userId);
-            values.put("action", action);
-            db.insert(REACTION_TABLE_NAME, null, values);
-        } catch (Exception e) {
-            FileLog.e(e);
-        }
-    }
-
-    public static void logReactionRemoved(long dialogId, int messageId, int date, String reaction,
-                                          long userId, long selfUserId) {
-        logReactionRemoved(legacyAccount(), dialogId, messageId, date, reaction, userId, selfUserId);
-    }
-
-    public static void logReactionRemoved(int account, long dialogId, int messageId, int date, String reaction,
-                                          long userId, long selfUserId) {
-        if (!VeyraUIConfig.isChatTypeAllowedForReactionHistory(dialogId) || !VeyraScope.REACTIONS.isMessageInScope(account, dialogId, userId, true) || TextUtils.isEmpty(reaction)) {
-            return;
-        }
-        long currentSelfId = org.telegram.messenger.UserConfig.getInstance(account).getClientUserId();
-        if (!VeyraUIConfig.reactionHistoryIncludeSelf) {
-            if (selfUserId != 0 && userId == selfUserId) {
-                return;
-            }
-            if (currentSelfId != 0 && userId == currentSelfId) {
-                return;
-            }
-        }
-        try {
-            SQLiteDatabase db = getHelper(account).getWritableDatabase();
-            if (!trimReactions(db, account, dialogId, messageId)) {
-                return;
-            }
-
-            ContentValues values = new ContentValues();
-            values.put("account", account);
-            values.put("dialog_id", dialogId);
-            values.put("message_id", messageId);
-            values.put("date", date);
-            values.put("reaction", reaction);
-            values.put("count", 0);
-            values.put("user_id", userId);
-            values.put("action", "remove");
-            db.insert(REACTION_TABLE_NAME, null, values);
-            markReactionRemoved(account, dialogId, messageId);
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -913,118 +843,6 @@ public final class VeyraEditHistoryManager {
         return 0;
     }
 
-    private static boolean samePeerReaction(TLRPC.MessagePeerReaction a, TLRPC.MessagePeerReaction b) {
-        return a != null && b != null && a.peer_id != null && b.peer_id != null
-                && MessageObject.getPeerId(a.peer_id) == MessageObject.getPeerId(b.peer_id)
-                && org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble.equalsTLReaction(a.reaction, b.reaction);
-    }
-
-    /**
-     * Logs reactions that disappeared between two reaction states of a message. Called from
-     * MessagesStorage.updateMessageReactions (storage queue) with the stored and the new state.
-     * The reactor is known when they're in recent_reactions (small chats, or our own reaction);
-     * otherwise one row records how many of that reaction were removed (user_id 0).
-     */
-    public static void logReactionsChange(int account, long dialogId, int messageId,
-                                          TLRPC.MessageReactions old, TLRPC.MessageReactions neu) {
-        if (old == null || neu == null || dialogId == 0 || messageId <= 0 || old.results == null || old.results.isEmpty()) {
-            return;
-        }
-        if (!VeyraUIConfig.isReactionHistoryInScope(account, dialogId)) {
-            return;
-        }
-        long selfId = org.telegram.messenger.UserConfig.getInstance(account).getClientUserId();
-        int date = org.telegram.tgnet.ConnectionsManager.getInstance(account).getCurrentTime();
-        try {
-            for (int a = 0; a < old.results.size(); a++) {
-                TLRPC.ReactionCount was = old.results.get(a);
-                if (was == null || was.reaction == null) {
-                    continue;
-                }
-                TLRPC.ReactionCount now = null;
-                for (int b = 0; b < neu.results.size(); b++) {
-                    TLRPC.ReactionCount rc = neu.results.get(b);
-                    if (rc != null && org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble.equalsTLReaction(was.reaction, rc.reaction)) {
-                        now = rc;
-                        break;
-                    }
-                }
-                int dropped = was.count - (now != null ? now.count : 0);
-                if (dropped <= 0) {
-                    continue;
-                }
-                String key = reactionKey(was.reaction);
-                if (TextUtils.isEmpty(key)) {
-                    continue;
-                }
-                ArrayList<Long> removedBy = new ArrayList<>();
-                if (old.recent_reactions != null) {
-                    for (int b = 0; b < old.recent_reactions.size(); b++) {
-                        TLRPC.MessagePeerReaction pr = old.recent_reactions.get(b);
-                        if (pr == null || pr.peer_id == null
-                                || !org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble.equalsTLReaction(was.reaction, pr.reaction)) {
-                            continue;
-                        }
-                        boolean stillThere = false;
-                        if (neu.recent_reactions != null) {
-                            for (int c = 0; c < neu.recent_reactions.size(); c++) {
-                                if (samePeerReaction(pr, neu.recent_reactions.get(c))) {
-                                    stillThere = true;
-                                    break;
-                                }
-                            }
-                        }
-                        long peerId = MessageObject.getPeerId(pr.peer_id);
-                        if (!stillThere && peerId != 0 && !removedBy.contains(peerId)) {
-                            removedBy.add(peerId);
-                        }
-                    }
-                }
-                // Our own reaction: chosen before, not chosen now (min updates don't carry "chosen").
-                if (!neu.min && was.chosen && (now == null || !now.chosen) && selfId != 0 && !removedBy.contains(selfId)) {
-                    removedBy.add(0, selfId);
-                }
-                // A peer that dropped out of recent_reactions only counts while the total really fell.
-                int logged = 0;
-                for (int b = 0; b < removedBy.size() && logged < dropped; b++) {
-                    long peerId = removedBy.get(b);
-                    if (peerId == selfId && !VeyraUIConfig.reactionHistoryIncludeSelf) {
-                        logged++;
-                        continue;
-                    }
-                    insertRemovedReaction(account, dialogId, messageId, date, key, 1, peerId);
-                    logged++;
-                }
-                if (logged < dropped) {
-                    insertRemovedReaction(account, dialogId, messageId, date, key, dropped - logged, 0);
-                }
-            }
-        } catch (Exception e) {
-            FileLog.e(e);
-        }
-    }
-
-    private static void insertRemovedReaction(int account, long dialogId, int messageId, int date, String reaction, int count, long userId) {
-        if (userId > 0 && !VeyraScope.REACTIONS.isMessageInScope(account, dialogId, userId, true)) {
-            return; // bots are never logged
-        }
-        SQLiteDatabase db = getHelper(account).getWritableDatabase();
-        if (!trimReactions(db, account, dialogId, messageId)) {
-            return;
-        }
-        ContentValues values = new ContentValues();
-        values.put("account", account);
-        values.put("dialog_id", dialogId);
-        values.put("message_id", messageId);
-        values.put("date", date);
-        values.put("reaction", reaction);
-        values.put("count", count);
-        values.put("user_id", userId);
-        values.put("action", "remove");
-        db.insert(REACTION_TABLE_NAME, null, values);
-        markReactionRemoved(account, dialogId, messageId);
-    }
-
     // Context-menu label for a message's Veyra history screen, or null when there's nothing to show.
     public static String getHistoryMenuLabel(int account, MessageObject msg) {
         if (msg == null || msg.getId() <= 0) {
@@ -1032,11 +850,9 @@ public final class VeyraEditHistoryManager {
         }
         long did = msg.getDialogId();
         int mid = msg.getId();
-        boolean edits = VeyraUIConfig.editHistoryEnabled && (hasHistory(account, did, mid)
-                || msg.messageOwner != null && !msg.isOutOwner() && !msg.messageOwner.edit_hide
-                    && ((msg.messageOwner.flags & TLRPC.MESSAGE_FLAG_EDITED) != 0 || msg.messageOwner.edit_date != 0)
-                    && VeyraUIConfig.isHistoryInScope(account, did, msg.getFromChatId()));
-        if (edits) {
+        // Only when an earlier version was actually saved and differs from the message as it is now: an
+        // "edited" mark alone (edit made before Veyra saw the message, or out of scope) has nothing to show.
+        if (hasVisibleHistory(account, msg)) {
             return "Edit History";
         }
         if (hasReactionHistory(account, did, mid)) {
@@ -1045,29 +861,74 @@ public final class VeyraEditHistoryManager {
         return null;
     }
 
-    // Applies the per-message reaction limit. Returns false when the limit is reached and oldest rows are kept.
-    private static boolean trimReactions(SQLiteDatabase db, int account, long dialogId, int messageId) {
-        Cursor countCursor = db.rawQuery("SELECT COUNT(*) FROM " + REACTION_TABLE_NAME +
-                " WHERE dialog_id = ? AND message_id = ? AND account = ?",
-                new String[]{String.valueOf(dialogId), String.valueOf(messageId), String.valueOf(account)});
-        int total = 0;
-        if (countCursor != null) {
-            if (countCursor.moveToFirst()) total = countCursor.getInt(0);
-            countCursor.close();
+    // True when a saved earlier version differs from the current message in text or media.
+    public static boolean hasVisibleHistory(int account, MessageObject msg) {
+        if (!VeyraUIConfig.editHistoryEnabled || msg == null || msg.messageOwner == null) {
+            return false;
         }
-        int limit = Math.max(5, Math.min(100, VeyraUIConfig.reactionHistoryLimit));
-        boolean dropOldest = VeyraUIConfig.reactionHistoryDropOldest;
-        if (total >= limit) {
-            if (dropOldest) {
-                db.execSQL("DELETE FROM " + REACTION_TABLE_NAME +
-                        " WHERE id IN (SELECT id FROM " + REACTION_TABLE_NAME +
-                        " WHERE dialog_id = ? AND message_id = ? AND account = ? ORDER BY id ASC LIMIT ?)",
-                        new Object[]{dialogId, messageId, account, total - limit + 1});
-            } else {
+        long dialogId = msg.getDialogId();
+        String currentText = msg.messageOwner.message != null ? msg.messageOwner.message : "";
+        long currentMedia = mediaKey(msg.messageOwner);
+        try {
+            SQLiteDatabase db = getHelper(account).getReadableDatabase();
+            Cursor cursor = db.rawQuery("SELECT text, data FROM " + TABLE_NAME + " WHERE (dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account),
+                    withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(msg.getId())));
+            if (cursor == null) {
                 return false;
             }
+            try {
+                while (cursor.moveToNext()) {
+                    String text = cursor.getString(0);
+                    if (!currentText.equals(text != null ? text : "")) {
+                        return true;
+                    }
+                    byte[] data = cursor.isNull(1) ? null : cursor.getBlob(1);
+                    if (data != null && data.length > 0) {
+                        TLRPC.Message old = deserialize(data);
+                        if (old != null && mediaKey(old) != currentMedia) {
+                            return true;
+                        }
+                    }
+                }
+            } finally {
+                cursor.close();
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
         }
-        return true;
+        return false;
+    }
+
+    private static TLRPC.Message deserialize(byte[] data) {
+        try {
+            NativeByteBuffer buffer = new NativeByteBuffer(data.length);
+            buffer.writeBytes(data);
+            buffer.position(0);
+            TLRPC.Message message = TLRPC.Message.TLdeserialize(buffer, buffer.readInt32(false), false);
+            buffer.reuse();
+            return message;
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    // Identifies a message's attachment: the photo or document id, 0 for none (or a kind without one).
+    private static long mediaKey(TLRPC.Message message) {
+        TLRPC.MessageMedia media = message.media;
+        if (media == null || media instanceof TLRPC.TL_messageMediaEmpty) {
+            return 0;
+        }
+        if (media.photo != null) {
+            return media.photo.id;
+        }
+        if (media.document != null) {
+            return media.document.id;
+        }
+        if (media instanceof TLRPC.TL_messageMediaWebPage) {
+            return 0; // a link preview isn't part of what was edited
+        }
+        return media.getClass().getName().hashCode();
     }
 
     private static final ConcurrentHashMap<Integer, ConcurrentHashMap<Long, Set<Integer>>> removedReactionMessages = new ConcurrentHashMap<>();
@@ -1184,29 +1045,18 @@ public final class VeyraEditHistoryManager {
         return getReactionHistory(ACCOUNT_ANY, dialogId, messageId);
     }
 
+    // Reactions now live in VeyraReactions (veyra.db), shared with the Action Logs; rows of this database's
+    // reaction_history table are moved there (readLegacyReactions / deleteLegacyReactions).
     public static List<ReactionEntry> getReactionHistory(int account, long dialogId, int messageId) {
         List<ReactionEntry> list = new ArrayList<>();
-        if (!VeyraUIConfig.reactionHistoryEnabled) {
+        if (!VeyraUIConfig.reactionHistoryEnabled || account < 0) {
             return list;
         }
-        try {
-            SQLiteDatabase db = getHelper(account).getReadableDatabase();
-            Cursor cursor = db.rawQuery("SELECT date, reaction, count, user_id, COALESCE(action,'add') FROM " +
-                    REACTION_TABLE_NAME + " WHERE dialog_id = ? AND message_id = ?" + accountClause(account) + " ORDER BY id ASC",
-                    withAccount(account, String.valueOf(dialogId), String.valueOf(messageId)));
-            if (cursor != null) {
-                while (cursor.moveToNext()) {
-                    int date = cursor.getInt(0);
-                    String reaction = cursor.getString(1);
-                    int count = cursor.getInt(2);
-                    long userId = cursor.getLong(3);
-                    String action = cursor.getString(4);
-                    list.add(new ReactionEntry(dialogId, messageId, date, reaction, count, userId, action));
-                }
-                cursor.close();
-            }
-        } catch (Exception e) {
-            FileLog.e(e);
+        ArrayList<VeyraReactions.Entry> rows = VeyraReactions.loadMessage(account, dialogId, messageId);
+        for (int i = 0; i < rows.size(); i++) {
+            VeyraReactions.Entry e = rows.get(i);
+            list.add(new ReactionEntry(dialogId, messageId, e.date, e.reaction, e.count, e.reactor,
+                    e.op == VeyraReactions.OP_REMOVED ? "remove" : "add"));
         }
         return list;
     }
@@ -1215,27 +1065,67 @@ public final class VeyraEditHistoryManager {
         return hasReactionHistory(ACCOUNT_ANY, dialogId, messageId);
     }
 
+    // The message menu shows "Reaction History" for messages where a reaction was taken back.
     public static boolean hasReactionHistory(int account, long dialogId, int messageId) {
-        if (!VeyraUIConfig.reactionHistoryEnabled) {
+        if (!VeyraUIConfig.reactionHistoryEnabled || account < 0) {
             return false;
         }
-        if (isReactionRemovedCached(account, dialogId, messageId)) {
-            return true;
+        return VeyraReactions.hasRemoved(account, dialogId, messageId);
+    }
+
+    // ---- moving the old reaction rows to VeyraReactions ----
+
+    public static final class LegacyReaction {
+        public long id;
+        public long dialogId;
+        public int messageId;
+        public int date;
+        public String reaction;
+        public int count;
+        public long userId;
+        public String action;
+        public int loggedAt;
+    }
+
+    public static ArrayList<LegacyReaction> readLegacyReactions(int account) {
+        ArrayList<LegacyReaction> list = new ArrayList<>();
+        java.io.File f = getDatabaseFile(account);
+        if ((f == null || !f.exists()) && !dbHelpers.containsKey(account)) {
+            return list;
         }
+        Cursor c = null;
         try {
             SQLiteDatabase db = getHelper(account).getReadableDatabase();
-            Cursor cursor = db.rawQuery("SELECT 1 FROM " + REACTION_TABLE_NAME +
-                    " WHERE dialog_id = ? AND message_id = ? AND action = 'remove'" + accountClause(account) + " LIMIT 1",
-                    withAccount(account, String.valueOf(dialogId), String.valueOf(messageId)));
-            boolean exists = cursor != null && cursor.moveToFirst();
-            if (cursor != null) cursor.close();
-            if (exists && account != ACCOUNT_ANY) {
-                markReactionRemoved(account, dialogId, messageId);
+            c = db.rawQuery("SELECT id, dialog_id, message_id, date, reaction, count, user_id, COALESCE(action, 'add'), logged_at FROM "
+                    + REACTION_TABLE_NAME + " WHERE account = ? ORDER BY id ASC", new String[]{String.valueOf(account)});
+            while (c != null && c.moveToNext()) {
+                LegacyReaction r = new LegacyReaction();
+                r.id = c.getLong(0);
+                r.dialogId = c.getLong(1);
+                r.messageId = c.getInt(2);
+                r.date = c.getInt(3);
+                r.reaction = c.getString(4);
+                r.count = c.getInt(5);
+                r.userId = c.getLong(6);
+                r.action = c.getString(7);
+                r.loggedAt = c.getInt(8);
+                list.add(r);
             }
-            return exists;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             FileLog.e(e);
-            return false;
+        } finally {
+            if (c != null) c.close();
+        }
+        return list;
+    }
+
+    public static void deleteLegacyReactions(int account, long upToId) {
+        try {
+            SQLiteDatabase db = getHelper(account).getWritableDatabase();
+            db.delete(REACTION_TABLE_NAME, "account = ? AND id <= ?", new String[]{String.valueOf(account), String.valueOf(upToId)});
+            clearRemovedReactions(account);
+        } catch (Throwable e) {
+            FileLog.e(e);
         }
     }
 }

@@ -1305,6 +1305,7 @@ public class ChatActivity extends BaseFragment implements
     public final static int OPTION_STOP_LIVE_LOCATION = 118;
     public final static int OPTION_GIFT_ONCHAIN_OFFER_DECLINE = 119;
     public final static int OPTION_VIEW_RAW = 120;
+    public final static int OPTION_VEYRA_READ_UP_TO = 990; // Veyra: Mark as Read up to Here (high id, clear of upstream's numbering)
 
     private final static int[] allowedNotificationsDuringChatListAnimations = new int[]{
             NotificationCenter.messagesRead,
@@ -4505,7 +4506,7 @@ public class ChatActivity extends BaseFragment implements
                 headerItem.lazilyAddSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
             }
             if (chatMode == 0 && !isTopic && org.telegram.ui.VeyraChatFeaturesSheet.isAvailable(currentAccount, dialog_id)) {
-                headerItem.lazilyAddSubItem(veyra_chat_features, R.drawable.outline_shield_plain_24, "Veyra in This Chat"); // Veyra: per-chat feature toggles
+                headerItem.lazilyAddSubItem(veyra_chat_features, R.drawable.outline_shield_plain_24, "Observation"); // Veyra: per-chat feature toggles
             }
             if (!isTopic && !ChatObject.isMonoForum(currentChat)) {
                 clearHistoryItem = headerItem.lazilyAddSubItem(clear_history, R.drawable.msg_clear,
@@ -24082,7 +24083,14 @@ public class ChatActivity extends BaseFragment implements
             }
         } else if (id == NotificationCenter.chatInfoCantLoad) {
             long chatId = (Long) args[0];
-            if (currentChat != null && currentChat.id == chatId) {
+            if (currentChat != null && currentChat.id == chatId && org.veyra.client.VeyraRemovedChats.isKept(currentAccount, -chatId)) {
+                // Veyra: a chat you were removed from is kept read-only; the alert would delete it when closed
+                loading = false;
+                showProgressView(false);
+                if (chatAdapter != null) {
+                    chatAdapter.notifyDataSetChanged(false);
+                }
+            } else if (currentChat != null && currentChat.id == chatId) {
                 int reason = (Integer) args[1];
                 if (getParentActivity() == null || closeChatDialog != null) {
                     return;
@@ -35282,6 +35290,17 @@ public class ChatActivity extends BaseFragment implements
                 }
                 preserveDim = true;
                 createDeleteMessagesAlert(selectedObject, selectedObjectGroup, true);
+                break;
+            }
+            case OPTION_VEYRA_READ_UP_TO: {
+                // Veyra: read receipt up to the selected message only
+                if (selectedObject != null) {
+                    org.veyra.client.VeyraGhost.markReadUpTo(currentAccount, selectedObject.getDialogId(), selectedObject.getId(), getTopicId());
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.chats_infotip, "Marked as read up to this message for the sender").show();
+                }
+                selectedObject = null;
+                selectedObjectToEditCaption = null;
+                selectedObjectGroup = null;
                 break;
             }
             case OPTION_VIEW_RAW: {
@@ -48525,6 +48544,20 @@ public class ChatActivity extends BaseFragment implements
             items.add(historyIndex, veyraHistoryLabel);
             options.add(historyIndex, OPTION_VIEW_EDIT_HISTORY);
             icons.add(historyIndex, R.drawable.msg_recent);
+        }
+        // Veyra: with read receipts hidden, send a receipt only up to this message (once per menu).
+        if (chatMode == MODE_DEFAULT && !options.contains(OPTION_VEYRA_READ_UP_TO) && org.veyra.client.VeyraGhost.canMarkReadUpTo(currentAccount, selectedObject)) {
+            int readIndex = options.size();
+            for (int i = 0; i < options.size(); i++) {
+                int o = options.get(i);
+                if (o == OPTION_REPORT_CHAT || o == OPTION_VIEW_RAW || o == OPTION_DELETE || o == OPTION_VIEW_EDIT_HISTORY) {
+                    readIndex = i;
+                    break;
+                }
+            }
+            items.add(readIndex, "Mark as Read up to Here");
+            options.add(readIndex, OPTION_VEYRA_READ_UP_TO);
+            icons.add(readIndex, R.drawable.msg_markread);
         }
     }
 

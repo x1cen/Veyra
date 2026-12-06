@@ -141,6 +141,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
 
     @Keep
     private int changePasscodeRow;
+    private int veyraDuressRow = -1; // Veyra: duress code
     @Keep
     private int fingerprintRow;
     @Keep
@@ -314,6 +315,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                                 .setPositiveButton(LocaleController.getString(R.string.DisablePasscodeTurnOff), (dialog, which) -> {
                                     SharedConfig.passcodeHash = "";
+                                    org.veyra.client.VeyraDuress.clear(); // Veyra: no passcode, no duress code
                                     SharedConfig.passcodeSalt = new byte[0];
                                     SharedConfig.passcodeType = SharedConfig.PASSCODE_TYPE_PIN;
                                     SharedConfig.passcodeLength = 8;
@@ -338,6 +340,8 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                         ThemeBind.textColor((TextView)alertDialog.getButton(Dialog.BUTTON_POSITIVE), Theme.key_text_RedBold);
                     } else if (position == changePasscodeRow) {
                         presentFragment(new PasscodeActivity(TYPE_SETUP_CODE));
+                    } else if (position == veyraDuressRow) {
+                        org.veyra.client.VeyraDuress.showSettings(this, () -> listAdapter.notifyItemChanged(veyraDuressRow)); // Veyra: duress code
                     } else if (position == autoLockRow) {
                         if (getParentActivity() == null) {
                             return;
@@ -865,6 +869,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
         utyanRow = rowCount++;
         hintRow = rowCount++;
         changePasscodeRow = rowCount++;
+        veyraDuressRow = rowCount++; // Veyra: duress code
         try {
             if (Build.VERSION.SDK_INT >= 23) {
                 if (
@@ -1027,6 +1032,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                 System.arraycopy(passcodeBytes, 0, bytes, 16, passcodeBytes.length);
                 System.arraycopy(SharedConfig.passcodeSalt, 0, bytes, passcodeBytes.length + 16, 16);
                 SharedConfig.passcodeHash = Utilities.bytesToHex(Utilities.computeSHA256(bytes, 0, bytes.length));
+                org.veyra.client.VeyraDuress.clear(); // Veyra: a new passcode turns the duress code off
             } catch (Exception e) {
                 FileLog.e(e);
             }
@@ -1164,7 +1170,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            return position == fingerprintRow || position == autoLockRow || position == captureRow ||
+            return position == fingerprintRow || position == autoLockRow || position == captureRow || position == veyraDuressRow ||
                     position == changePasscodeRow || position == disablePasscodeRow || position == walletPasscodeRow || position == walletFingerprintRow;
         }
 
@@ -1240,6 +1246,11 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                         textCell.setTextAndValue(LocaleController.getString(R.string.AutoLock), val, true);
                         textCell.setTag(Theme.key_windowBackgroundWhiteBlackText);
                         ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlackText);
+                    } else if (position == veyraDuressRow) {
+                        // Veyra: duress code
+                        textCell.setTextAndValue("Duress Code", org.veyra.client.VeyraDuress.stateText(), true);
+                        textCell.setTag(Theme.key_windowBackgroundWhiteBlackText);
+                        ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlackText);
                     } else if (position == disablePasscodeRow) {
                         textCell.setText(LocaleController.getString(R.string.DisablePasscode), false);
                         textCell.setTag(Theme.key_text_RedBold);
@@ -1288,7 +1299,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
         public int getItemViewType(int position) {
             if (position == fingerprintRow || position == captureRow || position == walletFingerprintRow || position == walletPasscodeRow) {
                 return VIEW_TYPE_CHECK;
-            } else if (position == changePasscodeRow || position == autoLockRow || position == disablePasscodeRow) {
+            } else if (position == changePasscodeRow || position == autoLockRow || position == disablePasscodeRow || position == veyraDuressRow) {
                 return VIEW_TYPE_SETTING;
             } else if (position == autoLockDetailRow || position == captureDetailRow || position == hintRow || position == walletInfoRow) {
                 return VIEW_TYPE_INFO;
