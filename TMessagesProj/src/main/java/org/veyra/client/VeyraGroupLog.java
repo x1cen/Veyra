@@ -405,18 +405,25 @@ public final class VeyraGroupLog {
         return out != null ? out : new ArrayList<>();
     }
 
-    public interface CountCallback {
-        void run(int total, int mine);
+    // The General tab's message numbers: messages of the groups stored on this device since `from`.
+    public static final class MessageStats {
+        public int total;
+        public int mine;
+        public int first;      // oldest stored message in the period, 0 = none
+        public int activeDays; // days with at least one message
+        public final ArrayList<int[]> hours = new ArrayList<>(); // {hour start (unix), others, yours}, oldest first
+        public final int[] byHourOthers = new int[24];
+        public final int[] byHourMine = new int[24];
+        public final int[][] heat = new int[7][24]; // everyone's messages: weekday (the locale's first day first) x hour
     }
 
-    // The General tab: messages of these groups stored on this device since `from` (0 = all), and how many of
-    // them are yours. Read on the storage queue; the result arrives on the UI thread.
-    public static void countStoredMessages(int account, java.util.Collection<Long> gids, int from, CountCallback callback) {
+    // Counted per hour in SQL (small result), then spread to local days and hours here. Read on the storage
+    // queue; the result arrives on the UI thread.
+    public static void loadStoredMessageStats(int account, java.util.Collection<Long> gids, int from, org.telegram.messenger.Utilities.Callback<MessageStats> callback) {
         final ArrayList<Long> ids = new ArrayList<>(gids);
         MessagesStorage storage = MessagesStorage.getInstance(account);
         storage.getStorageQueue().postRunnable(() -> {
-            int total = 0;
-            int mine = 0;
+            MessageStats st = new MessageStats();
             if (!ids.isEmpty()) {
                 StringBuilder in = new StringBuilder();
                 for (int i = 0; i < ids.size(); i++) {
@@ -428,11 +435,33 @@ public final class VeyraGroupLog {
                     SQLiteDatabase db = storage.getDatabase();
                     if (db != null) {
                         c = db.queryFinalized(String.format(Locale.US,
-                                "SELECT COUNT(*), SUM(out) FROM messages_v2 WHERE uid IN(%s) AND mid > 0 AND date >= %d", in, Math.max(0, from)));
-                        if (c.next()) {
-                            total = c.intValue(0);
-                            mine = c.isNull(1) ? 0 : c.intValue(1);
+                                "SELECT date / 3600, out, COUNT(*) FROM messages_v2 WHERE uid IN(%s) AND mid > 0 AND date >= %d GROUP BY date / 3600, out ORDER BY date / 3600",
+                                in, Math.max(0, from)));
+                        java.util.Calendar cal = java.util.Calendar.getInstance();
+                        int firstDow = cal.getFirstDayOfWeek();
+                        java.util.HashSet<Long> days = new java.util.HashSet<>();
+                        int[] last = null;
+                        while (c.next()) {
+                            int hourStart = c.intValue(0) * 3600;
+                            boolean out = c.intValue(1) != 0;
+                            int n = c.intValue(2);
+                            if (last == null || last[0] != hourStart) {
+                                last = new int[]{hourStart, 0, 0};
+                                st.hours.add(last);
+                            }
+                            last[out ? 2 : 1] += n;
+                            st.total += n;
+                            if (out) st.mine += n;
+                            if (st.first == 0) st.first = hourStart;
+                            cal.setTimeInMillis(hourStart * 1000L);
+                            int hour = cal.get(java.util.Calendar.HOUR_OF_DAY);
+                            int dow = (cal.get(java.util.Calendar.DAY_OF_WEEK) - firstDow + 7) % 7;
+                            if (out) st.byHourMine[hour] += n;
+                            else st.byHourOthers[hour] += n;
+                            st.heat[dow][hour] += n;
+                            days.add(cal.get(java.util.Calendar.YEAR) * 1000L + cal.get(java.util.Calendar.DAY_OF_YEAR));
                         }
+                        st.activeDays = days.size();
                     }
                 } catch (Throwable t) {
                     FileLog.e(t);
@@ -440,9 +469,7 @@ public final class VeyraGroupLog {
                     if (c != null) c.dispose();
                 }
             }
-            final int t = total;
-            final int m = mine;
-            AndroidUtilities.runOnUIThread(() -> callback.run(t, m));
+            AndroidUtilities.runOnUIThread(() -> callback.run(st));
         });
     }
 

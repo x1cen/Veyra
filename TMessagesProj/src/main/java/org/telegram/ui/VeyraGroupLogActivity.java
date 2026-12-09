@@ -113,6 +113,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
     private EmptyTextProgressView emptyView;
     private VeyraSettingsBaseActivity.TabsCell tabsCell;
     private ScrollView generalScroll;
+    private RecyclerListView listView;
+    private VeyraLogHeader header;
+    private VeyraProfileCard headerCard;
     private LinearLayout generalLayout;
     private int generalGeneration;
     private org.telegram.ui.ActionBar.ActionBarMenuSubItem logThisItem;
@@ -374,7 +377,8 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         String group = groupNames.get(e.gid);
         return headline(e).toLowerCase().contains(query)
                 || body != null && body.toLowerCase().contains(query)
-                || gid == 0 && group != null && group.toLowerCase().contains(query);
+                || gid == 0 && group != null && group.toLowerCase().contains(query)
+                || e.actor != 0 && String.valueOf(Math.abs(e.actor)).equals(query);
     }
 
     private boolean isGeneralPage() {
@@ -386,6 +390,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         boolean general = isGeneralPage();
         if (generalScroll != null) {
             generalScroll.setVisibility(general ? View.VISIBLE : View.GONE);
+        }
+        if (header != null) {
+            header.setActivePage(general ? generalScroll : listView);
         }
         if (general) {
             renderGeneral();
@@ -467,15 +474,17 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         } else {
             gids.addAll(groupNames.keySet());
         }
-        VeyraGroupLog.countStoredMessages(currentAccount, gids, rangePreset != RANGE_ALL ? rangeFrom : 0, (total, mine) -> {
+        VeyraGroupLog.loadStoredMessageStats(currentAccount, gids, rangePreset != RANGE_ALL ? rangeFrom : 0, stats -> {
             if (generation != generalGeneration || fragmentView == null || !isGeneralPage()) {
                 return;
             }
-            buildGeneral(total, mine);
+            buildGeneral(stats);
         });
     }
 
-    private void buildGeneral(int storedTotal, int storedMine) {
+    private void buildGeneral(VeyraGroupLog.MessageStats ms) {
+        int storedTotal = ms.total;
+        int storedMine = ms.mine;
         Context context = generalLayout.getContext();
         generalLayout.removeAllViews();
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
@@ -531,6 +540,21 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             }
         }
 
+        if (gid != 0) {
+            // Telegram-style header of the group, with this period's numbers.
+            long chatId = Math.abs(gid);
+            TLRPC.Chat chat = getMessagesController().getChat(chatId);
+            TLRPC.ChatFull full = getMessagesController().getChatFull(chatId);
+            int members = full != null && full.participants_count > 0 ? full.participants_count : chat != null ? chat.participants_count : 0;
+            if (headerCard != null) {
+                // The screen's header card shows this period's numbers.
+                headerCard.setChat(currentAccount, chat, chatId, groupNames.get(gid), members);
+                headerCard.setStats(new String[]{String.valueOf(storedTotal), String.valueOf(events), String.valueOf(deleted), (joined - left - removed > 0 ? "+" : "") + (joined - left - removed)},
+                        new String[]{"Messages", "Events", "Deleted", "Members"});
+                header.onCardChanged();
+            }
+        }
+
         VeyraStatsViews.ChipsRow chips = new VeyraStatsViews.ChipsRow(context);
         chips.set(RANGE_IDS, RANGE_TITLES, rangePreset, id -> setRange(id));
         generalLayout.addView(chips, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
@@ -565,7 +589,14 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                 C_GREEN = VeyraActionLogActivity.COLOR_GREEN, C_PURPLE = VeyraActionLogActivity.COLOR_PURPLE, C_TEAL = VeyraActionLogActivity.COLOR_TEAL;
         VeyraStatsViews.KpiGrid kpis = new VeyraStatsViews.KpiGrid(context);
         if (filterPerson == 0) {
-            kpis.add(String.valueOf(storedTotal), "Messages", "Stored on this device" + (storedTotal > 0 ? "\nYours " + storedMine : ""), C_BLUE);
+            kpis.add(String.valueOf(storedTotal), "Messages", "Stored on this device" + (storedTotal > 0 ? "\nOthers " + (storedTotal - storedMine) + "  ·  yours " + storedMine : ""), C_BLUE);
+            if (storedTotal > 0) {
+                kpis.add(String.valueOf(ms.activeDays), "Active days", String.format(java.util.Locale.US, "%.1f", storedTotal / (float) Math.max(1, ms.activeDays)) + " messages per active day", C_TEAL);
+                int[] all24 = new int[24];
+                for (int h = 0; h < 24; h++) all24[h] = ms.byHourOthers[h] + ms.byHourMine[h];
+                int peak = peak(all24);
+                kpis.add(peak >= 0 ? hour(peak) : "—", "Busiest hour", peak >= 0 ? all24[peak] + " messages in that hour" : null, C_ORANGE);
+            }
         }
         kpis.add(String.valueOf(events), "Events", first > 0 ? "Since " + VeyraActionLogActivity.fullDate(first) : "Nothing logged", C_TEAL);
         kpis.add(String.valueOf(deleted), "Deleted", deletedMine > 0 ? "Yours " + deletedMine : "Messages deleted in the group", C_RED);
@@ -573,11 +604,13 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         kpis.add(String.valueOf(reactionsAdded), "Reactions", reactionsRemoved > 0 ? reactionsRemoved + " taken back" : "None taken back", C_PURPLE);
         kpis.add(String.valueOf(joined), "Joined", "Joined or added", C_GREEN);
         kpis.add(String.valueOf(left + removed), "Left", removed > 0 ? "Removed " + removed + "  ·  left " + left : "Left on their own", C_ORANGE);
+        int net = joined - left - removed;
+        kpis.add((net > 0 ? "+" : "") + net, "Member change", "Joined minus left and removed", net >= 0 ? C_GREEN : C_RED);
         kpis.add(String.valueOf(titles + photos + pins), "Group changes", "Names " + titles + "  ·  photos " + photos + "  ·  pins " + pins, C_BLUE);
         kpis.finish();
         generalLayout.addView(kpis, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
 
-        addEventsChart(context, shown);
+        addCharts(context, shown, ms);
 
         TextView note = new TextView(context);
         note.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
@@ -606,52 +639,233 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         rebuild();
     }
 
-    // Events per day (per week for longer periods, per month beyond half a year), by kind.
-    private void addEventsChart(Context context, ArrayList<VeyraGroupLog.Entry> shown) {
-        if (shown.size() < 2) {
-            return;
+    // Time buckets of a chart: per day up to a month, per week up to half a year, then per month (60 bars at most).
+    private static final class Buckets {
+        int start;
+        int step; // days
+        int count;
+        String[] labels;
+
+        static Buckets from(int startDate) {
+            Buckets b = new Buckets();
+            int now = (int) (System.currentTimeMillis() / 1000L);
+            b.start = (int) VeyraActionStats.dayStart(startDate);
+            int days = Math.max(1, (now - b.start) / 86400 + 1);
+            b.step = days <= 31 ? 1 : days <= 26 * 7 ? 7 : 30;
+            b.count = Math.max(1, (days + b.step - 1) / b.step);
+            if (b.count > 60) {
+                b.step = (days + 59) / 60;
+                b.count = (days + b.step - 1) / b.step;
+            }
+            b.labels = new String[b.count];
+            for (int i = 0; i < b.count; i++) {
+                b.labels[i] = LocaleController.getInstance().getFormatterDayMonth().format((b.start + (long) i * b.step * 86400) * 1000L);
+            }
+            return b;
         }
-        int now = (int) (System.currentTimeMillis() / 1000L);
-        int start = rangePreset != RANGE_ALL ? rangeFrom : shown.get(shown.size() - 1).date;
-        start = (int) VeyraActionStats.dayStart(start);
-        int days = Math.max(1, (now - start) / 86400 + 1);
-        int step = days <= 31 ? 1 : days <= 26 * 7 ? 7 : 30;
-        int buckets = Math.max(1, (days + step - 1) / step);
-        if (buckets > 60) {
-            step = (days + 59) / 60;
-            buckets = (days + step - 1) / step;
+
+        int index(int date) {
+            return Math.min(count - 1, Math.max(0, (date - start) / 86400 / step));
         }
-        String[] labels = new String[buckets];
-        int[] deleted = new int[buckets], edited = new int[buckets], members = new int[buckets], reactions = new int[buckets], group = new int[buckets];
-        for (int i = 0; i < buckets; i++) {
-            labels[i] = LocaleController.getInstance().getFormatterDayMonth().format((start + (long) i * step * 86400) * 1000L);
+
+        String per() {
+            return step == 1 ? "Per day" : step == 7 ? "Per week" : step == 30 ? "Per month" : "Every " + step + " days";
         }
-        for (int i = 0; i < shown.size(); i++) {
-            VeyraGroupLog.Entry e = shown.get(i);
-            int index = Math.min(buckets - 1, Math.max(0, (e.date - start) / 86400 / step));
-            if (VeyraGroupLog.isMessageType(e.type)) {
-                if (e.type == VeyraGroupLog.TYPE_MESSAGE_EDITED) edited[index]++;
-                else deleted[index] += e.type == VeyraGroupLog.TYPE_MESSAGES_DELETED ? Math.max(1, e.extra) : 1;
-            } else if (VeyraGroupLog.isReactionType(e.type)) {
-                reactions[index] += Math.max(1, e.extra);
-            } else if (VeyraGroupLog.isMemberType(e.type)) {
-                members[index]++;
-            } else {
-                group[index]++;
+    }
+
+    private static int peak(int[] values) {
+        int best = -1;
+        int max = 0;
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] > max) {
+                max = values[i];
+                best = i;
             }
         }
-        String[] names = {"Deleted", "Edited", "Reactions", "Members", "Group"};
-        int[] colors = {VeyraActionLogActivity.COLOR_RED, VeyraActionLogActivity.COLOR_ORANGE, VeyraActionLogActivity.COLOR_PURPLE,
-                VeyraActionLogActivity.COLOR_GREEN, VeyraActionLogActivity.COLOR_BLUE};
-        VeyraStatsViews.BarChartView chart = new VeyraStatsViews.BarChartView(context);
-        chart.set(labels, new int[][]{deleted, edited, reactions, members, group}, colors, names, null);
-        LinearLayout box = new LinearLayout(context);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.addView(chart, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        box.addView(VeyraStatsViews.legend(context, names, colors), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
-        String per = step == 1 ? "Per day" : step == 7 ? "Per week" : step == 30 ? "Per month" : "Every " + step + " days";
-        generalLayout.addView(VeyraStatsViews.chartCard(context, "Events", per + "  ·  tap a bar for details", box),
+        return best;
+    }
+
+    private static String hour(int h) {
+        return String.format(java.util.Locale.US, "%02d:00", h);
+    }
+
+    private void addChart(Context context, String title, String subtitle, View chart, String[] legend, int[] colors) {
+        View content = chart;
+        if (legend != null && legend.length > 1) {
+            LinearLayout box = new LinearLayout(context);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.addView(chart, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            box.addView(VeyraStatsViews.legend(context, legend, colors), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+            content = box;
+        }
+        generalLayout.addView(VeyraStatsViews.chartCard(context, title, subtitle, content),
                 LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 12, 12, 0));
+    }
+
+    private void bars(Context context, String title, String subtitle, String[] labels, int[][] series, String[] names, int[] colors) {
+        VeyraStatsViews.BarChartView chart = new VeyraStatsViews.BarChartView(context);
+        chart.set(labels, series, colors, names, null);
+        addChart(context, title, subtitle, chart, names, colors);
+    }
+
+    private static int sum(int[] values) {
+        int n = 0;
+        for (int v : values) n += v;
+        return n;
+    }
+
+    // "[Photo] caption" -> "Photo"; plain text -> "Text".
+    private static String kindOf(String preview) {
+        if (preview != null && preview.startsWith("[")) {
+            int end = preview.indexOf(']');
+            if (end > 1) {
+                String kind = preview.substring(1, end);
+                return kind.startsWith("File: ") ? "File" : kind;
+            }
+        }
+        return "Text";
+    }
+
+    private static <K> ArrayList<Map.Entry<K, int[]>> top(HashMap<K, int[]> counts, int limit) {
+        ArrayList<Map.Entry<K, int[]>> list = new ArrayList<>(counts.entrySet());
+        java.util.Collections.sort(list, (x, y) -> Integer.compare(y.getValue()[0], x.getValue()[0]));
+        return list.size() > limit ? new ArrayList<>(list.subList(0, limit)) : list;
+    }
+
+    // Messages over time, events by kind, members, reactions, time of day, weekly pattern, top reactions and
+    // what kind of messages were deleted.
+    private void addCharts(Context context, ArrayList<VeyraGroupLog.Entry> shown, VeyraGroupLog.MessageStats ms) {
+        int red = VeyraActionLogActivity.COLOR_RED, orange = VeyraActionLogActivity.COLOR_ORANGE, purple = VeyraActionLogActivity.COLOR_PURPLE,
+                green = VeyraActionLogActivity.COLOR_GREEN, blue = VeyraActionLogActivity.COLOR_BLUE, teal = VeyraActionLogActivity.COLOR_TEAL;
+        boolean messages = filterPerson == 0 && ms.total > 0;
+        String[] othersYou = {"Others", "You"};
+        int[] othersYouColors = {blue, green};
+
+        if (messages) {
+            Buckets b = Buckets.from(rangePreset != RANGE_ALL ? rangeFrom : ms.first);
+            int[] others = new int[b.count], mine = new int[b.count];
+            for (int i = 0; i < ms.hours.size(); i++) {
+                int[] h = ms.hours.get(i);
+                int index = b.index(h[0]);
+                others[index] += h[1];
+                mine[index] += h[2];
+            }
+            bars(context, "Messages", b.per() + "  ·  stored on this device", b.labels, new int[][]{others, mine}, othersYou, othersYouColors);
+        }
+
+        if (!shown.isEmpty()) {
+            Buckets b = Buckets.from(rangePreset != RANGE_ALL ? rangeFrom : shown.get(shown.size() - 1).date);
+            int[] deleted = new int[b.count], edited = new int[b.count], members = new int[b.count], reactions = new int[b.count], group = new int[b.count];
+            int[] joined = new int[b.count], left = new int[b.count], removed = new int[b.count];
+            int[] added = new int[b.count], takenBack = new int[b.count];
+            HashMap<String, int[]> reactionCounts = new HashMap<>();
+            HashMap<String, int[]> deletedKinds = new HashMap<>();
+            int[] eventsByHour = new int[24];
+            java.util.Calendar cal = java.util.Calendar.getInstance();
+            for (int i = 0; i < shown.size(); i++) {
+                VeyraGroupLog.Entry e = shown.get(i);
+                int index = b.index(e.date);
+                int n = Math.max(1, e.extra);
+                cal.setTimeInMillis(e.date * 1000L);
+                eventsByHour[cal.get(java.util.Calendar.HOUR_OF_DAY)]++;
+                switch (e.type) {
+                    case VeyraGroupLog.TYPE_MESSAGE_DELETED: {
+                        deleted[index]++;
+                        String kind = kindOf(e.oldValue);
+                        int[] c = deletedKinds.get(kind);
+                        if (c == null) deletedKinds.put(kind, c = new int[1]);
+                        c[0]++;
+                        break;
+                    }
+                    case VeyraGroupLog.TYPE_MESSAGES_DELETED:
+                        deleted[index] += n;
+                        break;
+                    case VeyraGroupLog.TYPE_MESSAGE_EDITED:
+                        edited[index]++;
+                        break;
+                    case VeyraGroupLog.TYPE_REACTION_ADDED: {
+                        reactions[index] += n;
+                        added[index] += n;
+                        String key = VeyraEditHistoryManager.customEmojiId(e.newValue) != 0 ? "Custom" : e.newValue;
+                        if (!TextUtils.isEmpty(key)) {
+                            int[] c = reactionCounts.get(key);
+                            if (c == null) reactionCounts.put(key, c = new int[1]);
+                            c[0] += n;
+                        }
+                        break;
+                    }
+                    case VeyraGroupLog.TYPE_REACTION_REMOVED:
+                        reactions[index] += n;
+                        takenBack[index] += n;
+                        break;
+                    case VeyraGroupLog.TYPE_JOINED:
+                    case VeyraGroupLog.TYPE_ADDED:
+                        members[index]++;
+                        joined[index]++;
+                        break;
+                    case VeyraGroupLog.TYPE_LEFT:
+                        members[index]++;
+                        left[index]++;
+                        break;
+                    case VeyraGroupLog.TYPE_REMOVED:
+                        members[index]++;
+                        removed[index]++;
+                        break;
+                    default:
+                        group[index]++;
+                        break;
+                }
+            }
+            String tap = "  ·  tap a bar for details";
+            bars(context, "Events", b.per() + tap, b.labels, new int[][]{deleted, edited, reactions, members, group},
+                    new String[]{"Deleted", "Edited", "Reactions", "Members", "Group"}, new int[]{red, orange, purple, green, blue});
+            if (sum(deleted) + sum(edited) > 0) {
+                bars(context, "Deleted & edited", b.per(), b.labels, new int[][]{deleted, edited},
+                        new String[]{"Deleted", "Edited"}, new int[]{red, orange});
+            }
+            if (sum(joined) + sum(left) + sum(removed) > 0) {
+                bars(context, "Members", b.per() + "  ·  joined and added, left, removed", b.labels, new int[][]{joined, left, removed},
+                        new String[]{"Joined", "Left", "Removed"}, new int[]{green, orange, red});
+            }
+            if (sum(added) + sum(takenBack) > 0) {
+                bars(context, "Reactions", b.per(), b.labels, new int[][]{added, takenBack},
+                        new String[]{"Added", "Taken back"}, new int[]{purple, red});
+            }
+            if (reactionCounts.size() > 1) {
+                ArrayList<Map.Entry<String, int[]>> list = top(reactionCounts, 10);
+                String[] labels = new String[list.size()];
+                int[] values = new int[list.size()];
+                for (int i = 0; i < list.size(); i++) {
+                    labels[i] = list.get(i).getKey();
+                    values[i] = list.get(i).getValue()[0];
+                }
+                bars(context, "Top reactions", "Most added in this period", labels, new int[][]{values}, new String[]{"Added"}, new int[]{purple});
+            }
+            if (deletedKinds.size() > 1) {
+                ArrayList<Map.Entry<String, int[]>> list = top(deletedKinds, 8);
+                String[] labels = new String[list.size()];
+                int[] values = new int[list.size()];
+                for (int i = 0; i < list.size(); i++) {
+                    labels[i] = list.get(i).getKey();
+                    values[i] = list.get(i).getValue()[0];
+                }
+                bars(context, "What was deleted", "Deleted messages by kind (single deletions)", labels, new int[][]{values}, new String[]{"Deleted"}, new int[]{red});
+            }
+            if (shown.size() >= 5) {
+                String[] hours = new String[24];
+                for (int h = 0; h < 24; h++) hours[h] = hour(h);
+                bars(context, "Events by hour", "When things happen in the group", hours, new int[][]{eventsByHour}, new String[]{"Events"}, new int[]{teal});
+            }
+        }
+
+        if (messages) {
+            String[] hours = new String[24];
+            for (int h = 0; h < 24; h++) hours[h] = hour(h);
+            bars(context, "Time of day", "Messages by hour", hours, new int[][]{ms.byHourOthers, ms.byHourMine}, othersYou, othersYouColors);
+            VeyraStatsViews.HeatmapView heatmap = new VeyraStatsViews.HeatmapView(context);
+            heatmap.set(ms.heat, blue, "messages");
+            addChart(context, "Weekly pattern", "When the group writes: day of week × hour", heatmap, null, null);
+        }
     }
 
     private void showPeriodPicker() {
@@ -766,6 +980,18 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
     // ---- view ----
 
     @Override
+    @Override
+    public ActionBar createActionBar(Context context) {
+        ActionBar bar = super.createActionBar(context);
+        bar.setAddToContainer(false); // VeyraLogHeader puts it over the group's card
+        return bar;
+    }
+
+    @Override
+    public boolean isLightStatusBar() {
+        return gid == 0 ? super.isLightStatusBar() : false; // white icons over the group card's colours
+    }
+
     public View createView(Context context) {
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setAllowOverlayTitle(true);
@@ -838,24 +1064,31 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         other.addSubItem(MENU_SCOPE, R.drawable.msg_settings, "Groups to Log");
         other.addSubItem(MENU_CLEAR_LOG, R.drawable.msg_delete, gid != 0 ? "Clear This Log" : "Clear All Logs");
 
-        FrameLayout frame = new FrameLayout(context);
-        frame.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-        fragmentView = frame;
+        // Laid out like Telegram's profile: one group gets its card under a transparent action bar, the tabs below it.
+        if (gid != 0) {
+            headerCard = new VeyraProfileCard(context, this);
+            long chatId = Math.abs(gid);
+            TLRPC.Chat chat = getMessagesController().getChat(chatId);
+            TLRPC.ChatFull full = getMessagesController().getChatFull(chatId);
+            int members = full != null && full.participants_count > 0 ? full.participants_count : chat != null ? chat.participants_count : 0;
+            headerCard.setChat(currentAccount, chat, chatId, groupNames.get(gid), members);
+        }
+        header = new VeyraLogHeader(context, actionBar, headerCard);
+        fragmentView = header.root;
 
-        tabsCell = new VeyraSettingsBaseActivity.TabsCell(context);
-        tabsCell.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        tabsCell = header.tabs;
         tabsCell.set(VeyraSettingsRow.tabs(
                 new int[]{VeyraGroupLog.GROUP_ALL, VeyraGroupLog.GROUP_ACTIVITY, VeyraGroupLog.GROUP_MESSAGES, VeyraGroupLog.GROUP_REACTIONS},
                 new String[]{"General", "Activity", "Messages", "Reactions"}, currentTab, id -> {
                     currentTab = id;
                     rebuild();
+                    header.resetScroll(isGeneralPage() ? generalScroll : listView);
                 }));
-        frame.addView(tabsCell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP));
 
         emptyView = new EmptyTextProgressView(context);
-        frame.addView(emptyView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
+        header.addPadded(emptyView);
 
-        RecyclerListView listView = new RecyclerListView(context);
+        listView = new RecyclerListView(context);
         listView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
         listView.setVerticalScrollBarEnabled(true);
         listView.setClipToPadding(false);
@@ -886,7 +1119,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             }
             return false;
         });
-        frame.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
+        header.addPage(listView);
 
         // General covers the list and its empty view while it is selected.
         generalScroll = new ScrollView(context);
@@ -897,7 +1130,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         generalLayout.setOrientation(LinearLayout.VERTICAL);
         generalLayout.setPadding(0, AndroidUtilities.dp(12), 0, AndroidUtilities.dp(20));
         generalScroll.addView(generalLayout, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-        frame.addView(generalScroll, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
+        header.addPage(generalScroll);
 
         rebuild();
         return fragmentView;
@@ -1087,6 +1320,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             Paint.FontMetricsInt fm = quoteView.getPaint().getFontMetricsInt();
             titleView.setText(Emoji.replaceEmoji(headline(e), titleView.getPaint().getFontMetricsInt(), false));
             String when = VeyraActionLogActivity.dateTime(e.date);
+            if (VeyraGroupLog.isReactionType(e.type) && e.actor != 0 && e.actor != UserConfig.getInstance(currentAccount).getClientUserId()) {
+                when = when + "  •  ID " + Math.abs(e.actor); // who reacted, also when the name is ambiguous or unknown
+            }
             String group = gid == 0 ? groupNames.get(e.gid) : null;
             timeView.setText(group != null ? group + "  •  " + when : when);
 

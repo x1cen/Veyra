@@ -1001,7 +1001,7 @@ public final class VeyraDatabase {
                                 channelId,
                                 false,
                                 false,
-                                0,
+                                false,
                                 0
                             );
                         }
@@ -1112,7 +1112,7 @@ public final class VeyraDatabase {
                     ArrayList<Integer> mids = subset.valueAt(a);
                     if (mids == null || mids.isEmpty() || removedEmptyDialogs.contains(did)) continue;
                     Long cid = resolvedChannelIds.get(did);
-                    NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.messagesDeleted, mids, cid != null ? cid : 0L, false, false, 0, 0);
+                    NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.messagesDeleted, mids, cid != null ? cid : 0L, false, false, false, 0);
                 }
                 NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_ALL);
                 if (onComplete != null) onComplete.run();

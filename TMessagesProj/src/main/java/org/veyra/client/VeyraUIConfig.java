@@ -18,6 +18,8 @@ public class VeyraUIConfig {
     public static boolean hideKeyboardOnChatScroll = false;
     public static boolean disableVoiceAutoPlay = false;
     public static boolean disableJumpToNextChannel = false;
+    // Swiping right closes the in-app browser on web pages (Telegram's behaviour); off in Veyra.
+    public static boolean browserSwipeToClose = false;
     public static boolean ignoreBlocked = false;
     public static boolean askBeforeCall = true;
     public static int downloadSpeedBoost = 1; // 0 = off, 1 = average, 2 = extreme
@@ -86,6 +88,7 @@ public class VeyraUIConfig {
             hideKeyboardOnChatScroll = prefs.getBoolean("hideKeyboardOnChatScroll", false);
             disableVoiceAutoPlay = prefs.getBoolean("disableVoiceAutoPlay", false);
             disableJumpToNextChannel = prefs.getBoolean("disableJumpToNextChannel", false);
+            browserSwipeToClose = prefs.getBoolean("browserSwipeToClose", false);
             ignoreBlocked = prefs.getBoolean("ignoreBlocked", false);
             askBeforeCall = prefs.getBoolean("askBeforeCall", true);
             confirmBeforeSending = prefs.getBoolean("confirmBeforeSending", true);
@@ -310,6 +313,11 @@ public class VeyraUIConfig {
     public static void toggleDisableVoiceAutoPlay() {
         disableVoiceAutoPlay = !disableVoiceAutoPlay;
         save("disableVoiceAutoPlay", disableVoiceAutoPlay);
+    }
+
+    public static void toggleBrowserSwipeToClose() {
+        browserSwipeToClose = !browserSwipeToClose;
+        save("browserSwipeToClose", browserSwipeToClose);
     }
 
     public static void toggleDisableJumpToNextChannel() {

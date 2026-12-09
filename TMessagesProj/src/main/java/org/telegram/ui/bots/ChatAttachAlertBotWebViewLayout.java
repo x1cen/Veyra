@@ -160,6 +160,8 @@ public class ChatAttachAlertBotWebViewLayout extends ChatAttachAlert.AttachAlert
             bundle.putLong("user_id", botId);
             parentAlert.baseFragment.presentFragment(new ChatActivity(bundle));
             parentAlert.dismiss();
+        } else if (id == org.veyra.client.VeyraBrowser.MENU_COPY_URL) {
+            org.veyra.client.VeyraBrowser.copyUrl(webViewContainer, BulletinFactory.of(parentAlert.getContainer(), resourcesProvider)); // Veyra
         } else if (id == R.id.menu_reload_page) {
             if (webViewContainer.getWebView() != null) {
                 webViewContainer.getWebView().animate().cancel();
@@ -202,6 +204,7 @@ public class ChatAttachAlertBotWebViewLayout extends ChatAttachAlert.AttachAlert
         settingsItem = otherItem.addSubItem(R.id.menu_settings, R.drawable.msg_settings, LocaleController.getString(R.string.BotWebViewSettings));
         settingsItem.setVisibility(View.GONE);
         otherItem.addSubItem(R.id.menu_reload_page, R.drawable.msg_retry, LocaleController.getString(R.string.BotWebViewReloadPage));
+        otherItem.addSubItem(org.veyra.client.VeyraBrowser.MENU_COPY_URL, R.drawable.msg_copy, "Copy URL"); // Veyra: copy the page's address
         addToHomeScreenItem = otherItem.addSubItem(R.id.menu_add_to_home_screen_bot, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
         addToHomeScreenItem.setVisibility(View.GONE);
         otherItem.addSubItem(R.id.menu_tos_bot, R.drawable.menu_intro, LocaleController.getString(R.string.BotWebViewToS));
