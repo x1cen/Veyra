@@ -2243,6 +2243,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	private int convertDataSavingMode(int mode) {
+		if (org.veyra.client.VeyraLightMode.callDataSaving()) return Instance.DATA_SAVING_ALWAYS; // Veyra: Light Mode saves data in calls
 		if (mode != Instance.DATA_SAVING_ROAMING) {
 			return mode;
 		}
