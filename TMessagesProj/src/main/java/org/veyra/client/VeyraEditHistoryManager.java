@@ -505,6 +505,29 @@ public final class VeyraEditHistoryManager {
         return list;
     }
 
+    // Messages of one chat with saved earlier versions: message id -> {versions, last saved (unix seconds)}.
+    // Exact dialog id (a channel's id is negative). Used by a channel's Observation.
+    public static java.util.LinkedHashMap<Integer, int[]> getEditedMessages(int account, long dialogId) {
+        java.util.LinkedHashMap<Integer, int[]> map = new java.util.LinkedHashMap<>();
+        if (!VeyraUIConfig.editHistoryEnabled) {
+            return map;
+        }
+        try {
+            SQLiteDatabase db = getHelper(account).getReadableDatabase();
+            Cursor cursor = db.rawQuery("SELECT message_id, COUNT(*), MAX(logged_at) FROM " + TABLE_NAME + " WHERE dialog_id = ?" + accountClause(account)
+                    + " GROUP BY message_id ORDER BY MAX(logged_at) DESC", withAccount(account, String.valueOf(dialogId)));
+            if (cursor != null) {
+                while (cursor.moveToNext()) {
+                    map.put(cursor.getInt(0), new int[]{cursor.getInt(1), (int) cursor.getLong(2)});
+                }
+                cursor.close();
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return map;
+    }
+
     public static boolean hasHistory(long dialogId, int messageId) {
         return hasHistory(ACCOUNT_ANY, dialogId, messageId);
     }

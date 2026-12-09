@@ -48585,7 +48585,7 @@ public class ChatActivity extends BaseFragment implements
                     break;
                 }
             }
-            items.add(readIndex, "Mark as Read up to Here");
+            items.add(readIndex, "Read up to Here");
             options.add(readIndex, OPTION_VEYRA_READ_UP_TO);
             icons.add(readIndex, R.drawable.msg_markread);
         }

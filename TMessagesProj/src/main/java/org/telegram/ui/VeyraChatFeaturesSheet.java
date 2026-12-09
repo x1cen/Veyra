@@ -21,16 +21,18 @@ import org.veyra.client.VeyraUIConfig;
 import java.util.ArrayList;
 
 // Veyra: "Observation" from the chat's ⋮ menu.
-// - Features: turns each enabled scoped feature on or off for the open chat only (the same per-chat
-//   override Included Chats stores); names match the Veyra settings.
-// - This Chat: Watch This Person. The Action Log and the Group Action Log (which also lead to the chat's
-//   deleted messages) open from the clock icon in the profile, not from here.
+// A person (private or secret chat), a group or a channel opens its Observation screen
+// (VeyraActionLogActivity, VeyraGroupLogActivity, VeyraChannelObservationActivity), whose Settings tab holds
+// the per-chat switches below (VeyraObservationSettings). Other chats (bots, service accounts) get this small
+// sheet with the same switches. Saved Messages has no Observation.
+// The switches turn each enabled scoped feature on or off for this chat only (the same per-chat override
+// Included Chats stores); names match the Veyra settings.
 public final class VeyraChatFeaturesSheet {
 
     private VeyraChatFeaturesSheet() {
     }
 
-    private static final class Item {
+    static final class Item {
         final VeyraScope scope;
         final String title;
 
@@ -40,7 +42,7 @@ public final class VeyraChatFeaturesSheet {
         }
     }
 
-    private static ArrayList<Item> items(int account, long dialogId) {
+    static ArrayList<Item> items(int account, long dialogId) {
         ArrayList<Item> list = new ArrayList<>();
         boolean secret = DialogObject.isEncryptedDialog(dialogId);
         if (VeyraGhost.ghostMode && VeyraGhost.hideRead && (!secret || VeyraGhost.hideSecretRead)) {
@@ -67,10 +69,39 @@ public final class VeyraChatFeaturesSheet {
     }
 
     public static boolean isAvailable(int account, long dialogId) {
-        return dialogId != 0 && (!items(account, dialogId).isEmpty() || hasActionLog(account, dialogId));
+        if (dialogId == 0 || dialogId == org.telegram.messenger.UserConfig.getInstance(account).getClientUserId()) {
+            return false; // Saved Messages
+        }
+        return screen(account, dialogId, null) != null || !items(account, dialogId).isEmpty();
     }
 
-    private static String state(VeyraScope scope, int account, long dialogId) {
+    // The Observation screen of a chat, or null when it has none (bots, service accounts, Saved Messages).
+    static BaseFragment screen(int account, long dialogId, Runnable onChanged) {
+        org.telegram.messenger.MessagesController mc = org.telegram.messenger.MessagesController.getInstance(account);
+        if (DialogObject.isEncryptedDialog(dialogId)) {
+            org.telegram.tgnet.TLRPC.EncryptedChat encrypted = mc.getEncryptedChat(DialogObject.getEncryptedChatId(dialogId));
+            if (encrypted == null || !VeyraActionLogActivity.isAvailable(account, encrypted.user_id, false)) {
+                return null;
+            }
+            return new VeyraActionLogActivity(encrypted.user_id, dialogId, onChanged);
+        }
+        if (dialogId > 0) {
+            if (!VeyraActionLogActivity.isAvailable(account, dialogId, false)) {
+                return null;
+            }
+            return new VeyraActionLogActivity(dialogId, dialogId, onChanged);
+        }
+        org.telegram.tgnet.TLRPC.Chat chat = mc.getChat(-dialogId);
+        if (chat == null) {
+            return null;
+        }
+        if (org.telegram.messenger.ChatObject.isChannelAndNotMegaGroup(chat)) {
+            return new VeyraChannelObservationActivity(-dialogId, onChanged);
+        }
+        return new VeyraGroupLogActivity(dialogId, onChanged);
+    }
+
+    static String state(VeyraScope scope, int account, long dialogId) {
         boolean on = scope.isInScope(account, dialogId, true);
         if (scope.getOverride(account, dialogId) != null) {
             return on ? "On for this chat" : "Off for this chat";
@@ -96,6 +127,14 @@ public final class VeyraChatFeaturesSheet {
             return;
         }
         final int account = fragment.getCurrentAccount();
+        if (dialogId == org.telegram.messenger.UserConfig.getInstance(account).getClientUserId()) {
+            return;
+        }
+        BaseFragment screen = screen(account, dialogId, onChanged);
+        if (screen != null) {
+            fragment.presentFragment(screen);
+            return;
+        }
         final Theme.ResourcesProvider rp = fragment.getResourceProvider();
         ArrayList<Item> list = items(account, dialogId);
         final boolean actionLog = hasActionLog(account, dialogId);
