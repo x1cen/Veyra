@@ -12570,7 +12570,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     nameTextView.setRightDrawable2(getVerifiedCrossfadeDrawable());
                     nameTextViewRightDrawable2ContentDescription = LocaleController.getString(R.string.AccDescrVerified);
                 } else {
-                    nameTextView.setRightDrawable2(org.veyra.client.VeyraDeletedAccounts.profileIcon(user, nameTextView.getPaint().getColor())); // Veyra: mark of a deleted account (null otherwise)
+                    nameTextView.setRightDrawable2(org.veyra.client.VeyraChatBadges.profileIcon(currentAccount, user, getDialogId(), nameTextView.getPaint().getColor())); // Veyra: mark of a deleted account, or a red badge when they deleted the chat for both sides (null otherwise)
                     nameTextViewRightDrawable2ContentDescription = null;
                 }
                 if (user != null && !MessagesController.isSupportUser(user) && DialogObject.getEmojiStatusDocumentId(emojiStatus) != 0) {

@@ -885,17 +885,121 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         int started = r.startedByMe + r.startedByThem;
 
         Summary s = buildSummary();
+        String them = shortName();
+        int replies = r.theirReplies + r.myReplies;
+
+        // Highlights: the period in a few sentences.
+        ArrayList<CharSequence> lines = new ArrayList<>();
+        ArrayList<Integer> lineColors = new ArrayList<>();
+        if (messages > 0) {
+            lines.add(VeyraStatsViews.bold("", count(messages, "message", "messages"), " in " + count(r.activeDays, "active day", "active days")
+                    + (r.conversations > 0 ? ", " + count(r.conversations, "conversation", "conversations") : "") + "."));
+            lineColors.add(COLOR_BLUE);
+            if (r.theirMessages > 0 && r.myMessages > 0) {
+                float ratio = r.theirMessages / (float) r.myMessages;
+                if (ratio >= 1.25f || ratio <= 0.8f) {
+                    boolean theyMore = ratio > 1;
+                    lines.add(VeyraStatsViews.bold(theyMore ? them + " writes " : "You write ",
+                            String.format(java.util.Locale.US, "%.1f×", theyMore ? ratio : 1 / ratio), theyMore ? " as much as you." : " as much as " + them + "."));
+                } else {
+                    lines.add(VeyraStatsViews.bold("You both write about the same: ", percent(r.theirMessages, messages), " " + them + ", " + percent(r.myMessages, messages) + " you."));
+                }
+                lineColors.add(COLOR_TEAL);
+            }
+        }
+        if (r.theirReplyMedian >= 0) {
+            CharSequence line = VeyraStatsViews.bold(them + " usually replies in ", duration(r.theirReplyMedian), "");
+            if (r.myReplyMedian > 0 && r.theirReplyMedian > 0) {
+                float f = r.myReplyMedian / (float) r.theirReplyMedian;
+                if (f >= 1.5f) {
+                    line = new android.text.SpannableStringBuilder(line).append(String.format(java.util.Locale.US, ", %.1f× faster than you.", f));
+                } else if (f <= 0.67f) {
+                    line = new android.text.SpannableStringBuilder(line).append(String.format(java.util.Locale.US, ", you reply %.1f× faster.", 1 / f));
+                } else {
+                    line = new android.text.SpannableStringBuilder(line).append(", about as fast as you.");
+                }
+            } else {
+                line = new android.text.SpannableStringBuilder(line).append(".");
+            }
+            lines.add(line);
+            lineColors.add(COLOR_GREEN);
+        }
+        if (started >= 3) {
+            int share = Math.round(r.startedByThem * 100f / started);
+            lines.add(VeyraStatsViews.bold(share >= 50 ? them + " starts " : "You start ", (share >= 50 ? share : 100 - share) + "%", " of your conversations."));
+            lineColors.add(COLOR_PURPLE);
+        }
+        int peakHour = peak(r.theirByHour);
+        int peakDow = peak(r.theirByDow);
+        if (peakHour >= 0 && r.theirMessages >= 10) {
+            lines.add(VeyraStatsViews.bold(them + " is most active " + (peakDow >= 0 ? "on " + dayNames(true)[peakDow] + ", " : ""), "around " + hour(peakHour), "."));
+            lineColors.add(COLOR_ORANGE);
+        }
+        if (r.firstHalf + r.secondHalf >= 10 && r.totalDays >= 4) {
+            int change = r.firstHalf == 0 ? 100 : Math.round((r.secondHalf - r.firstHalf) * 100f / r.firstHalf);
+            if (Math.abs(change) >= 15) {
+                lines.add(VeyraStatsViews.bold("Chatting is ", (change > 0 ? "up " : "down ") + Math.abs(change) + "%", " in the second half of the period."));
+                lineColors.add(change > 0 ? COLOR_GREEN : COLOR_RED);
+            } else {
+                lines.add(VeyraStatsViews.bold("Chatting is ", "steady", " over the period."));
+                lineColors.add(COLOR_TEAL);
+            }
+        }
+        if (r.longestStreak >= 3) {
+            lines.add(VeyraStatsViews.bold("Longest run: ", count(r.longestStreak, "day", "days"), " in a row" + (r.currentStreak >= 2 ? ", " + r.currentStreak + " now." : ".")));
+            lineColors.add(COLOR_BLUE);
+        }
+        if (deleted > 0) {
+            lines.add(VeyraStatsViews.bold(them + " deleted ", count(deleted, "message", "messages"),
+                    (r.deletedMine > 0 ? " (" + r.deletedMine + " of yours)" : "") + (r.theirMessages > 0 ? ", " + percent(r.deletedTheirs, r.theirMessages + r.deletedTheirs) + " of what they wrote." : ".")));
+            lineColors.add(COLOR_RED);
+        }
+        if (r.theirNight + r.myNight >= 5 && messages > 0 && (r.theirNight + r.myNight) * 100 / messages >= 10) {
+            lines.add(VeyraStatsViews.bold("Night owls: ", percent(r.theirNight + r.myNight, messages), " of messages are sent between 00:00 and 06:00."));
+            lineColors.add(COLOR_PURPLE);
+        }
+        if (r.onlineSessions > 0) {
+            lines.add(VeyraStatsViews.bold("Seen online for ", VeyraActionStats.formatDuration(r.onlineSeconds),
+                    " in " + count(r.onlineSessions, "session", "sessions") + (r.longestSession >= 60 ? "; the longest lasted " + VeyraActionStats.formatDuration(r.longestSession) + "." : ".")));
+            lineColors.add(COLOR_GREEN);
+        }
+        if (!lines.isEmpty()) {
+            statsLayout.addView(VeyraStatsViews.chartCard(context, "Highlights", null, VeyraStatsViews.insights(context, lines, lineColors)),
+                    LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
+        }
+
         VeyraStatsViews.KpiGrid kpis = new VeyraStatsViews.KpiGrid(context);
         kpis.add(String.valueOf(s.total), "Events", s.since > 0 ? "Since " + fullDate(s.since) : "Nothing logged in this period", COLOR_TEAL);
         kpis.add(String.valueOf(messages), "Messages",
                 "Them " + r.theirMessages + "  ·  You " + r.myMessages
                         + (r.activeDays > 0 ? "\n" + String.format(java.util.Locale.US, "%.1f", messages / (float) r.activeDays) + " per active day" : ""), COLOR_BLUE);
-        kpis.add(r.activeDays + " / " + r.totalDays, "Active days", percent(r.activeDays, r.totalDays) + " of the period", COLOR_TEAL);
-        kpis.add(duration(r.theirReplyMedian), "Their reply time", "Typical (median)" + (r.theirReplyAverage >= 0 ? "\nAverage " + duration(r.theirReplyAverage) : ""), COLOR_BLUE);
-        kpis.add(duration(r.myReplyMedian), "Your reply time", "Typical (median)" + (r.myReplyAverage >= 0 ? "\nAverage " + duration(r.myReplyAverage) : ""), COLOR_GREEN);
+        kpis.add(r.activeDays + " / " + r.totalDays, "Active days", percent(r.activeDays, r.totalDays) + " of the period"
+                + (r.longestStreak > 1 ? "\nLongest run " + count(r.longestStreak, "day", "days") : ""), COLOR_TEAL);
+        if (r.conversations > 0) {
+            kpis.add(String.valueOf(r.conversations), "Conversations", String.format(java.util.Locale.US, "%.1f", r.conversationAvgMessages) + " messages each\nAbout "
+                    + VeyraActionStats.formatDuration(r.conversationAvgSeconds) + " long", COLOR_PURPLE);
+        }
+        kpis.add(duration(r.theirReplyMedian), "Their reply time", "Typical (median)" + (r.theirReplyAverage >= 0 ? "\nAverage " + duration(r.theirReplyAverage) : "")
+                + (r.theirReplyP90 >= 0 ? "\n9 of 10 within " + duration(r.theirReplyP90) : ""), COLOR_BLUE);
+        kpis.add(duration(r.myReplyMedian), "Your reply time", "Typical (median)" + (r.myReplyAverage >= 0 ? "\nAverage " + duration(r.myReplyAverage) : "")
+                + (r.myReplyP90 >= 0 ? "\n9 of 10 within " + duration(r.myReplyP90) : ""), COLOR_GREEN);
         kpis.add(percent(r.startedByThem, started), "They start chats", count(started, "conversation", "conversations") + "\nThem " + r.startedByThem + "  ·  You " + r.startedByMe, COLOR_PURPLE);
-        int peakHour = peak(r.theirByHour);
-        kpis.add(peakHour >= 0 ? hour(peakHour) : "—", "Their busiest hour", peakHour >= 0 ? count(r.theirByHour[peakHour], "message", "messages") + " in that hour" : "No messages from them", COLOR_ORANGE);
+        kpis.add(peakHour >= 0 ? hour(peakHour) : "—", "Their busiest hour", peakHour >= 0 ? count(r.theirByHour[peakHour], "message", "messages") + " in that hour"
+                + (peakDow >= 0 ? "\nBusiest weekday: " + dayNames(true)[peakDow] : "") : "No messages from them", COLOR_ORANGE);
+        if (r.busiestDayCount > 0) {
+            kpis.add(String.valueOf(r.busiestDayCount), "Busiest day", fullDate(r.busiestDay), COLOR_ORANGE);
+        }
+        if (r.longestConversationMessages > 1) {
+            kpis.add(String.valueOf(r.longestConversationMessages), "Longest conversation", "messages in " + VeyraActionStats.formatDuration(r.longestConversationSeconds)
+                    + "\n" + fullDate(r.longestConversationDate), COLOR_BLUE);
+        }
+        if (r.theirBurst > 0 || r.myBurst > 0) {
+            kpis.add(String.format(java.util.Locale.US, "%.1f", r.theirBurst), "Messages in a row", "Them, before you answer\nYou: " + String.format(java.util.Locale.US, "%.1f", r.myBurst), COLOR_TEAL);
+        }
+        if (r.lastTheirs > 0) {
+            kpis.add(VeyraActionStats.formatDuration(Math.max(0, (int) (System.currentTimeMillis() / 1000) - r.lastTheirs)).replace("under a minute", "now"),
+                    "Since their last message", dateTime(r.lastTheirs), COLOR_GREEN);
+        }
         kpis.add(String.valueOf(deleted), "Deleted", "Theirs " + r.deletedTheirs + "  ·  Yours " + r.deletedMine, COLOR_RED);
         kpis.add(String.valueOf(r.edits), "Edited", r.theirMessages > 0 ? percent(r.edits, r.theirMessages) + " of their messages" : null, COLOR_ORANGE);
         kpis.add(String.valueOf(r.reactionsAdded), "Reactions", r.reactionsRemoved > 0 ? count(r.reactionsRemoved, "taken back", "taken back") : "None taken back", COLOR_PURPLE);
@@ -911,48 +1015,185 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
         if (r.onlineSessions > 0) {
             kpis.add(VeyraActionStats.formatDuration(r.onlineSeconds), "Online time",
-                    count(r.onlineSessions, "session", "sessions") + "\nAverage " + VeyraActionStats.formatDuration(r.onlineSeconds / r.onlineSessions), COLOR_GREEN);
+                    count(r.onlineSessions, "session", "sessions") + "\nAverage " + VeyraActionStats.formatDuration(r.onlineSeconds / r.onlineSessions)
+                            + (r.longestSession >= 60 ? "\nLongest " + VeyraActionStats.formatDuration(r.longestSession) : ""), COLOR_GREEN);
         }
         kpis.finish();
-        statsLayout.addView(kpis, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
+        statsLayout.addView(kpis, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 12, 12, 0));
 
         String per = r.bucketType == VeyraActionStats.BUCKET_DAY ? "Per day" : r.bucketType == VeyraActionStats.BUCKET_WEEK ? "Per week" : "Per month";
-        String[] meThem = {"Them", "You"};
+        String[] meThem = {them, "You"};
         int[] meThemColors = {COLOR_BLUE, COLOR_GREEN};
+        String tap = "  ·  tap for details";
+
+        // Them vs. you, side by side.
+        if (messages > 0) {
+            ArrayList<String> labels = new ArrayList<>();
+            ArrayList<int[]> pairs = new ArrayList<>();
+            ArrayList<String[]> texts = new ArrayList<>();
+            labels.add("Messages");
+            pairs.add(new int[]{r.theirMessages, r.myMessages});
+            texts.add(null);
+            if (started > 0) {
+                labels.add("Conversations started");
+                pairs.add(new int[]{r.startedByThem, r.startedByMe});
+                texts.add(null);
+            }
+            if (replies > 0) {
+                labels.add("Replies");
+                pairs.add(new int[]{r.theirReplies, r.myReplies});
+                texts.add(null);
+            }
+            if (r.theirReplyMedian > 0 && r.myReplyMedian > 0) {
+                // The faster side gets the larger share.
+                labels.add("Reply speed (median)");
+                pairs.add(new int[]{r.myReplyMedian, r.theirReplyMedian});
+                texts.add(new String[]{duration(r.theirReplyMedian), duration(r.myReplyMedian)});
+            }
+            if (r.theirNight + r.myNight > 0) {
+                labels.add("At night (00–06)");
+                pairs.add(new int[]{r.theirNight, r.myNight});
+                texts.add(null);
+            }
+            if (deleted > 0) {
+                labels.add("Deleted messages");
+                pairs.add(new int[]{r.deletedTheirs, r.deletedMine});
+                texts.add(new String[]{r.deletedTheirs + " theirs", r.deletedMine + " yours"});
+            }
+            int n = labels.size();
+            int[] left = new int[n], right = new int[n];
+            String[] lt = new String[n], rt = new String[n];
+            for (int i = 0; i < n; i++) {
+                left[i] = pairs.get(i)[0];
+                right[i] = pairs.get(i)[1];
+                if (texts.get(i) != null) {
+                    lt[i] = texts.get(i)[0];
+                    rt[i] = texts.get(i)[1];
+                }
+            }
+            VeyraStatsViews.SplitBarsView split = new VeyraStatsViews.SplitBarsView(context);
+            split.set(labels.toArray(new String[0]), left, right, lt, rt, COLOR_BLUE, COLOR_GREEN);
+            addChart(context, them + " vs. you", "Who does more of what", split, meThem, meThemColors);
+        }
 
         if (messages > 0) {
-            VeyraStatsViews.BarChartView chart = new VeyraStatsViews.BarChartView(context);
+            VeyraStatsViews.BarChartView chart = new VeyraStatsViews.BarChartView(context).withAverage();
             chart.set(r.bucketLabels, new int[][]{r.bucketTheirs, r.bucketMine}, meThemColors, meThem, null);
-            addChart(context, "Messages", per + "  ·  tap a bar for details", chart, meThem, meThemColors);
+            addChart(context, "Messages", per + tap, chart, meThem, meThemColors);
+
+            if (r.bucketLabels.length > 2) {
+                int[] cumTheirs = new int[r.bucketTheirs.length], cumMine = new int[r.bucketMine.length];
+                for (int i = 0; i < cumTheirs.length; i++) {
+                    cumTheirs[i] = r.bucketTheirs[i] + (i > 0 ? cumTheirs[i - 1] : 0);
+                    cumMine[i] = r.bucketMine[i] + (i > 0 ? cumMine[i - 1] : 0);
+                }
+                VeyraStatsViews.LineChartView line = new VeyraStatsViews.LineChartView(context).fillAll();
+                line.set(r.bucketLabels, new int[][]{cumTheirs, cumMine}, meThemColors, meThem, null);
+                addChart(context, "Growth", "Messages added up over the period" + tap, line, meThem, meThemColors);
+            }
         }
+
+        // What the log saw, by kind.
+        int[] mix = {deleted, r.edits, r.reactionsAdded + r.reactionsRemoved, s.profile, r.onlineSessions, r.typedNotSent, r.storiesPosted};
+        int mixTotal = 0;
+        for (int v : mix) mixTotal += v;
+        if (mixTotal > 0) {
+            VeyraStatsViews.DonutView donut = new VeyraStatsViews.DonutView(context);
+            donut.set(new String[]{"Deleted", "Edited", "Reactions", "Profile", "Online sessions", "Typed, not sent", "Stories"}, mix,
+                    new int[]{COLOR_RED, COLOR_ORANGE, COLOR_PURPLE, COLOR_BLUE, COLOR_GREEN, 0xFFF2C94C, COLOR_TEAL},
+                    String.valueOf(mixTotal), "events", null);
+            addChart(context, "Activity mix", "What the Action Log recorded" + tap, donut, null, null);
+        }
+
+        if (replies > 0) {
+            VeyraStatsViews.HBarsView speed = new VeyraStatsViews.HBarsView(context);
+            speed.set(VeyraActionStats.REPLY_RANGES, new int[][]{r.theirReplyDist, r.myReplyDist}, meThemColors, null);
+            addChart(context, "Reply speed", "How long replies took (within 6 hours)", speed, meThem, meThemColors);
+        }
+
         if (deleted + r.edits > 0) {
             VeyraStatsViews.BarChartView chart = new VeyraStatsViews.BarChartView(context);
             String[] names = {"Deleted", "Edited"};
             int[] colors = {COLOR_RED, COLOR_ORANGE};
             chart.set(r.bucketLabels, new int[][]{r.bucketDeleted, r.bucketEdits}, colors, names, null);
-            addChart(context, "Deleted & edited", per, chart, names, colors);
+            addChart(context, "Deleted & edited", per + tap, chart, names, colors);
+        }
+        if (r.reactionsAdded + s.profile > 0 && r.bucketLabels.length > 1) {
+            VeyraStatsViews.LineChartView line = new VeyraStatsViews.LineChartView(context).fillAll();
+            String[] names = {"Reactions", "Profile changes"};
+            int[] colors = {COLOR_PURPLE, COLOR_BLUE};
+            line.set(r.bucketLabels, new int[][]{r.bucketReactions, r.bucketProfile}, colors, names, null);
+            addChart(context, "Reactions & profile", per + tap, line, names, colors);
         }
         if (r.onlineSessions > 0) {
-            VeyraStatsViews.BarChartView chart = new VeyraStatsViews.BarChartView(context);
-            chart.set(r.bucketLabels, new int[][]{r.bucketOnlineMinutes}, new int[]{COLOR_GREEN}, new String[]{"Online"},
-                    minutes -> VeyraActionStats.formatDuration(minutes * 60).replace("under a minute", "0"));
-            addChart(context, "Online time", per, chart, null, null);
+            VeyraStatsViews.ValueFormatter minutes = m -> VeyraActionStats.formatDuration(m * 60).replace("under a minute", "0");
+            if (r.bucketLabels.length > 1) {
+                VeyraStatsViews.LineChartView line = new VeyraStatsViews.LineChartView(context);
+                line.set(r.bucketLabels, new int[][]{r.bucketOnlineMinutes}, new int[]{COLOR_GREEN}, new String[]{"Online"}, minutes);
+                addChart(context, "Online time", per + tap, line, null, null);
+            }
+            VeyraStatsViews.BarChartView byHour = new VeyraStatsViews.BarChartView(context);
+            byHour.set(hours(), new int[][]{r.onlineByHour}, new int[]{COLOR_GREEN}, new String[]{"Online"}, minutes);
+            addChart(context, "When they are online", "Online time by hour of the day" + tap, byHour, null, null);
         }
         if (messages > 0) {
-            String[] hours = new String[24];
-            for (int i = 0; i < 24; i++) {
-                hours[i] = hour(i);
-            }
             VeyraStatsViews.BarChartView chart = new VeyraStatsViews.BarChartView(context);
-            chart.set(hours, new int[][]{r.theirByHour, r.myByHour}, meThemColors, meThem, null);
-            addChart(context, "Time of day", "Messages by hour", chart, meThem, meThemColors);
+            chart.set(hours(), new int[][]{r.theirByHour, r.myByHour}, meThemColors, meThem, null);
+            addChart(context, "Time of day", "Messages by hour" + tap, chart, meThem, meThemColors);
+
+            VeyraStatsViews.BarChartView week = new VeyraStatsViews.BarChartView(context);
+            week.set(dayNames(false), new int[][]{r.theirByDow, r.myByDow}, meThemColors, meThem, null);
+            addChart(context, "Day of the week", "Messages by weekday" + tap, week, meThem, meThemColors);
         }
         if (r.theirMessages > 0) {
             VeyraStatsViews.HeatmapView heatmap = new VeyraStatsViews.HeatmapView(context);
             heatmap.set(r.theirHeat, COLOR_BLUE, "messages");
             addChart(context, "Weekly pattern", "When they write: day of week × hour", heatmap, null, null);
         }
+        if (!r.reactions.isEmpty()) {
+            ArrayList<java.util.Map.Entry<String, Integer>> list = new ArrayList<>(r.reactions.entrySet());
+            java.util.Collections.sort(list, (x, y) -> Integer.compare(y.getValue(), x.getValue()));
+            int n = Math.min(8, list.size());
+            String[] labels = new String[n];
+            int[] values = new int[n];
+            for (int i = 0; i < n; i++) {
+                labels[i] = list.get(i).getKey();
+                values[i] = list.get(i).getValue();
+            }
+            VeyraStatsViews.HBarsView top = new VeyraStatsViews.HBarsView(context);
+            top.set(labels, new int[][]{values}, new int[]{COLOR_PURPLE}, null);
+            addChart(context, "Their reactions", "Most used in this period", top, null, null);
+        }
         addStatsFootnote(context);
+    }
+
+    // First name of the person, for chart legends and sentences.
+    private String shortName() {
+        TLRPC.User u = user();
+        String name = u != null ? UserObject.getFirstName(u) : null;
+        if (TextUtils.isEmpty(name)) name = userName();
+        if (TextUtils.isEmpty(name)) return "Them";
+        return name.length() > 16 ? name.substring(0, 15) + "…" : name;
+    }
+
+    private static String[] hours() {
+        String[] hours = new String[24];
+        for (int i = 0; i < 24; i++) {
+            hours[i] = hour(i);
+        }
+        return hours;
+    }
+
+    // Short weekday names, starting with the first day of the week in this locale.
+    static String[] dayNames(boolean full) {
+        String[] names = new String[7];
+        Calendar c = Calendar.getInstance();
+        int first = c.getFirstDayOfWeek();
+        for (int i = 0; i < 7; i++) {
+            c.set(Calendar.DAY_OF_WEEK, (first - 1 + i) % 7 + 1);
+            names[i] = (full ? LocaleController.getInstance().getFormatterWeekLong() : LocaleController.getInstance().getFormatterWeek()).format(c.getTimeInMillis());
+        }
+        return names;
     }
 
     private void addChart(Context context, String title, String subtitle, View chart, String[] legend, int[] colors) {
@@ -982,7 +1223,6 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
     // ---- screen ----
 
-    @Override
     @Override
     public ActionBar createActionBar(Context context) {
         ActionBar bar = super.createActionBar(context);
