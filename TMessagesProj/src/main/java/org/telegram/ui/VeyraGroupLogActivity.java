@@ -980,7 +980,6 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
     // ---- view ----
 
     @Override
-    @Override
     public ActionBar createActionBar(Context context) {
         ActionBar bar = super.createActionBar(context);
         bar.setAddToContainer(false); // VeyraLogHeader puts it over the group's card

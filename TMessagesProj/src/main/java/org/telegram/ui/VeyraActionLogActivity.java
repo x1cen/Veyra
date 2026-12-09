@@ -983,7 +983,6 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     // ---- screen ----
 
     @Override
-    @Override
     public ActionBar createActionBar(Context context) {
         ActionBar bar = super.createActionBar(context);
         bar.setAddToContainer(false); // VeyraLogHeader puts it over the profile card
