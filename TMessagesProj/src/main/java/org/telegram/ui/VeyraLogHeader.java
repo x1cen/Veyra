@@ -32,8 +32,8 @@ import java.util.ArrayList;
 // out like Telegram's profile screen. The profile card sits at the top in the peer's colours, under a
 // transparent action bar; the tabs come right below it on a sheet with rounded top corners and a
 // frosted-glass background (the pages scroll under it). While a page scrolls, the card slides up as in
-// Telegram's profile: the photo shrinks into the action bar next to the back button, the name and status
-// become its title, the rest fades, and the tabs stay pinned below the bar. Pages always scroll far enough
+// Telegram's profile: the photo rises and shrinks into the top of the screen and melts away (Telegram's
+// ProfileGooeyView), the name and status stay centred in the action bar, the rest fades, and the tabs stay pinned below the bar. Pages always scroll far enough
 // for the tabs to stick (bottom padding), and the screen is told when they do (setOnStuckChanged: search and
 // calendar only show then). Without a card (the log of every group) the action bar keeps its usual look and
 // the blurred tabs sit right under it.
@@ -70,6 +70,7 @@ public class VeyraLogHeader {
     private int headerHeight = -1;
     private final ArrayList<Integer> basePadding = new ArrayList<>();
     private boolean stuck;
+    private int syncTries;
     private boolean searching;
     private java.util.function.Consumer<Boolean> onStuckChanged;
 
@@ -109,6 +110,8 @@ public class VeyraLogHeader {
 
         if (card != null) {
             root.addView(card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
+            // The photo's own layer, over the whole screen from its top, so it can rise into the top edge.
+            root.addView(card.getAvatarLayer(), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP));
         }
 
         tabsBar = new FrameLayout(context);
@@ -262,7 +265,15 @@ public class VeyraLogHeader {
             return;
         }
         activePage = page;
+        syncTries = 3;
         int c = Math.min(collapse, maxCollapse());
+        // Room to scroll that far before the page's own bottom padding is known (see updateBottomPadding):
+        // without it a short list can't reach the header's position, and the list's layout pushes its items
+        // down to the middle of the screen until the user scrolls.
+        int visible = root.getMeasuredHeight() - barHeight() - AndroidUtilities.dp(TABS_HEIGHT);
+        if (card != null && visible > 0 && page.getPaddingBottom() < visible) {
+            page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), visible);
+        }
         if (page instanceof RecyclerView && ((RecyclerView) page).getLayoutManager() instanceof LinearLayoutManager) {
             ((LinearLayoutManager) ((RecyclerView) page).getLayoutManager()).scrollToPositionWithOffset(0, -c);
         } else if (page instanceof ScrollView) {
@@ -277,12 +288,16 @@ public class VeyraLogHeader {
     }
 
     private void onPageScrolled(View page, int dx, int dy) {
-        if (blur != null && (dx != 0 || dy != 0)) {
+        if (dx == 0 && dy == 0) {
+            return; // a layout pass, not a scroll: the header keeps its state, updateBottomPadding re-syncs the page
+        }
+        if (blur != null) {
             blur.onScrolled(dx, dy);
         }
         if (page != activePage || page.getVisibility() != View.VISIBLE) {
             return;
         }
+        syncTries = 0;
         collapse = Math.max(0, offsetOf(page));
         updatePositions();
         root.invalidate();
@@ -356,7 +371,7 @@ public class VeyraLogHeader {
         card.setTranslationY(-c);
         int statusBar = actionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0;
         int menuWidth = actionBar.menu != null ? actionBar.menu.getMeasuredWidth() : AndroidUtilities.dp(48);
-        card.setCollapse(progress, c, statusBar, bar - statusBar, root.getMeasuredWidth() - menuWidth - AndroidUtilities.dp(8), searching);
+        card.setCollapse(progress, c, statusBar, bar - statusBar, AndroidUtilities.dp(64), root.getMeasuredWidth() - menuWidth - AndroidUtilities.dp(8), searching);
         tabsBar.setTranslationY(Math.max(bar, card.getMeasuredHeight() - AndroidUtilities.dp(OVERLAP) - c));
         if (actionBar.getTitleTextView() != null) {
             actionBar.getTitleTextView().setAlpha(0f);
@@ -404,7 +419,38 @@ public class VeyraLogHeader {
             int padding = Math.max(basePadding.get(i), visible - content);
             if (Math.abs(page.getPaddingBottom() - padding) > 1) {
                 page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), padding);
+                if (page == activePage) {
+                    syncTries = Math.max(syncTries, 2); // its content changed: keep it where the header is
+                }
             }
+        }
+        syncActivePage();
+    }
+
+    // After a tab switch or new content, the shown page is scrolled to where the header is (a few tries, as
+    // its padding may still change); a scroll by the user ends it.
+    private void syncActivePage() {
+        View page = activePage;
+        if (page == null || syncTries <= 0 || page.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        int max = maxCollapse();
+        int c = Math.min(collapse, max);
+        int offset = Math.min(offsetOf(page), max);
+        if (Math.abs(offset - c) <= 1) {
+            syncTries = 0;
+            return;
+        }
+        if (page instanceof RecyclerView) {
+            RecyclerView rv = (RecyclerView) page;
+            if (rv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE || !(rv.getLayoutManager() instanceof LinearLayoutManager)) {
+                return;
+            }
+            syncTries--;
+            ((LinearLayoutManager) rv.getLayoutManager()).scrollToPositionWithOffset(0, -c);
+        } else if (page instanceof ScrollView) {
+            syncTries--;
+            page.post(() -> ((ScrollView) page).scrollTo(0, c));
         }
     }
 
