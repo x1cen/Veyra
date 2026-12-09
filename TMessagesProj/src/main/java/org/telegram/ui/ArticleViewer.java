@@ -1222,7 +1222,8 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
                     int dy = Math.abs((int) event.getY() - startedTrackingY);
                     tracker.addMovement(event);
                     lastWebviewAllowedScroll = pages[0] == null || !pages[0].isWeb() || pages[0].swipeContainer.allowingScroll(true) && !pages[0].swipeContainer.isScrolling;
-                    if ((sheet == null || !sheet.nestedVerticalScroll) && maybeStartTracking && !startedTracking && dx >= AndroidUtilities.getPixelsInCM(0.4f, true) && Math.abs(dx) / 3 > dy && lastWebviewAllowedScroll) {
+                    if ((sheet == null || !sheet.nestedVerticalScroll) && maybeStartTracking && !startedTracking && dx >= AndroidUtilities.getPixelsInCM(0.4f, true) && Math.abs(dx) / 3 > dy && lastWebviewAllowedScroll
+                            && org.veyra.client.VeyraBrowser.allowSwipeBack(pages[0] != null && pages[0].isWeb())) { // Veyra: no swipe-to-close on web pages unless turned on
                         prepareForMoving(event);
                     } else if (startedTracking) {
                         pressedLinkOwnerLayout = null;
@@ -1243,7 +1244,8 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
                     tracker.computeCurrentVelocity(1000);
                     float velX = tracker.getXVelocity();
                     float velY = tracker.getYVelocity();
-                    if ((sheet == null || !sheet.nestedVerticalScroll) && !startedTracking && velX >= 3500 && velX > Math.abs(velY)) {
+                    if ((sheet == null || !sheet.nestedVerticalScroll) && !startedTracking && velX >= 3500 && velX > Math.abs(velY)
+                            && org.veyra.client.VeyraBrowser.allowSwipeBack(pages[0] != null && pages[0].isWeb())) { // Veyra: no fling-to-close on web pages either
                         prepareForMoving(event);
                     }
                     if (startedTracking) {

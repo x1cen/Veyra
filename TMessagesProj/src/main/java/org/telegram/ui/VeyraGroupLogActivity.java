@@ -113,6 +113,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
     private EmptyTextProgressView emptyView;
     private VeyraSettingsBaseActivity.TabsCell tabsCell;
     private ScrollView generalScroll;
+    private RecyclerListView listView;
+    private VeyraLogHeader header;
+    private VeyraProfileCard headerCard;
     private LinearLayout generalLayout;
     private int generalGeneration;
     private org.telegram.ui.ActionBar.ActionBarMenuSubItem logThisItem;
@@ -388,6 +391,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         if (generalScroll != null) {
             generalScroll.setVisibility(general ? View.VISIBLE : View.GONE);
         }
+        if (header != null) {
+            header.setActivePage(general ? generalScroll : listView);
+        }
         if (general) {
             renderGeneral();
         }
@@ -540,11 +546,13 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             TLRPC.Chat chat = getMessagesController().getChat(chatId);
             TLRPC.ChatFull full = getMessagesController().getChatFull(chatId);
             int members = full != null && full.participants_count > 0 ? full.participants_count : chat != null ? chat.participants_count : 0;
-            VeyraProfileCard card = new VeyraProfileCard(context, this);
-            card.setChat(currentAccount, chat, chatId, groupNames.get(gid), members);
-            card.setStats(new String[]{String.valueOf(storedTotal), String.valueOf(events), String.valueOf(deleted), (joined - left - removed > 0 ? "+" : "") + (joined - left - removed)},
-                    new String[]{"Messages", "Events", "Deleted", "Members"});
-            generalLayout.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 4, 12, 4));
+            if (headerCard != null) {
+                // The screen's header card shows this period's numbers.
+                headerCard.setChat(currentAccount, chat, chatId, groupNames.get(gid), members);
+                headerCard.setStats(new String[]{String.valueOf(storedTotal), String.valueOf(events), String.valueOf(deleted), (joined - left - removed > 0 ? "+" : "") + (joined - left - removed)},
+                        new String[]{"Messages", "Events", "Deleted", "Members"});
+                header.onCardChanged();
+            }
         }
 
         VeyraStatsViews.ChipsRow chips = new VeyraStatsViews.ChipsRow(context);
@@ -972,6 +980,18 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
     // ---- view ----
 
     @Override
+    @Override
+    public ActionBar createActionBar(Context context) {
+        ActionBar bar = super.createActionBar(context);
+        bar.setAddToContainer(false); // VeyraLogHeader puts it over the group's card
+        return bar;
+    }
+
+    @Override
+    public boolean isLightStatusBar() {
+        return gid == 0 ? super.isLightStatusBar() : false; // white icons over the group card's colours
+    }
+
     public View createView(Context context) {
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setAllowOverlayTitle(true);
@@ -1044,24 +1064,31 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         other.addSubItem(MENU_SCOPE, R.drawable.msg_settings, "Groups to Log");
         other.addSubItem(MENU_CLEAR_LOG, R.drawable.msg_delete, gid != 0 ? "Clear This Log" : "Clear All Logs");
 
-        FrameLayout frame = new FrameLayout(context);
-        frame.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-        fragmentView = frame;
+        // Laid out like Telegram's profile: one group gets its card under a transparent action bar, the tabs below it.
+        if (gid != 0) {
+            headerCard = new VeyraProfileCard(context, this);
+            long chatId = Math.abs(gid);
+            TLRPC.Chat chat = getMessagesController().getChat(chatId);
+            TLRPC.ChatFull full = getMessagesController().getChatFull(chatId);
+            int members = full != null && full.participants_count > 0 ? full.participants_count : chat != null ? chat.participants_count : 0;
+            headerCard.setChat(currentAccount, chat, chatId, groupNames.get(gid), members);
+        }
+        header = new VeyraLogHeader(context, actionBar, headerCard);
+        fragmentView = header.root;
 
-        tabsCell = new VeyraSettingsBaseActivity.TabsCell(context);
-        tabsCell.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        tabsCell = header.tabs;
         tabsCell.set(VeyraSettingsRow.tabs(
                 new int[]{VeyraGroupLog.GROUP_ALL, VeyraGroupLog.GROUP_ACTIVITY, VeyraGroupLog.GROUP_MESSAGES, VeyraGroupLog.GROUP_REACTIONS},
                 new String[]{"General", "Activity", "Messages", "Reactions"}, currentTab, id -> {
                     currentTab = id;
                     rebuild();
+                    header.resetScroll(isGeneralPage() ? generalScroll : listView);
                 }));
-        frame.addView(tabsCell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP));
 
         emptyView = new EmptyTextProgressView(context);
-        frame.addView(emptyView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
+        header.addPadded(emptyView);
 
-        RecyclerListView listView = new RecyclerListView(context);
+        listView = new RecyclerListView(context);
         listView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
         listView.setVerticalScrollBarEnabled(true);
         listView.setClipToPadding(false);
@@ -1092,7 +1119,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             }
             return false;
         });
-        frame.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
+        header.addPage(listView);
 
         // General covers the list and its empty view while it is selected.
         generalScroll = new ScrollView(context);
@@ -1103,7 +1130,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         generalLayout.setOrientation(LinearLayout.VERTICAL);
         generalLayout.setPadding(0, AndroidUtilities.dp(12), 0, AndroidUtilities.dp(20));
         generalScroll.addView(generalLayout, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-        frame.addView(generalScroll, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
+        header.addPage(generalScroll);
 
         rebuild();
         return fragmentView;

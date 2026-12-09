@@ -40,6 +40,7 @@ import org.telegram.ui.Components.TypefaceSpan;
 // Telegram's profile header: the peer's profile colours as a radial gradient (the collectible gift's colours
 // when it wears one, otherwise its avatar colour), a large avatar, the name, status and the user id, and a
 // strip of numbers for the chosen period. The id, username and phone chips copy themselves when tapped.
+// Both logs use it as their screen header (setHeaderMode, see VeyraLogHeader).
 public class VeyraProfileCard extends FrameLayout {
 
     private final BaseFragment fragment;
@@ -56,6 +57,9 @@ public class VeyraProfileCard extends FrameLayout {
     private int color2 = 0xFF3A6A9E;
     private int shaderWidth;
     private int shaderHeight;
+    // Header mode: full width, square, under a transparent action bar (topInset = its height).
+    private boolean header;
+    private int topInset;
 
     public VeyraProfileCard(Context context, BaseFragment fragment) {
         super(context);
@@ -234,6 +238,33 @@ public class VeyraProfileCard extends FrameLayout {
         invalidate();
     }
 
+    // Turns the card into a screen header: full width, no rounded corners, its content below the action bar
+    // (topInset) and above the tab sheet that overlaps its bottom by bottomOverlap.
+    public void setHeaderMode(int topInset, int bottomOverlap) {
+        if (header && this.topInset == topInset) {
+            return;
+        }
+        header = true;
+        this.topInset = topInset;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) content.getLayoutParams();
+        lp.topMargin = topInset + AndroidUtilities.dp(4);
+        lp.bottomMargin = bottomOverlap + AndroidUtilities.dp(14);
+        content.setLayoutParams(lp);
+        shaderWidth = 0;
+        invalidate();
+    }
+
+    // The colour the action bar takes once the card has slid away under it.
+    public int getBarColor() {
+        return ColorUtils.blendARGB(color1, color2, 0.55f);
+    }
+
+    // Fades the avatar, name, chips and numbers while the card slides under the action bar.
+    public void setContentAlpha(float alpha) {
+        content.setAlpha(alpha);
+        content.setVisibility(alpha <= 0.01f ? INVISIBLE : VISIBLE);
+    }
+
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
@@ -247,10 +278,14 @@ public class VeyraProfileCard extends FrameLayout {
             shaderWidth = w;
             shaderHeight = h;
             // Lighter behind the avatar, darker towards the edges, as Telegram's profile header.
-            float cy = AndroidUtilities.dp(22 + 47);
+            float cy = (header ? topInset + AndroidUtilities.dp(4) : AndroidUtilities.dp(22)) + AndroidUtilities.dp(47);
             bgPaint.setShader(new RadialGradient(w / 2f, cy, Math.max(w, h) * 0.75f, new int[]{color1, color2}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));
         }
         rect.set(0, 0, w, h);
+        if (header) {
+            canvas.drawRect(rect, bgPaint);
+            return;
+        }
         float r = AndroidUtilities.dp(18);
         canvas.drawRoundRect(rect, r, r, bgPaint);
     }
