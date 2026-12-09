@@ -15,7 +15,8 @@ import java.util.concurrent.ConcurrentHashMap;
 // with the messages already on this device, read-only (VeyraUIConfig.keepRemovedChats). Telegram deletes
 // such a dialog in three places, each with a one-line hook:
 //   MessagesController.processUpdateArray, TL_updateChannel / TL_updateChat (keepOnRemoval);
-//   ChatActivity, the "channel is private" alert that deletes the chat when closed (isKept);
+//   ChatActivity, the "channel is private" alert that deletes the chat when closed (keepOnCantLoad: also
+//     keeps chats the server refuses although no update said you were removed; onAccessible ends that);
 //   MessagesStorage.resetDialogs, which drops local dialogs the server no longer lists (isKept).
 // Leaving a chat yourself still deletes it as usual. Deleting the chat yourself, or joining it again,
 // forgets it. Stored in SharedPreferences "veyra_removed_chats" (key "<account>_<dialogId>", value =
@@ -83,14 +84,20 @@ public final class VeyraRemovedChats {
         return true;
     }
 
-    // A dialog kept by keepOnRemoval that you haven't joined again.
+    // A dialog kept by keepOnRemoval or keepOnCantLoad that you haven't joined again.
     public static boolean isKept(int account, long dialogId) {
         if (dialogId >= 0 || !VeyraUIConfig.keepRemovedChats) {
             return false;
         }
         ensureLoaded();
-        if (kept.isEmpty() || !kept.containsKey(key(account, dialogId))) {
+        Integer v = kept.isEmpty() ? null : kept.get(key(account, dialogId));
+        if (v == null) {
             return false;
+        }
+        if (v < 0) {
+            // kept because the server refused it: the local copy may still say you're in it,
+            // so only a successful load (onAccessible) ends it
+            return true;
         }
         TLRPC.Chat chat = null;
         try {
@@ -104,11 +111,49 @@ public final class VeyraRemovedChats {
         return true;
     }
 
+    // ChatActivity (chatInfoCantLoad): the server refused the chat (private now, banned, no longer available)
+    // while it is still in the chat list, typically because it was deleted or you were removed while the app
+    // was closed, so no update said so. Telegram shows an alert that deletes the chat when closed, again on
+    // every open. True = keep it (no alert). Stored with a negative time, see isKept. reason 3 is a preview of
+    // a private channel you never joined: not a removal.
+    public static boolean keepOnCantLoad(MessagesController mc, int account, TLRPC.Chat chat, int reason) {
+        if (!VeyraUIConfig.keepRemovedChats || chat == null || reason == 3) {
+            return false;
+        }
+        long did = -chat.id;
+        ensureLoaded();
+        String k = key(account, did);
+        Integer v = kept.get(k);
+        if (v != null && (v < 0 || ChatObject.isNotInChat(chat))) {
+            return true;
+        }
+        if (mc != null && mc.dialogs_dict.get(did) == null) {
+            return false;
+        }
+        int now = (int) (System.currentTimeMillis() / 1000);
+        kept.put(k, -now);
+        prefs().edit().putInt(k, -now).apply();
+        return true;
+    }
+
+    // MessagesController.loadFullChat succeeded from the server: the chat is reachable again (joined again,
+    // unbanned), so a chat kept by keepOnCantLoad is a normal chat again.
+    public static void onAccessible(int account, long dialogId) {
+        ensureLoaded();
+        if (kept.isEmpty()) {
+            return;
+        }
+        Integer v = kept.get(key(account, dialogId));
+        if (v != null && v < 0) {
+            forget(account, dialogId);
+        }
+    }
+
     // When it was kept (unix seconds), 0 if it isn't.
     public static int keptSince(int account, long dialogId) {
         ensureLoaded();
         Integer v = kept.get(key(account, dialogId));
-        return v != null ? v : 0;
+        return v != null ? Math.abs(v) : 0;
     }
 
     // MessagesStorage.deleteDialog (you deleted the chat) or joined again.

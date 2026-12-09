@@ -20416,7 +20416,7 @@ public class ChatActivity extends BaseFragment implements
                     if (!messageObject.canDeleteMessage(chatMode == MODE_SCHEDULED, currentChat)) {
                         cantDeleteMessagesCount--;
                     }
-                    if (chatMode == MODE_SCHEDULED) {
+                    if (chatMode == MODE_SCHEDULED || !org.veyra.client.VeyraForwarder.canForward(currentAccount, messageObject)) { // Veyra: protected chats: only what the re-send can rebuild
                         cantForwardMessagesCount--;
                     } else {
                         canForwardMessagesCount--;
@@ -20452,7 +20452,7 @@ public class ChatActivity extends BaseFragment implements
                     if (!messageObject.canDeleteMessage(chatMode == MODE_SCHEDULED, currentChat)) {
                         cantDeleteMessagesCount++;
                     }
-                    if (chatMode == MODE_SCHEDULED) {
+                    if (chatMode == MODE_SCHEDULED || !org.veyra.client.VeyraForwarder.canForward(currentAccount, messageObject)) { // Veyra: protected chats: only what the re-send can rebuild
                         cantForwardMessagesCount++;
                     } else {
                         canForwardMessagesCount++;
@@ -20491,15 +20491,15 @@ public class ChatActivity extends BaseFragment implements
                     forwardButtonAnimation = new AnimatorSet();
                     ArrayList<Animator> animators = new ArrayList<>();
                     if (forwardItem != null) {
-                        forwardItem.setEnabled(true);
-                        animators.add(ObjectAnimator.ofFloat(forwardItem, View.ALPHA, 1.0f));
+                        forwardItem.setEnabled(cantForwardMessagesCount == 0); // Veyra: disabled while a selected message can't be forwarded or re-sent
+                        animators.add(ObjectAnimator.ofFloat(forwardItem, View.ALPHA, cantForwardMessagesCount == 0 ? 1.0f : 0.5f));
 
                         if (forwardItem.getBackground() == null) {
                             ThemeBind.selectorBackground(forwardItem, Theme.createSelectorDrawable(getThemedColor(Theme.key_actionBarActionModeDefaultSelector), 5), null, ThemeBind.of(Theme.key_actionBarActionModeDefaultSelector), getResourceProvider());
                         }
                     }
                     if (actionsButtonsLayout != null) {
-                        actionsButtonsLayout.setForwardButtonEnabled(true, true);
+                        actionsButtonsLayout.setForwardButtonEnabled(cantForwardMessagesCount == 0, true);
                     }
                     forwardButtonAnimation.playTogether(animators);
                     forwardButtonAnimation.setDuration(100);
@@ -20512,14 +20512,14 @@ public class ChatActivity extends BaseFragment implements
                     forwardButtonAnimation.start();
                 } else {
                     if (forwardItem != null) {
-                        forwardItem.setEnabled(true);
-                        forwardItem.setAlpha(1.0f);
+                        forwardItem.setEnabled(cantForwardMessagesCount == 0); // Veyra: disabled while a selected message can't be forwarded or re-sent
+                        forwardItem.setAlpha(cantForwardMessagesCount == 0 ? 1.0f : 0.5f);
                         if (forwardItem.getBackground() == null) {
                             ThemeBind.selectorBackground(forwardItem, Theme.createSelectorDrawable(getThemedColor(Theme.key_actionBarActionModeDefaultSelector), 3), null, ThemeBind.of(Theme.key_actionBarActionModeDefaultSelector), getResourceProvider());
                         }
                     }
                     if (actionsButtonsLayout != null) {
-                        actionsButtonsLayout.setForwardButtonEnabled(true, false);
+                        actionsButtonsLayout.setForwardButtonEnabled(cantForwardMessagesCount == 0, false);
                     }
                 }
                 if (saveItem != null) {
@@ -24110,8 +24110,8 @@ public class ChatActivity extends BaseFragment implements
             }
         } else if (id == NotificationCenter.chatInfoCantLoad) {
             long chatId = (Long) args[0];
-            if (currentChat != null && currentChat.id == chatId && org.veyra.client.VeyraRemovedChats.isKept(currentAccount, -chatId)) {
-                // Veyra: a chat you were removed from is kept read-only; the alert would delete it when closed
+            if (currentChat != null && currentChat.id == chatId && org.veyra.client.VeyraRemovedChats.keepOnCantLoad(getMessagesController(), currentAccount, currentChat, (Integer) args[1])) {
+                // Veyra: a chat you were removed from (or that is gone) is kept read-only; the alert would delete it when closed, on every open
                 loading = false;
                 showProgressView(false);
                 if (chatAdapter != null) {
@@ -48378,7 +48378,8 @@ public class ChatActivity extends BaseFragment implements
                     && !selectedObject.isWallpaperAction()
                     && !message.isExpiredStory()
                     && message.type != MessageObject.TYPE_STORY_MENTION
-                    && message.type != MessageObject.TYPE_GIFT_STARS;
+                    && message.type != MessageObject.TYPE_GIFT_STARS
+                    && org.veyra.client.VeyraForwarder.canForward(currentAccount, selectedObject); // Veyra: protected chats: only what the re-send can rebuild
                 if (canForward) {
                     items.add(LocaleController.getString(R.string.Forward));
                     options.add(OPTION_FORWARD);

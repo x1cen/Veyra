@@ -687,6 +687,7 @@ public class DownloadController extends BaseController implements NotificationCe
 
     private int canDownloadMediaInternal(MessageObject message) {
         if (message == null || message.messageOwner == null) return 0;
+        if (org.veyra.client.VeyraMediaFailures.skipAutoDownload(currentAccount, message.messageOwner)) return 0; // Veyra: Telegram no longer serves it, don't retry
         if (message.messageOwner.media instanceof TLRPC.TL_messageMediaStory) {
             return canPreloadStories() ? 2 : 0;
         }
@@ -777,6 +778,7 @@ public class DownloadController extends BaseController implements NotificationCe
 
     private int canDownloadMediaInternal(MessageObject message, long overrideSize) {
         if (message == null || message.messageOwner == null) return 0;
+        if (org.veyra.client.VeyraMediaFailures.skipAutoDownload(currentAccount, message.messageOwner)) return 0; // Veyra: Telegram no longer serves it, don't retry
         if (message.messageOwner.media instanceof TLRPC.TL_messageMediaStory) {
             return canPreloadStories() ? 2 : 0;
         }
@@ -862,6 +864,7 @@ public class DownloadController extends BaseController implements NotificationCe
         if (message == null || message.media instanceof TLRPC.TL_messageMediaStory) {
             return canPreloadStories() ? 2 : 0;
         }
+        if (org.veyra.client.VeyraMediaFailures.skipAutoDownload(currentAccount, message)) return 0; // Veyra: Telegram no longer serves it, don't retry
         if (org.veyra.client.VeyraUIConfig.ignoreBlocked) {
             long fromId = MessageObject.getFromChatId(message);
             if (fromId != 0 && getMessagesController().blockePeers.indexOfKey(fromId) >= 0) {
@@ -1572,7 +1575,8 @@ public class DownloadController extends BaseController implements NotificationCe
             if (removed) {
                 getNotificationCenter().postNotificationName(NotificationCenter.onDownloadingFilesChanged);
                 if (reason == 0) {
-                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, LocaleController.formatString("MessageNotFound", R.string.MessageNotFound));
+                    String veyraText = org.veyra.client.VeyraMediaFailures.failText(currentAccount, parentObject, LocaleController.formatString("MessageNotFound", R.string.MessageNotFound)); // Veyra: say why, once per file
+                    if (veyraText != null) NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, veyraText);
                 } else if (reason == -1) {
                     LaunchActivity.checkFreeDiscSpaceStatic(2);
                 }

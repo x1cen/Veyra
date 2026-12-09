@@ -1080,6 +1080,7 @@ public class FileRefController extends BaseController {
                 FileLoadOperation fileLoadOperation = (FileLoadOperation) args[1];
                 fileLoadOperation.requestingReference = false;
                 FileLog.e("debug_loading: " + fileLoadOperation.getCacheFileFinal().getName() + " reference can't update: fail operation ");
+                org.veyra.client.VeyraMediaFailures.onReferenceFailed(currentAccount, fileLoadOperation.parentObject); // Veyra: Telegram no longer serves it: no automatic retry loop
                 fileLoadOperation.onFail(false, 0);
             }
         }

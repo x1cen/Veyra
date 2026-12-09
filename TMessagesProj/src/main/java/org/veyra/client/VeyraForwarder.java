@@ -59,6 +59,48 @@ public class VeyraForwarder {
         return false;
     }
 
+    // Whether this message goes through Veyra's re-send instead of a real forward: a protected chat or
+    // message, a secret chat, view-once media, or a kept deleted message (Telegram has no copy to forward).
+    public static boolean needsResend(int currentAccount, MessageObject msg) {
+        if (msg == null) {
+            return false;
+        }
+        ArrayList<MessageObject> one = new ArrayList<>(1);
+        one.add(msg);
+        return isVeyraForwardNeeded(currentAccount, one);
+    }
+
+    // What the re-send in forwardMessagesInternal can rebuild: text (also with a link preview), photos,
+    // videos, GIFs, files, music, voice and round messages, stickers. Anything else (polls, quizzes,
+    // checklists, contacts, locations, dice, games, invoices, giveaways, stories, paid media, service
+    // messages) would be skipped there without a word.
+    public static boolean canResend(MessageObject msg) {
+        if (msg == null || msg.messageOwner == null || msg.messageOwner.action != null) {
+            return false;
+        }
+        if (msg.type == MessageObject.TYPE_PAID_MEDIA || msg.type == MessageObject.TYPE_POLL || msg.isLiveLocation()) {
+            return false;
+        }
+        TLRPC.MessageMedia media = msg.messageOwner.media;
+        if (media == null || media instanceof TLRPC.TL_messageMediaEmpty || media instanceof TLRPC.TL_messageMediaWebPage) {
+            return !TextUtils.isEmpty(msg.messageOwner.message);
+        }
+        if (media instanceof TLRPC.TL_messageMediaPoll) {
+            return false;
+        }
+        return isMediaDownloadable(msg);
+    }
+
+    // Forward option and selection bar (ChatActivity): a message Telegram forwards normally, or one the
+    // re-send can rebuild. Otherwise the forward button is disabled, as upstream does for messages that
+    // can't be forwarded.
+    public static boolean canForward(int currentAccount, MessageObject msg) {
+        if (msg == null || !msg.canForwardMessage()) {
+            return false;
+        }
+        return !needsResend(currentAccount, msg) || canResend(msg);
+    }
+
     public static void startForward(
             int currentAccount,
             ArrayList<MessageObject> messages,
