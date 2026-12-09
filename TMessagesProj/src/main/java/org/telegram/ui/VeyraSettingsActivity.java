@@ -57,6 +57,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     public static final int SECTION_GHOST = 7;
     public static final int SECTION_CONFIRM_SEND = 8;
     public static final int SECTION_HISTORY = 9;
+    public static final int SECTION_LIGHT = 10;
 
     private static final int REQUEST_EXPORT_SETTINGS = 0x5645;
     private static final int REQUEST_IMPORT_SETTINGS = 0x5646;
@@ -121,6 +122,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
             case SECTION_GHOST: return "Ghost Mode";
             case SECTION_CONFIRM_SEND: return "Confirm Before Sending";
             case SECTION_HISTORY: return "Message History";
+            case SECTION_LIGHT: return "Light Mode";
             default: return "Veyra Settings";
         }
     }
@@ -137,6 +139,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
             case SECTION_GHOST: buildGhost(r); break;
             case SECTION_CONFIRM_SEND: buildConfirmSend(r); break;
             case SECTION_HISTORY: buildHistory(r); break;
+            case SECTION_LIGHT: buildLight(r); break;
             default: buildMain(r); break;
         }
         return r;
@@ -159,7 +162,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(category(IconBackgroundColors.ORANGE, R.drawable.settings_chat, "Chats", "Chat icons, blocked users, scrolling", SECTION_CHATS));
         r.add(category(IconBackgroundColors.RED, R.drawable.msg_media, "Media", "Confirm before sending, voice playback", SECTION_MEDIA));
         r.add(VeyraSettingsRow.shadow());
-        r.add(category(IconBackgroundColors.BLUE_DEEP, R.drawable.settings_data, "Data & Storage", "Download speed, storage, backup", SECTION_NETWORK));
+        r.add(category(IconBackgroundColors.BLUE_DEEP, R.drawable.settings_data, "Data & Storage", "Light Mode, download speed, storage", SECTION_NETWORK));
         r.add(category(IconBackgroundColors.GRAY, R.drawable.settings_features, "General", "Calls, updates, backup", SECTION_GENERAL));
         r.add(VeyraSettingsRow.info("Veyra " + VeyraUpdater.currentVersionLabel()));
     }
@@ -634,97 +637,167 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.shadow());
     }
 
+    private static String lightModeSubtitle() {
+        if (!VeyraUIConfig.lightEnabled) {
+            return "Off. Tap to turn on";
+        }
+        if (!VeyraUIConfig.lightAuto) {
+            return "On. Tap for options";
+        }
+        return (org.veyra.client.VeyraLightMode.isActive() ? "Auto, active now" : "Auto, not needed now") + ". Tap for options";
+    }
+
+    private void buildLight(List<VeyraSettingsRow> r) {
+        r.add(VeyraSettingsRow.header("Mode"));
+        String autoState;
+        if (!VeyraUIConfig.lightAuto) {
+            autoState = "Off: Light Mode is always active";
+        } else if (org.veyra.client.VeyraLightMode.isActive()) {
+            String reason = org.veyra.client.VeyraLightMode.autoReason();
+            autoState = "Active now" + (reason != null ? " (" + reason + ")" : "");
+        } else {
+            autoState = "Not needed now, the connection is fast enough";
+        }
+        r.add(VeyraSettingsRow.toggle(
+                "Auto Mode",
+                autoState,
+                () -> VeyraUIConfig.lightAuto,
+                val -> {
+                    VeyraUIConfig.setLightAuto(val);
+                    reloadRows();
+                },
+                false
+        ));
+        r.add(VeyraSettingsRow.info("Auto Mode turns Light Mode on only on 2G, while Android's Data Saver is on, or when Android estimates the connection below " + org.veyra.client.VeyraLightMode.AUTO_KBPS + " kbps."));
+
+        r.add(VeyraSettingsRow.header("Media"));
+        r.add(VeyraSettingsRow.toggle(
+                "No Automatic Downloads",
+                "Tap media to load it",
+                () -> VeyraUIConfig.lightNoAutoDownload,
+                VeyraUIConfig::setLightNoAutoDownload,
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "No Autoplay",
+                "Videos and GIFs don't play by themselves",
+                () -> VeyraUIConfig.lightNoAutoplay,
+                VeyraUIConfig::setLightNoAutoplay,
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "Smaller Photos",
+                "Load and send photos at " + org.veyra.client.VeyraLightMode.PHOTO_SIZE + " px instead of 1280 px",
+                () -> VeyraUIConfig.lightSmallPhotos,
+                VeyraUIConfig::setLightSmallPhotos,
+                false
+        ));
+        r.add(VeyraSettingsRow.shadow());
+
+        r.add(VeyraSettingsRow.header("Images"));
+        r.add(VeyraSettingsRow.toggle(
+                "No Profile Photos",
+                "Initials or a blurred preview; opened profiles still load",
+                () -> VeyraUIConfig.lightNoAvatars,
+                VeyraUIConfig::setLightNoAvatars,
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "No Stickers",
+                "Only stickers already saved show",
+                () -> VeyraUIConfig.lightNoStickers,
+                VeyraUIConfig::setLightNoStickers,
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "No Animated Emoji",
+                "Custom emoji and emoji statuses",
+                () -> VeyraUIConfig.lightNoEmoji,
+                VeyraUIConfig::setLightNoEmoji,
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "No Effects",
+                "Sticker, message and reaction animations",
+                () -> VeyraUIConfig.lightNoEffects,
+                VeyraUIConfig::setLightNoEffects,
+                false
+        ));
+        r.add(VeyraSettingsRow.info("Images already saved on the device still show."));
+
+        r.add(VeyraSettingsRow.header("Updates"));
+        r.add(VeyraSettingsRow.toggle(
+                "Pause Live Updates",
+                "New messages arrive when you check, not live",
+                () -> VeyraUIConfig.lightPauseUpdates,
+                val -> {
+                    VeyraUIConfig.setLightPauseUpdates(val);
+                    reloadRows();
+                },
+                true
+        ));
+        if (VeyraUIConfig.lightPauseUpdates) {
+            r.add(VeyraSettingsRow.detail(
+                    "Check Every",
+                    () -> VeyraUIConfig.lightRefreshMinutes + " min",
+                    true,
+                    () -> {
+                        Context context = getParentActivity();
+                        if (context == null) return;
+                        final int[] values = {1, 5, 15, 30};
+                        CharSequence[] options = {"1 minute", "5 minutes", "15 minutes", "30 minutes"};
+                        AlertDialog.Builder b = new AlertDialog.Builder(context);
+                        b.setTitle("Check Every");
+                        b.setItems(options, (d, which) -> {
+                            VeyraUIConfig.setLightRefreshMinutes(values[which]);
+                            reloadRows();
+                        });
+                        showDialog(b.create());
+                    }
+            ));
+            r.add(VeyraSettingsRow.button("Check Now", false, true, org.veyra.client.VeyraLightMode::refreshNow));
+        }
+        r.add(VeyraSettingsRow.toggle(
+                "Skip Muted Channels",
+                "Muted or archived channels and groups update when opened",
+                () -> VeyraUIConfig.lightSkipMutedChannels,
+                VeyraUIConfig::setLightSkipMutedChannels,
+                false
+        ));
+        r.add(VeyraSettingsRow.info("Telegram can't be asked to send updates only for some chats. Pause Live Updates lets the connection sleep while you don't use it, so nothing is pushed (new messages, typing, online status); it wakes when you do something, when you open the app, and every few minutes, then everything new arrives at once. Typing and online activity aren't seen while it sleeps."));
+
+        r.add(VeyraSettingsRow.header("Calls"));
+        r.add(VeyraSettingsRow.toggle(
+                "Data Saving in Calls",
+                "Calls use less data",
+                () -> VeyraUIConfig.lightCallSaving,
+                VeyraUIConfig::setLightCallSaving,
+                false
+        ));
+        r.add(VeyraSettingsRow.info("While it's active, files also download in small parts with few requests at a time, Download Speed Boost is paused and stories aren't preloaded."));
+    }
+
     private void buildNetwork(List<VeyraSettingsRow> r) {
         r.add(VeyraSettingsRow.header("Light Mode"));
-        boolean lightOn = VeyraUIConfig.lightMode != org.veyra.client.VeyraLightMode.MODE_OFF;
-        r.add(VeyraSettingsRow.detail(
+        r.add(VeyraSettingsRow.toggleWithAction(
                 "Light Mode",
-                () -> {
-                    switch (VeyraUIConfig.lightMode) {
-                        case org.veyra.client.VeyraLightMode.MODE_ON:
-                            return "On";
-                        case org.veyra.client.VeyraLightMode.MODE_AUTO: {
-                            boolean active = org.veyra.client.VeyraLightMode.isActive();
-                            String reason = org.veyra.client.VeyraLightMode.autoReason();
-                            return active ? "Auto · active" + (reason != null ? " (" + reason + ")" : "") : "Auto · not needed now";
-                        }
-                        default:
-                            return "Off";
-                    }
+                lightModeSubtitle(),
+                () -> VeyraUIConfig.lightEnabled,
+                val -> {
+                    VeyraUIConfig.setLightEnabled(val);
+                    reloadRows();
                 },
-                lightOn,
+                false,
                 () -> {
-                    Context context = getParentActivity();
-                    if (context == null) return;
-                    AlertDialog.Builder b = new AlertDialog.Builder(context);
-                    b.setTitle("Light Mode");
-                    CharSequence[] options = new CharSequence[]{"Off", "On", "Auto (on slow connections)"};
-                    b.setItems(options, (d, which) -> {
-                        VeyraUIConfig.setLightMode(which);
+                    if (VeyraUIConfig.lightEnabled) {
+                        presentFragment(new VeyraSettingsActivity(SECTION_LIGHT));
+                    } else {
+                        VeyraUIConfig.setLightEnabled(true);
                         reloadRows();
-                    });
-                    showDialog(b.create());
+                    }
                 }
         ));
-        if (lightOn) {
-            r.add(VeyraSettingsRow.toggle(
-                    "No Automatic Downloads",
-                    "Tap media to load it",
-                    () -> VeyraUIConfig.lightNoAutoDownload,
-                    VeyraUIConfig::setLightNoAutoDownload,
-                    true
-            ));
-            r.add(VeyraSettingsRow.toggle(
-                    "No Autoplay",
-                    "Videos and GIFs don't play by themselves",
-                    () -> VeyraUIConfig.lightNoAutoplay,
-                    VeyraUIConfig::setLightNoAutoplay,
-                    true
-            ));
-            r.add(VeyraSettingsRow.toggle(
-                    "Smaller Photos",
-                    "Load and send photos at " + org.veyra.client.VeyraLightMode.PHOTO_SIZE + " px instead of 1280 px",
-                    () -> VeyraUIConfig.lightSmallPhotos,
-                    VeyraUIConfig::setLightSmallPhotos,
-                    true
-            ));
-            r.add(VeyraSettingsRow.toggle(
-                    "No Profile Photos",
-                    "Initials or a blurred preview; opened profiles still load",
-                    () -> VeyraUIConfig.lightNoAvatars,
-                    VeyraUIConfig::setLightNoAvatars,
-                    true
-            ));
-            r.add(VeyraSettingsRow.toggle(
-                    "No Stickers",
-                    "Only stickers already saved show",
-                    () -> VeyraUIConfig.lightNoStickers,
-                    VeyraUIConfig::setLightNoStickers,
-                    true
-            ));
-            r.add(VeyraSettingsRow.toggle(
-                    "No Animated Emoji",
-                    "Custom emoji and emoji statuses",
-                    () -> VeyraUIConfig.lightNoEmoji,
-                    VeyraUIConfig::setLightNoEmoji,
-                    true
-            ));
-            r.add(VeyraSettingsRow.toggle(
-                    "No Effects",
-                    "Sticker, message and reaction animations",
-                    () -> VeyraUIConfig.lightNoEffects,
-                    VeyraUIConfig::setLightNoEffects,
-                    true
-            ));
-            r.add(VeyraSettingsRow.toggle(
-                    "Data Saving in Calls",
-                    "Calls use less data",
-                    () -> VeyraUIConfig.lightCallSaving,
-                    VeyraUIConfig::setLightCallSaving,
-                    false
-            ));
-        }
-        r.add(VeyraSettingsRow.info("For very slow connections. What is already saved on the device still shows. While it's active, files also download in small parts with few requests at a time, Download Speed Boost is paused and stories aren't preloaded. Auto turns it on on 2G, while Android's Data Saver is on, or when Android estimates the connection below " + org.veyra.client.VeyraLightMode.AUTO_KBPS + " kbps."));
+        r.add(VeyraSettingsRow.info("Uses as little data as possible on a very slow connection."));
 
         r.add(VeyraSettingsRow.header("Downloads"));
         r.add(VeyraSettingsRow.detail(
