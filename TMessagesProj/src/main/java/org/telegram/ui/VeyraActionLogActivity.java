@@ -1356,7 +1356,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         header.addPadded(emptyView);
 
         listView = new RecyclerListView(context);
-        listView.setLayoutManager(layoutManager = new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
+        listView.setLayoutManager(layoutManager = VeyraLogHeader.newLayoutManager(context));
         listView.setVerticalScrollBarEnabled(true);
         listView.setClipToPadding(false);
         listView.setPadding(0, 0, 0, AndroidUtilities.dp(16));

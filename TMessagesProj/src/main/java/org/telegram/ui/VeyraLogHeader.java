@@ -231,6 +231,22 @@ public class VeyraLogHeader {
         AndroidUtilities.updateViewVisibilityAnimated(item, show, 0.5f, false, animated);
     }
 
+    // The layout manager for list pages. Like the one of Telegram's profile, it also lays out rows in the
+    // list's padding, which the list shows (clipToPadding off): above, under the tabs' glass; below, where a
+    // short list gets its extra bottom padding. Without it the rows of a short list under that padding were
+    // never laid out, its height couldn't be measured, and the list jumped back to its top after a tab
+    // switch, leaving its rows in the middle of the screen under a collapsed header.
+    public static LinearLayoutManager newLayoutManager(Context context) {
+        return new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false) {
+            @Override
+            protected void calculateExtraLayoutSpace(@NonNull RecyclerView.State state, @NonNull int[] extraLayoutSpace) {
+                super.calculateExtraLayoutSpace(state, extraLayoutSpace);
+                extraLayoutSpace[0] = Math.max(extraLayoutSpace[0], getPaddingTop());
+                extraLayoutSpace[1] = Math.max(extraLayoutSpace[1], getPaddingBottom());
+            }
+        };
+    }
+
     // A page that scrolls under the header: it gets the header's height as top padding.
     public void addPage(View page) {
         pageViews.add(page);
@@ -431,7 +447,7 @@ public class VeyraLogHeader {
     // its padding may still change); a scroll by the user ends it.
     private void syncActivePage() {
         View page = activePage;
-        if (page == null || syncTries <= 0 || page.getVisibility() != View.VISIBLE) {
+        if (page == null || syncTries <= 0 || page.getVisibility() == View.GONE) {
             return;
         }
         int max = maxCollapse();
