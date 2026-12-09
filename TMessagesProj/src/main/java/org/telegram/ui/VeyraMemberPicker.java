@@ -165,6 +165,10 @@ public final class VeyraMemberPicker {
                 picked.addAll(selected);
             }
             fixNavigationBar();
+            // Full height, and only the close button, back or a tap above it closes it: a drag in the list
+            // scrolls the list instead of pulling the sheet down.
+            setCanDismissWithSwipe(false);
+            setAllowNestedScroll(false);
             Context context = getContext();
             int account = fragment.getCurrentAccount();
             MessagesController mc = MessagesController.getInstance(account);
@@ -187,8 +191,29 @@ public final class VeyraMemberPicker {
                 }
             }
 
-            LinearLayout layout = new LinearLayout(context);
+            LinearLayout layout = new LinearLayout(context) {
+                @Override
+                protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                    // Take all the height the sheet may have (it shrinks with the keyboard), below the status bar.
+                    if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                        int h = MeasureSpec.getSize(heightMeasureSpec) - AndroidUtilities.statusBarHeight - AndroidUtilities.dp(8);
+                        heightMeasureSpec = MeasureSpec.makeMeasureSpec(Math.max(AndroidUtilities.dp(320), h), MeasureSpec.EXACTLY);
+                    }
+                    super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+                }
+            };
             layout.setOrientation(LinearLayout.VERTICAL);
+
+            FrameLayout titleRow = new FrameLayout(context);
+            ImageView close = new ImageView(context);
+            close.setImageResource(R.drawable.ic_layer_close);
+            close.setColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            close.setScaleType(ImageView.ScaleType.CENTER);
+            close.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector), Theme.RIPPLE_MASK_CIRCLE_20DP));
+            close.setContentDescription("Close");
+            close.setOnClickListener(v -> dismiss());
+            titleRow.addView(close, LayoutHelper.createFrame(40, 40, (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, 10, 0, 10, 0));
+            layout.addView(titleRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 44));
 
             TextView title = new TextView(context);
             title.setText("Filter by Person");
@@ -196,7 +221,7 @@ public final class VeyraMemberPicker {
             title.setTypeface(AndroidUtilities.bold());
             title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
             title.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-            layout.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 22, 6, 22, 0));
+            titleRow.addView(title, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 22, 0, 62, 0));
 
             subtitle = new TextView(context);
             subtitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
@@ -249,21 +274,55 @@ public final class VeyraMemberPicker {
                 }
                 updateButton();
             });
-            int height = Math.min(AndroidUtilities.dp(420), (int) (AndroidUtilities.displaySize.y * 0.55f));
-            layout.addView(listView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0));
-            listView.getLayoutParams().height = height;
-
-            TextView idLink = new TextView(context);
-            idLink.setText("Enter a User ID");
-            idLink.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-            idLink.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4));
-            idLink.setGravity(Gravity.CENTER);
-            idLink.setPadding(0, AndroidUtilities.dp(10), 0, AndroidUtilities.dp(4));
-            idLink.setOnClickListener(v -> {
+            // "Enter a User ID" as a Telegram action row (like "Add Members"): a tinted round icon, blue title,
+            // a hint below, and the list's press ripple.
+            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4);
+            LinearLayout idRow = new LinearLayout(context);
+            idRow.setOrientation(LinearLayout.HORIZONTAL);
+            idRow.setGravity(Gravity.CENTER_VERTICAL);
+            idRow.setBackground(Theme.getSelectorDrawable(false));
+            FrameLayout idIconBox = new FrameLayout(context);
+            GradientDrawable idIconBg = new GradientDrawable();
+            idIconBg.setShape(GradientDrawable.OVAL);
+            idIconBg.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(blue, 0x24));
+            idIconBox.setBackground(idIconBg);
+            ImageView idIcon = new ImageView(context);
+            idIcon.setImageResource(R.drawable.msg_addcontact);
+            idIcon.setColorFilter(blue);
+            idIcon.setScaleType(ImageView.ScaleType.CENTER);
+            idIconBox.addView(idIcon, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            LinearLayout idTexts = new LinearLayout(context);
+            idTexts.setOrientation(LinearLayout.VERTICAL);
+            TextView idTitle = new TextView(context);
+            idTitle.setText("Enter a User ID");
+            idTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+            idTitle.setTypeface(AndroidUtilities.bold());
+            idTitle.setTextColor(blue);
+            idTexts.addView(idTitle);
+            TextView idHint = new TextView(context);
+            idHint.setText("Someone who isn't in the list");
+            idHint.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            idHint.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            idTexts.addView(idHint, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
+            if (LocaleController.isRTL) {
+                idRow.addView(idTexts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 12, 0, 16, 0));
+                idRow.addView(idIconBox, LayoutHelper.createLinear(46, 46, Gravity.CENTER_VERTICAL, 0, 0, 14, 0));
+            } else {
+                idRow.addView(idIconBox, LayoutHelper.createLinear(46, 46, Gravity.CENTER_VERTICAL, 14, 0, 0, 0));
+                idRow.addView(idTexts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 16, 0, 12, 0));
+            }
+            idRow.setOnClickListener(v -> {
                 dismiss();
                 askForIds(fragment, "Enter the user ID of the person to show; separate several with commas.", picked, callback);
             });
-            layout.addView(idLink, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            layout.addView(idRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 60, 0, 2, 0, 2));
+
+            View divider = new View(context);
+            divider.setBackgroundColor(Theme.getColor(Theme.key_divider));
+            layout.addView(divider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 0, 0, 0));
+            divider.getLayoutParams().height = Math.max(1, AndroidUtilities.dp(0.5f));
+
+            layout.addView(listView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
 
             button = new ButtonWithCounterView(context, fragment.getResourceProvider());
             button.setOnClickListener(v -> {
