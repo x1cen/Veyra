@@ -129,6 +129,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private ListAdapter adapter;
     private EmptyTextProgressView emptyView;
     private VeyraSettingsBaseActivity.TabsCell tabsCell;
+    private VeyraLogHeader header;
+    private VeyraProfileCard headerCard;
 
     private ArrayList<VeyraActionLog.Entry> all = new ArrayList<>();
     // What the list shows: ProfileHistory / DeletedLink, day headers (String) and Item.
@@ -609,6 +611,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         tabsCell.set(VeyraSettingsRow.tabs(ids, titles, currentTab, id -> {
             currentTab = id;
             rebuild();
+            if (header != null) {
+                header.resetScroll(isGeneralPage() ? statsScroll : listView);
+            }
         }));
     }
 
@@ -623,6 +628,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (statsScroll != null) {
             statsScroll.setVisibility(stats ? View.VISIBLE : View.GONE);
         }
+        if (header != null) {
+            header.setActivePage(stats ? statsScroll : listView);
+        }
+        updateCard();
         if (stats) {
             if (adapter != null) {
                 adapter.notifyDataSetChanged(); // keep the (covered) list consistent with the cleared rows
@@ -773,16 +782,17 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }));
     }
 
-    // Top of General: the profile card, then the period chips (the numbers follow in the grid).
+    // Top of General: the period chips (the numbers follow in the grid; the profile card is the screen's header).
     private void addPeriodChips() {
-        statsLayout.addView(profileCard(), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 4, 12, 4));
         statsLayout.addView(statsHeader(), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
     }
 
-    // Telegram-style header: photo, name, status, id / username / phone, and this period's numbers.
-    private View profileCard() {
-        Context context = statsLayout.getContext();
-        VeyraProfileCard card = new VeyraProfileCard(context, this);
+    // The screen's header, Telegram-style: photo, name, status, id / username / phone, and this period's numbers.
+    private void updateCard() {
+        VeyraProfileCard card = headerCard;
+        if (card == null) {
+            return;
+        }
         card.setUser(currentAccount, userId, user(), userName());
         ArrayList<VeyraActionLog.Entry> shown = visible();
         int deleted = 0, edited = 0, reactions = 0;
@@ -800,7 +810,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
         card.setStats(new String[]{String.valueOf(shown.size()), String.valueOf(deleted), String.valueOf(edited), String.valueOf(reactions)},
                 new String[]{"Events", "Deleted", "Edited", "Reactions"});
-        return card;
+        if (header != null) {
+            header.onCardChanged();
+        }
     }
 
     private View statsHeader() {
@@ -971,6 +983,18 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     // ---- screen ----
 
     @Override
+    @Override
+    public ActionBar createActionBar(Context context) {
+        ActionBar bar = super.createActionBar(context);
+        bar.setAddToContainer(false); // VeyraLogHeader puts it over the profile card
+        return bar;
+    }
+
+    @Override
+    public boolean isLightStatusBar() {
+        return false; // white status bar icons over the card's colours
+    }
+
     public View createView(Context context) {
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setAllowOverlayTitle(true);
@@ -1042,16 +1066,14 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         other.addSubItem(MENU_SETTINGS, R.drawable.msg_settings, "Action Log Settings");
         other.addSubItem(MENU_CLEAR, R.drawable.msg_delete, "Clear Log");
 
-        FrameLayout frame = new FrameLayout(context);
-        frame.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-        fragmentView = frame;
-
-        tabsCell = new VeyraSettingsBaseActivity.TabsCell(context);
-        tabsCell.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-        frame.addView(tabsCell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP));
+        // Laid out like Telegram's profile: the card under a transparent action bar, the tabs below it.
+        headerCard = new VeyraProfileCard(context, this);
+        header = new VeyraLogHeader(context, actionBar, headerCard);
+        fragmentView = header.root;
+        tabsCell = header.tabs;
 
         emptyView = new EmptyTextProgressView(context);
-        frame.addView(emptyView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
+        header.addPadded(emptyView);
 
         listView = new RecyclerListView(context);
         listView.setLayoutManager(layoutManager = new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
@@ -1084,7 +1106,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             BulletinFactory.of(this).createCopyBulletin("Copied").show();
             return true;
         });
-        frame.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
+        header.addPage(listView);
 
         // The General page (overview and stats) covers the list and its empty view while it is selected.
         statsScroll = new ScrollView(context);
@@ -1095,7 +1117,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         statsLayout.setOrientation(LinearLayout.VERTICAL);
         statsLayout.setPadding(0, AndroidUtilities.dp(12), 0, AndroidUtilities.dp(20));
         statsScroll.addView(statsLayout, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-        frame.addView(statsScroll, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 48, 0, 0));
+        header.addPage(statsScroll);
+        updateCard();
 
         updateWatchItems();
         rebuild();

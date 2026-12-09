@@ -537,6 +537,13 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 val -> VeyraUIConfig.toggleDisableJumpToNextChannel(),
                 false
         ));
+        r.add(VeyraSettingsRow.toggle(
+                "Swipe to Close Browser",
+                "Swipe right to close web pages in the in-app browser",
+                () -> VeyraUIConfig.browserSwipeToClose,
+                val -> VeyraUIConfig.toggleBrowserSwipeToClose(),
+                false
+        ));
         r.add(VeyraSettingsRow.shadow());
     }
 

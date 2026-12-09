@@ -265,6 +265,7 @@ public class BotWebViewMenuContainer extends FrameLayout implements Notification
             botMenuItem.setVisibility(GONE);
 
             botMenuItem.addSubItem(R.id.menu_reload_page, R.drawable.msg_retry, LocaleController.getString(R.string.BotWebViewReloadPage));
+            botMenuItem.addSubItem(org.veyra.client.VeyraBrowser.MENU_COPY_URL, R.drawable.msg_copy, "Copy URL"); // Veyra: copy the page's address
             settingsItem = botMenuItem.addSubItem(R.id.menu_settings, R.drawable.msg_settings, LocaleController.getString(R.string.BotWebViewSettings));
             settingsItem.setVisibility(View.GONE);
             addToHomeScreenItem = botMenuItem.addSubItem(R.id.menu_add_to_home_screen_bot, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
@@ -699,6 +700,8 @@ public class BotWebViewMenuContainer extends FrameLayout implements Notification
                                 if (!webViewContainer.onBackPressed()) {
                                     onCheckDismissByUser();
                                 }
+                            } else if (id == org.veyra.client.VeyraBrowser.MENU_COPY_URL) {
+                                org.veyra.client.VeyraBrowser.copyUrl(webViewContainer, BulletinFactory.of(parentEnterView.getParentFragment())); // Veyra
                             } else if (id == R.id.menu_reload_page) {
                                 if (webViewContainer.getWebView() != null) {
                                     webViewContainer.getWebView().animate().cancel();

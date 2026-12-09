@@ -1834,6 +1834,7 @@ public class BotWebViewSheet extends Dialog implements NotificationCenter.Notifi
                 }
                 webViewContainer.reload();
             })
+            .add(R.drawable.msg_copy, "Copy URL", () -> org.veyra.client.VeyraBrowser.copyUrl(webViewContainer, BulletinFactory.of(bulletinContainer, resourcesProvider))) // Veyra: copy the page's address
             .addIf(onVerifiedAge == null && userbot != null && userbot.bot_has_main_app, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut), () -> {
                 MediaDataController.getInstance(currentAccount).installShortcut(botId, MediaDataController.SHORTCUT_TYPE_ATTACHED_BOT);
             })
