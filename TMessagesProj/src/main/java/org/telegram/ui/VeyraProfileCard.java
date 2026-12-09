@@ -48,6 +48,10 @@ public class VeyraProfileCard extends FrameLayout {
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private final FrameLayout ring;
+    // The photo is drawn on its own layer over the whole screen (VeyraLogHeader adds it), so it can leave the
+    // card upwards and melt into the top of the screen (or the camera cutout) as in Telegram's profile.
+    private final org.telegram.ui.Components.ProfileGooeyView avatarLayer;
+    private final View ringSpace;
     private final BackupImageView avatarView;
     private final AvatarDrawable avatarDrawable = new AvatarDrawable();
     private final TextView nameView;
@@ -82,7 +86,13 @@ public class VeyraProfileCard extends FrameLayout {
         avatarView = new BackupImageView(context);
         avatarView.setRoundRadius(AndroidUtilities.dp(42));
         ring.addView(avatarView, LayoutHelper.createFrame(84, 84, Gravity.CENTER));
-        content.addView(ring, LayoutHelper.createLinear(94, 94, Gravity.CENTER_HORIZONTAL));
+        avatarLayer = new org.telegram.ui.Components.ProfileGooeyView(context);
+        avatarLayer.addView(ring, LayoutHelper.createFrame(94, 94, Gravity.TOP | Gravity.LEFT));
+        ringSpace = new View(context);
+        content.addView(ringSpace, LayoutHelper.createLinear(94, 94, Gravity.CENTER_HORIZONTAL));
+        // The name and status move up into the action bar, out of the content's and the card's bounds.
+        content.setClipChildren(false);
+        setClipChildren(false);
 
         nameView = new TextView(context);
         nameView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 21);
@@ -112,6 +122,11 @@ public class VeyraProfileCard extends FrameLayout {
         statsRow.setBackground(statsBg);
         statsRow.setPadding(AndroidUtilities.dp(4), AndroidUtilities.dp(10), AndroidUtilities.dp(4), AndroidUtilities.dp(10));
         content.addView(statsRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 16, 12, 0));
+    }
+
+    // The layer the photo is drawn on: added by the header over the whole screen, above the card.
+    public View getAvatarLayer() {
+        return avatarLayer;
     }
 
     public void setUser(int account, long userId, TLRPC.User user, String fallbackName) {
@@ -261,11 +276,13 @@ public class VeyraProfileCard extends FrameLayout {
     private final android.graphics.Rect statusClip = new android.graphics.Rect();
 
     // Telegram's profile collapse. progress 0 = open, 1 = the card has slid away (cardOffset = how far it moved
-    // up). The photo shrinks into the action bar next to the back button, the name and the status move to the
-    // bar's title place (cut at titleRight, where the menu icons start), chips and numbers fade out first.
-    // While searching, the photo and the name leave the bar to the search field.
-    public void setCollapse(float progress, int cardOffset, int statusBar, int barHeight, int titleRight, boolean searching) {
-        if (ring.getWidth() == 0 || nameView.getWidth() == 0) {
+    // up). The photo rises and shrinks into the top of the screen (the camera cutout when there is a round
+    // one), melting into it like a drop, and disappears. The name and the status move up into the action bar
+    // and stay centred there, between the back button (leftLimit) and the menu icons (rightLimit); a long name
+    // moves left as far as it must and is cut only when it can't fit. Chips and numbers fade out first.
+    // While searching, the name and status leave the bar to the search field.
+    public void setCollapse(float progress, int cardOffset, int statusBar, int barHeight, int leftLimit, int rightLimit, boolean searching) {
+        if (ringSpace.getWidth() == 0 || nameView.getWidth() == 0) {
             return;
         }
         float p = Math.max(0f, Math.min(1f, progress));
@@ -273,55 +290,61 @@ public class VeyraProfileCard extends FrameLayout {
         chips.setAlpha(fade);
         statsRow.setAlpha(fade);
         chips.setVisibility(fade <= 0.01f ? INVISIBLE : VISIBLE);
-        statsRow.setVisibility(fade <= 0.01f || statsRow.getChildCount() == 0 ? (statsRow.getChildCount() == 0 ? GONE : INVISIBLE) : VISIBLE);
+        statsRow.setVisibility(statsRow.getChildCount() == 0 ? GONE : (fade <= 0.01f ? INVISIBLE : VISIBLE));
         float barAlpha = searching ? Math.max(0f, 1f - p * 1.5f) : 1f;
 
-        // Photo: from its place in the card to a 40dp circle after the back button.
+        // Photo, in screen coordinates (the layer covers the screen from its top): from its place in the open
+        // card (which starts at the top) up into the top edge, shrinking to Telegram's hidden size.
         int baseX = content.getLeft();
         int baseY = content.getTop();
-        float ringSize = ring.getWidth();
-        float small = AndroidUtilities.dp(40) / (float) AndroidUtilities.dp(84); // the photo ends 40dp wide
-        float smallRing = ringSize * small;
-        float ringScale = 1f + (small - 1f) * p;
-        float ringX = baseX + ring.getLeft();
-        float ringY = baseY + ring.getTop();
-        float ringTargetX = LocaleController.isRTL ? getWidth() - AndroidUtilities.dp(52) - smallRing : AndroidUtilities.dp(52);
-        float ringTargetY = statusBar + (barHeight - smallRing) / 2f;
+        float size = ringSpace.getWidth();
+        float startCx = baseX + ringSpace.getLeft() + size / 2f;
+        float startCy = baseY + ringSpace.getTop() + size / 2f;
+        float endSize = AndroidUtilities.dp(avatarLayer.getHiddenAvatarSizeDp());
+        float endCx = avatarLayer.notchInfo != null && avatarLayer.notchInfo.isLikelyCircle ? avatarLayer.notchInfo.bounds.centerX() : startCx;
+        float endCy = avatarLayer.getHiddenAvatarCenterY(-endSize / 2f - AndroidUtilities.dp(5));
+        float now = AndroidUtilities.lerp(size, endSize, p);
+        float cx = AndroidUtilities.lerp(startCx, endCx, p);
+        float cy = AndroidUtilities.lerp(startCy, endCy, p);
         ring.setPivotX(0);
         ring.setPivotY(0);
-        ring.setScaleX(ringScale);
-        ring.setScaleY(ringScale);
-        ring.setTranslationX((ringTargetX - ringX) * p);
-        ring.setTranslationY((ringTargetY - ringY) * p + cardOffset);
-        ring.setAlpha(barAlpha);
+        ring.setScaleX(now / size);
+        ring.setScaleY(now / size);
+        ring.setTranslationX(cx - now / 2f);
+        ring.setTranslationY(cy - now / 2f);
+        avatarLayer.setHideProgress(p);
+        avatarLayer.setAlpha(barAlpha);
 
-        // Name and status: centred text in the card, the bar's title at the end.
-        float textX = LocaleController.isRTL ? ringTargetX - AndroidUtilities.dp(12) : ringTargetX + smallRing + AndroidUtilities.dp(12);
+        // Name and status: centred text in the card, centred in the bar at the end.
         boolean hasStatus = statusView.getVisibility() == VISIBLE;
-        float nameScale = 1f + (18f / 21f - 1f) * p;
-        float statusScale = 1f + (13.5f / 14f - 1f) * p;
-        float nameH = nameView.getHeight() * (18f / 21f);
-        float statusH = hasStatus ? statusView.getHeight() * (13.5f / 14f) : 0;
+        float nameEnd = 18f / 21f;
+        float statusEnd = 13.5f / 14f;
+        float nameH = nameView.getHeight() * nameEnd;
+        float statusH = hasStatus ? statusView.getHeight() * statusEnd : 0;
         float blockTop = statusBar + (barHeight - nameH - statusH) / 2f;
-        float available = Math.max(AndroidUtilities.dp(40), (LocaleController.isRTL ? textX : titleRight - textX));
-        moveText(nameView, nameClip, baseX, baseY, textX, blockTop, nameScale, p, cardOffset, available);
+        moveText(nameView, nameClip, baseX, baseY, blockTop, 1f + (nameEnd - 1f) * p, nameEnd, p, cardOffset, leftLimit, rightLimit);
         nameView.setAlpha(barAlpha);
         if (hasStatus) {
-            moveText(statusView, statusClip, baseX, baseY, textX, blockTop + nameH, statusScale, p, cardOffset, available);
-            statusView.setAlpha(barAlpha * (1f - 0.2f * p));
+            moveText(statusView, statusClip, baseX, baseY, blockTop + nameH, 1f + (statusEnd - 1f) * p, statusEnd, p, cardOffset, leftLimit, rightLimit);
+            statusView.setAlpha(barAlpha * (1f - 0.15f * p));
         }
     }
 
-    // Moves a centred single-line text from its place to (targetX, targetY) on screen, scaled, cut at available.
-    private void moveText(TextView view, android.graphics.Rect clip, int baseX, int baseY, float targetX, float targetY, float scale, float p, int cardOffset, float available) {
+    // Moves a centred single-line text from its place in the card to targetY, centred between leftLimit and
+    // rightLimit (as close to the screen's centre as it fits), scaled, and cut at rightLimit if too long.
+    private void moveText(TextView view, android.graphics.Rect clip, int baseX, int baseY, float targetY, float scale, float endScale,
+                          float p, int cardOffset, int leftLimit, int rightLimit) {
         int w = view.getWidth();
         CharSequence text = view.getText();
         float textWidth = Math.min(w - view.getPaddingLeft() - view.getPaddingRight(), text == null ? 0 : view.getPaint().measureText(text, 0, text.length()));
         float textLeft = (w - textWidth) / 2f;
         float x = baseX + view.getLeft();
         float y = baseY + view.getTop();
+        float available = Math.max(AndroidUtilities.dp(40), rightLimit - leftLimit);
+        float endWidth = Math.min(textWidth * endScale, available);
+        float endX = getWidth() / 2f - endWidth / 2f;
+        endX = Math.max(leftLimit, Math.min(endX, rightLimit - endWidth));
         float startX = x + textLeft;
-        float endX = LocaleController.isRTL ? targetX - textWidth * scale : targetX;
         float wantedX = startX + (endX - startX) * p;
         float wantedY = y + (targetY - y) * p;
         view.setPivotX(0);
@@ -333,11 +356,7 @@ public class VeyraProfileCard extends FrameLayout {
         // Only cut once the text has reached the bar (the menu icons are on its right).
         if (p > 0.5f && textWidth * scale > available) {
             int cut = (int) (available / scale);
-            if (LocaleController.isRTL) {
-                clip.set((int) (textLeft + textWidth - cut), 0, (int) (textLeft + textWidth), view.getHeight());
-            } else {
-                clip.set((int) textLeft, 0, (int) textLeft + cut, view.getHeight());
-            }
+            clip.set((int) textLeft, 0, (int) textLeft + cut, view.getHeight());
             view.setClipBounds(clip);
         } else {
             view.setClipBounds(null);
