@@ -5663,6 +5663,7 @@ public class MessagesController extends BaseController implements NotificationCe
                     }
                     fullChats.put(chatId, res.full_chat);
                     org.veyra.client.VeyraScope.onChatFullUpdated(chatId, res.full_chat); // Veyra: remember member count
+                    org.veyra.client.VeyraRemovedChats.onAccessible(currentAccount, -chatId); // Veyra: the server serves the chat again
                     getTranslateController().updateDialogFull(-chatId);
 
                     applyDialogNotificationsSettings(-chatId, 0, res.full_chat.notify_settings);

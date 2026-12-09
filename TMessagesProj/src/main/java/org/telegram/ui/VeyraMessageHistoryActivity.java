@@ -279,17 +279,18 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             if (TextUtils.isEmpty(e.reaction)) {
                 continue;
             }
+            // The reactor's name and user id (also when the name is no longer known: the id still says who).
             String who = null;
             if (e.userId > 0) {
                 TLRPC.User u = org.veyra.client.VeyraScope.findUser(currentAccount, e.userId);
-                if (u != null) {
-                    who = UserObject.isUserSelf(u) ? "You" : UserObject.getUserName(u);
+                if (u != null && UserObject.isUserSelf(u)) {
+                    who = "You";
+                } else {
+                    who = (u != null ? UserObject.getUserName(u) + " " : "User ") + "(ID " + e.userId + ")";
                 }
             } else if (e.userId < 0) {
                 TLRPC.Chat c = org.veyra.client.VeyraScope.findChat(currentAccount, -e.userId);
-                if (c != null) {
-                    who = c.title;
-                }
+                who = (c != null ? c.title + " " : "Chat ") + "(ID " + (-e.userId) + ")";
             }
             out.add(new RemovedReaction(who, e.reaction, Math.max(1, e.count), e.date, !"remove".equals(e.action)));
         }

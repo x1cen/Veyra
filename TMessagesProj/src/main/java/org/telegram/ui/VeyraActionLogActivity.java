@@ -773,9 +773,34 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }));
     }
 
-    // Top of General: the period chips (the numbers follow in the grid).
+    // Top of General: the profile card, then the period chips (the numbers follow in the grid).
     private void addPeriodChips() {
+        statsLayout.addView(profileCard(), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 4, 12, 4));
         statsLayout.addView(statsHeader(), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    }
+
+    // Telegram-style header: photo, name, status, id / username / phone, and this period's numbers.
+    private View profileCard() {
+        Context context = statsLayout.getContext();
+        VeyraProfileCard card = new VeyraProfileCard(context, this);
+        card.setUser(currentAccount, userId, user(), userName());
+        ArrayList<VeyraActionLog.Entry> shown = visible();
+        int deleted = 0, edited = 0, reactions = 0;
+        for (int i = 0; i < shown.size(); i++) {
+            VeyraActionLog.Entry e = shown.get(i);
+            if (e.type == VeyraActionLog.TYPE_MESSAGE_DELETED) {
+                deleted++;
+            } else if (e.type == VeyraActionLog.TYPE_MESSAGES_DELETED) {
+                deleted += Math.max(1, e.extra);
+            } else if (e.type == VeyraActionLog.TYPE_MESSAGE_EDITED) {
+                edited++;
+            } else if (e.type == VeyraActionLog.TYPE_REACTION_ADDED || e.type == VeyraActionLog.TYPE_REACTION_REMOVED) {
+                reactions++;
+            }
+        }
+        card.setStats(new String[]{String.valueOf(shown.size()), String.valueOf(deleted), String.valueOf(edited), String.valueOf(reactions)},
+                new String[]{"Events", "Deleted", "Edited", "Reactions"});
+        return card;
     }
 
     private View statsHeader() {

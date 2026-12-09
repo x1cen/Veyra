@@ -374,7 +374,8 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         String group = groupNames.get(e.gid);
         return headline(e).toLowerCase().contains(query)
                 || body != null && body.toLowerCase().contains(query)
-                || gid == 0 && group != null && group.toLowerCase().contains(query);
+                || gid == 0 && group != null && group.toLowerCase().contains(query)
+                || e.actor != 0 && String.valueOf(Math.abs(e.actor)).equals(query);
     }
 
     private boolean isGeneralPage() {
@@ -531,6 +532,19 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                     pins++;
                     break;
             }
+        }
+
+        if (gid != 0) {
+            // Telegram-style header of the group, with this period's numbers.
+            long chatId = Math.abs(gid);
+            TLRPC.Chat chat = getMessagesController().getChat(chatId);
+            TLRPC.ChatFull full = getMessagesController().getChatFull(chatId);
+            int members = full != null && full.participants_count > 0 ? full.participants_count : chat != null ? chat.participants_count : 0;
+            VeyraProfileCard card = new VeyraProfileCard(context, this);
+            card.setChat(currentAccount, chat, chatId, groupNames.get(gid), members);
+            card.setStats(new String[]{String.valueOf(storedTotal), String.valueOf(events), String.valueOf(deleted), (joined - left - removed > 0 ? "+" : "") + (joined - left - removed)},
+                    new String[]{"Messages", "Events", "Deleted", "Members"});
+            generalLayout.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 4, 12, 4));
         }
 
         VeyraStatsViews.ChipsRow chips = new VeyraStatsViews.ChipsRow(context);
@@ -1279,6 +1293,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             Paint.FontMetricsInt fm = quoteView.getPaint().getFontMetricsInt();
             titleView.setText(Emoji.replaceEmoji(headline(e), titleView.getPaint().getFontMetricsInt(), false));
             String when = VeyraActionLogActivity.dateTime(e.date);
+            if (VeyraGroupLog.isReactionType(e.type) && e.actor != 0 && e.actor != UserConfig.getInstance(currentAccount).getClientUserId()) {
+                when = when + "  •  ID " + Math.abs(e.actor); // who reacted, also when the name is ambiguous or unknown
+            }
             String group = gid == 0 ? groupNames.get(e.gid) : null;
             timeView.setText(group != null ? group + "  •  " + when : when);
 

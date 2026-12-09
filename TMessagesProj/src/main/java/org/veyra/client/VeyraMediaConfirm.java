@@ -22,10 +22,16 @@ public class VeyraMediaConfirm {
         builder.setPositiveButton(LocaleController.getString(R.string.Send), (dialog, which) -> onConfirm.run());
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog dialog = builder.create();
-        if (fragment != null) {
-            fragment.showDialog(dialog);
-        } else {
+        // Shown on its own, never through fragment.showDialog: that first dismisses the fragment's open
+        // dialog, which is the attach menu while files are picked there. Dismissed with a selection, the
+        // menu asks "Discard selection?", and that question stayed on screen after the file was sent.
+        // showDialog also refuses during a screen transition, and the send would silently not happen.
+        try {
             dialog.show();
+        } catch (Exception e) {
+            if (fragment != null) {
+                fragment.showDialog(dialog);
+            }
         }
     }
 }
