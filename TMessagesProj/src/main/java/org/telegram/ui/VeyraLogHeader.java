@@ -319,24 +319,85 @@ public class VeyraLogHeader {
         if (searching) {
             item.animate().setListener(null).cancel();
             item.setVisibility(View.GONE);
-            item.setTag(null);
+            itemState.put(item, STATE_HIDDEN);
         } else if (item.getVisibility() == View.GONE) {
             item.setVisibility(View.VISIBLE);
             item.setAlpha(1f);
             item.setScaleX(1f);
             item.setScaleY(1f);
+            itemState.put(item, STATE_SHOWN);
         }
     }
 
-    // Shows or hides an action bar item (search, calendar) with Telegram's scale-and-fade.
+    private static final int STATE_HIDDEN = -1;
+    private static final int STATE_HIDING = 0;
+    private static final int STATE_SHOWN = 1;
+    private static final java.util.WeakHashMap<View, Integer> itemState = new java.util.WeakHashMap<>();
+
+    // Shows or hides an action bar item (search, calendar) with Telegram's scale-and-fade. Never via
+    // AndroidUtilities.updateViewVisibilityAnimated: that keeps its state in the view's tag, and the action
+    // bar menu reads the tapped item's id from that same tag (ActionBarMenu: onItemClick((Integer) view.getTag())),
+    // so taps on the calendar went to id 1 and did nothing. The state is kept here instead.
     public static void showMenuItem(View item, boolean show, boolean animated) {
         if (item == null) {
             return;
         }
-        if (!show && item.getVisibility() == View.VISIBLE && item.getTag() == null) {
-            animated = false; // made visible by someone else (the search field closing): hide at once
+        Integer state = itemState.get(item);
+        boolean visible = item.getVisibility() == View.VISIBLE;
+        if (item.getParent() == null) {
+            animated = false;
         }
-        AndroidUtilities.updateViewVisibilityAnimated(item, show, 0.5f, false, animated);
+        if (show) {
+            if (state != null && state == STATE_SHOWN && visible) {
+                return;
+            }
+            itemState.put(item, STATE_SHOWN);
+            item.animate().setListener(null).cancel();
+            if (!animated) {
+                item.setVisibility(View.VISIBLE);
+                item.setAlpha(1f);
+                item.setScaleX(1f);
+                item.setScaleY(1f);
+                return;
+            }
+            if (!visible) {
+                item.setVisibility(View.VISIBLE);
+                item.setAlpha(0f);
+                item.setScaleX(0.5f);
+                item.setScaleY(0.5f);
+            }
+            item.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).start();
+        } else {
+            if (state != null && state != STATE_SHOWN && (!visible || state == STATE_HIDING)) {
+                return;
+            }
+            item.animate().setListener(null).cancel();
+            if (!animated || !visible) {
+                if (visible) {
+                    item.setVisibility(View.INVISIBLE);
+                }
+                item.setAlpha(1f);
+                item.setScaleX(1f);
+                item.setScaleY(1f);
+                itemState.put(item, STATE_HIDDEN);
+                return;
+            }
+            itemState.put(item, STATE_HIDING);
+            item.animate().alpha(0f).scaleX(0.5f).scaleY(0.5f).setDuration(150).setListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator animation) {
+                    item.animate().setListener(null);
+                    Integer now = itemState.get(item);
+                    if (now != null && now == STATE_HIDING) {
+                        item.setVisibility(View.INVISIBLE);
+                        item.setAlpha(1f);
+                        item.setScaleX(1f);
+                        item.setScaleY(1f);
+                        itemState.put(item, STATE_HIDDEN);
+                    }
+                }
+            }).start();
+        }
     }
 
     // The layout manager for list pages. Like the one of Telegram's profile, it also lays out rows in the
