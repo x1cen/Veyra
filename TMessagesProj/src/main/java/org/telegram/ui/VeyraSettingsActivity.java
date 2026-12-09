@@ -669,7 +669,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         if (lightOn) {
             r.add(VeyraSettingsRow.toggle(
                     "No Automatic Downloads",
-                    "Tap media to load it. Stickers still load",
+                    "Tap media to load it",
                     () -> VeyraUIConfig.lightNoAutoDownload,
                     VeyraUIConfig::setLightNoAutoDownload,
                     true
@@ -689,6 +689,34 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                     true
             ));
             r.add(VeyraSettingsRow.toggle(
+                    "No Profile Photos",
+                    "Initials or a blurred preview; opened profiles still load",
+                    () -> VeyraUIConfig.lightNoAvatars,
+                    VeyraUIConfig::setLightNoAvatars,
+                    true
+            ));
+            r.add(VeyraSettingsRow.toggle(
+                    "No Stickers",
+                    "Only stickers already saved show",
+                    () -> VeyraUIConfig.lightNoStickers,
+                    VeyraUIConfig::setLightNoStickers,
+                    true
+            ));
+            r.add(VeyraSettingsRow.toggle(
+                    "No Animated Emoji",
+                    "Custom emoji and emoji statuses",
+                    () -> VeyraUIConfig.lightNoEmoji,
+                    VeyraUIConfig::setLightNoEmoji,
+                    true
+            ));
+            r.add(VeyraSettingsRow.toggle(
+                    "No Effects",
+                    "Sticker, message and reaction animations",
+                    () -> VeyraUIConfig.lightNoEffects,
+                    VeyraUIConfig::setLightNoEffects,
+                    true
+            ));
+            r.add(VeyraSettingsRow.toggle(
                     "Data Saving in Calls",
                     "Calls use less data",
                     () -> VeyraUIConfig.lightCallSaving,
@@ -696,7 +724,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                     false
             ));
         }
-        r.add(VeyraSettingsRow.info("For very slow connections. While it's active, files also download in small parts with few requests at a time, Download Speed Boost is paused and stories aren't preloaded. Auto turns it on on 2G, while Android's Data Saver is on, or when Android estimates the connection below " + org.veyra.client.VeyraLightMode.AUTO_KBPS + " kbps."));
+        r.add(VeyraSettingsRow.info("For very slow connections. What is already saved on the device still shows. While it's active, files also download in small parts with few requests at a time, Download Speed Boost is paused and stories aren't preloaded. Auto turns it on on 2G, while Android's Data Saver is on, or when Android estimates the connection below " + org.veyra.client.VeyraLightMode.AUTO_KBPS + " kbps."));
 
         r.add(VeyraSettingsRow.header("Downloads"));
         r.add(VeyraSettingsRow.detail(

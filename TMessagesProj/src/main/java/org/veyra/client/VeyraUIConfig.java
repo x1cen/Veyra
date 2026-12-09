@@ -29,6 +29,10 @@ public class VeyraUIConfig {
     public static boolean lightNoAutoplay = true;
     public static boolean lightSmallPhotos = true;
     public static boolean lightCallSaving = true;
+    public static boolean lightNoAvatars = true;
+    public static boolean lightNoStickers = true;
+    public static boolean lightNoEmoji = true;
+    public static boolean lightNoEffects = true;
 
     // Media send confirmation
     public static boolean confirmBeforeSending = true;
@@ -111,6 +115,10 @@ public class VeyraUIConfig {
             lightNoAutoplay = prefs.getBoolean("lightNoAutoplay", true);
             lightSmallPhotos = prefs.getBoolean("lightSmallPhotos", true);
             lightCallSaving = prefs.getBoolean("lightCallSaving", true);
+            lightNoAvatars = prefs.getBoolean("lightNoAvatars", true);
+            lightNoStickers = prefs.getBoolean("lightNoStickers", true);
+            lightNoEmoji = prefs.getBoolean("lightNoEmoji", true);
+            lightNoEffects = prefs.getBoolean("lightNoEffects", true);
             editHistoryEnabled = prefs.getBoolean("editHistoryEnabled", true);
             antiDeleteEnabled = prefs.getBoolean("antiDeleteEnabled", true);
             editHistoryLimit = prefs.getInt("editHistoryLimit", 20);
@@ -416,6 +424,26 @@ public class VeyraUIConfig {
     public static void setLightCallSaving(boolean val) {
         lightCallSaving = val;
         save("lightCallSaving", val);
+    }
+
+    public static void setLightNoAvatars(boolean val) {
+        lightNoAvatars = val;
+        save("lightNoAvatars", val);
+    }
+
+    public static void setLightNoStickers(boolean val) {
+        lightNoStickers = val;
+        save("lightNoStickers", val);
+    }
+
+    public static void setLightNoEmoji(boolean val) {
+        lightNoEmoji = val;
+        save("lightNoEmoji", val);
+    }
+
+    public static void setLightNoEffects(boolean val) {
+        lightNoEffects = val;
+        save("lightNoEffects", val);
     }
 
     public static int getApiId(int account) {

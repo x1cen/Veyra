@@ -8,6 +8,8 @@ import android.os.Build;
 import android.os.SystemClock;
 
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.FileLoader;
+import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.MessageObject;
 import org.telegram.tgnet.TLRPC;
 
@@ -16,8 +18,10 @@ import org.telegram.tgnet.TLRPC;
  *
  * The server can't be asked to send fewer updates (they are tiny anyway); what costs bandwidth is
  * media and what the app fetches ahead of time. While active, Light Mode:
- * - stops automatic downloads (stickers still load) and story preloading,
+ * - stops automatic downloads and story preloading,
  * - stops autoplay of videos and GIFs,
+ * - loads no new small profile photos or video avatars, stickers, custom emoji, premium effects
+ *   or reaction animations: what is already cached still shows ({@link #skipImageDownload}),
  * - loads and sends photos at 800 px instead of 1280 px (HD sending is left to the user),
  * - downloads files in small parts with few parallel requests (Download Speed Boost is paused),
  * - turns on data saving in calls.
@@ -105,7 +109,7 @@ public final class VeyraLightMode {
 
     // --- hooks ---
 
-    /** DownloadController: no automatic download of this message's media. Stickers still load. */
+    /** DownloadController: no automatic download of this message's media. Stickers follow their own switch. */
     public static boolean blockAutoDownload(TLRPC.Message message) {
         if (!VeyraUIConfig.lightNoAutoDownload || !isActive()) {
             return false;
@@ -113,7 +117,10 @@ public final class VeyraLightMode {
         if (message == null) {
             return true;
         }
-        return !MessageObject.isStickerMessage(message) && !MessageObject.isAnimatedStickerMessage(message);
+        if (MessageObject.isStickerMessage(message) || MessageObject.isAnimatedStickerMessage(message)) {
+            return VeyraUIConfig.lightNoStickers;
+        }
+        return true;
     }
 
     /** DownloadController.canDownloadMedia(type, size): media outside messages (link previews, pages). */
@@ -134,6 +141,62 @@ public final class VeyraLightMode {
     /** AndroidUtilities.getPhotoSize(false): the size loaded and sent, or 0 to keep Telegram's. */
     public static int photoSize() {
         return VeyraUIConfig.lightSmallPhotos && isActive() ? PHOTO_SIZE : 0;
+    }
+
+    /**
+     * ImageLoader: whether this image may only come from the cache (no download). Anything already
+     * saved still shows; the rest keeps its placeholder (initials, blurred preview or outline) and
+     * loads once Light Mode is off and the view is drawn again.
+     */
+    public static boolean skipImageDownload(ImageLocation location, Object parent, String filter) {
+        if (location == null || !isActive()) {
+            return false;
+        }
+        if (VeyraUIConfig.lightNoAvatars) {
+            // Small peer photos are every avatar in lists and chats; the big one is what an opened profile shows.
+            if (location.photoPeer != null && location.photoPeerType != ImageLocation.TYPE_BIG) {
+                return true;
+            }
+            if (filter != null && filter.endsWith("avatar")) {
+                return true; // video avatar
+            }
+        }
+        if (parent instanceof TLRPC.TL_availableReaction) {
+            TLRPC.TL_availableReaction reaction = (TLRPC.TL_availableReaction) parent;
+            TLRPC.Document document = location.document;
+            if (document != null && (isSame(document, reaction.center_icon) || isSame(document, reaction.static_icon))) {
+                return false; // the small icon on a reaction button
+            }
+            return VeyraUIConfig.lightNoEffects;
+        }
+        if (parent instanceof TLRPC.TL_availableEffect) {
+            return VeyraUIConfig.lightNoEffects;
+        }
+        TLRPC.Document document = location.document;
+        if (document == null && location.documentId != 0 && location.photoPeer == null) {
+            if (location.imageType == FileLoader.IMAGE_TYPE_LOTTIE) {
+                return VeyraUIConfig.lightNoEffects; // a premium sticker's effect
+            }
+            if (parent instanceof TLRPC.Document) {
+                document = (TLRPC.Document) parent; // a thumbnail of this document
+            }
+        }
+        if (document == null) {
+            return location.stickerSet != null && VeyraUIConfig.lightNoStickers; // a sticker set's thumbnail
+        }
+        if (MessageObject.isAnimatedEmoji(document)) {
+            return VeyraUIConfig.lightNoEmoji;
+        }
+        return VeyraUIConfig.lightNoStickers && MessageObject.isAnyKindOfStickerOrEmoji(document);
+    }
+
+    /** MediaDataController.preloadImage: no preloading (reaction animations) while active. */
+    public static boolean blockPreload() {
+        return VeyraUIConfig.lightNoEffects && isActive();
+    }
+
+    private static boolean isSame(TLRPC.Document a, TLRPC.Document b) {
+        return b != null && (a == b || a.id == b.id);
     }
 
     /** VoIPService.convertDataSavingMode: always save data in calls. */

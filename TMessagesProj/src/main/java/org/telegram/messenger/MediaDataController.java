@@ -848,6 +848,7 @@ public class MediaDataController extends BaseController {
     }
 
     public void preloadImage(ImageLocation location, int priority) {
+        if (org.veyra.client.VeyraLightMode.blockPreload()) return; // Veyra: Light Mode, no preloading
         getFileLoader().loadFile(location, null, null, priority, FileLoader.PRELOAD_CACHE_TYPE);
     }
 

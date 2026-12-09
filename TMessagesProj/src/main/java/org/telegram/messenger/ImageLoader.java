@@ -3296,6 +3296,10 @@ public class ImageLoader {
                     }
                     img.addImageReceiver(imageReceiver, key, filter, type, guid);
 
+                    if (!onlyCache && !cacheFileExists && cacheFile != null && org.veyra.client.VeyraLightMode.skipImageDownload(imageLocation, parentObject, filter) && !cacheFile.exists()) { // Veyra: Light Mode, not saved yet: no download, the placeholder stays
+                        img.setImageAndClear(null, null);
+                        return;
+                    }
                     if (onlyCache || cacheFileExists || cacheFile.exists()) {
                         img.finalFilePath = cacheFile;
                         img.imageLocation = imageLocation;
