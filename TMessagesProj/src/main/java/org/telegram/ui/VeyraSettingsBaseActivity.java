@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
-import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -410,7 +409,9 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
 
     public static class CategoryCell extends FrameLayout {
         private final FrameLayout iconLayout;
+        private final SettingsActivity.SettingCell.Background iconBackground;
         private final ImageView iconView;
+        private final LinearLayout textLayout;
         private final TextView titleView;
         private final TextView subtitleView;
         private final ImageView arrowView;
@@ -419,21 +420,23 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
         public CategoryCell(Context context) {
             super(context);
 
+            // Same proportions as Telegram's own settings rows (SettingsActivity.SettingCell):
+            // 28dp icon square at 18dp, regular 16dp title, 13dp subtitle, compact 50/58dp rows.
             iconLayout = new FrameLayout(context);
-            addView(iconLayout, LayoutHelper.createFrame(28, 28, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL, 16, 0, 16, 0));
+            iconLayout.setBackground(iconBackground = new SettingsActivity.SettingCell.Background());
+            addView(iconLayout, LayoutHelper.createFrame(28, 28, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL, 18, 0, 18, 0));
 
             iconView = new ImageView(context);
             iconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iconView.setColorFilter(new PorterDuffColorFilter(0xffffffff, PorterDuff.Mode.SRC_IN));
-            iconLayout.addView(iconView, LayoutHelper.createFrame(20, 20, Gravity.CENTER));
+            iconLayout.addView(iconView, LayoutHelper.createFrame(24, 24, Gravity.CENTER));
 
-            LinearLayout textLayout = new LinearLayout(context);
+            textLayout = new LinearLayout(context);
             textLayout.setOrientation(LinearLayout.VERTICAL);
 
             titleView = new TextView(context);
             titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
             titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-            titleView.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
             titleView.setSingleLine(true);
             titleView.setEllipsize(TextUtils.TruncateAt.END);
             textLayout.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
@@ -447,12 +450,12 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
             subtitleView.setMaxLines(2);
             subtitleView.setEllipsize(TextUtils.TruncateAt.END);
             subtitleView.setLineSpacing(AndroidUtilities.dp(1), 1f);
-            textLayout.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+            textLayout.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 3, 0, 0));
 
             if (LocaleController.isRTL) {
-                addView(textLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 44, 0, 60, 0));
+                addView(textLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 44, 0, 64, 0));
             } else {
-                addView(textLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 60, 0, 44, 0));
+                addView(textLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 64, 0, 44, 0));
             }
 
             arrowView = new ImageView(context);
@@ -467,10 +470,19 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
         }
 
         public void set(int iconColorTop, int iconColorBottom, int icon, CharSequence title, CharSequence subtitle, boolean divider) {
-            GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{iconColorTop, iconColorBottom});
-            gd.setCornerRadius(AndroidUtilities.dp(10));
-            iconLayout.setBackground(gd);
+            iconBackground.setColor(iconColorTop, iconColorBottom);
+            iconBackground.setDrawBorder(Theme.isCurrentThemeDark());
+            iconLayout.invalidate();
+            iconLayout.setVisibility(icon != 0 ? VISIBLE : GONE);
             iconView.setImageResource(icon);
+            // Rows without an icon start where Telegram's plain rows start.
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) textLayout.getLayoutParams();
+            int start = AndroidUtilities.dp(icon != 0 ? 64 : 21);
+            if (LocaleController.isRTL) {
+                lp.rightMargin = start;
+            } else {
+                lp.leftMargin = start;
+            }
             // Colors are read on every bind so the cell follows theme switches like Telegram's own cells.
             titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
             subtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
