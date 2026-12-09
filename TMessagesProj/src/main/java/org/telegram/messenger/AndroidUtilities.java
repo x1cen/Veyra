@@ -3161,6 +3161,8 @@ public class AndroidUtilities {
             }
             return highQualityPhotoSize;
         } else {
+            int veyraLight = org.veyra.client.VeyraLightMode.photoSize(); // Veyra: Light Mode loads and sends smaller photos
+            if (veyraLight > 0) return veyraLight;
             if (photoSize == null) {
                 photoSize = 1280;
             }

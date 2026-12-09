@@ -317,6 +317,12 @@ public class FileLoadOperation {
             downloadChunkSizeBig = 1024 * 128;
             maxDownloadRequestsBig = 8;
         }
+        int[] veyraLight = org.veyra.client.VeyraLightMode.downloadParams(); // Veyra: Light Mode, small parts, few requests
+        if (veyraLight != null) {
+            downloadChunkSizeBig = veyraLight[0];
+            maxDownloadRequests = veyraLight[1];
+            maxDownloadRequestsBig = veyraLight[2];
+        }
         maxCdnParts = (int) (FileLoader.DEFAULT_MAX_FILE_SIZE / downloadChunkSizeBig);
     }
 
