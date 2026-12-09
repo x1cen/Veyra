@@ -23,6 +23,9 @@ public final class VeyraActionStats {
     // An online session without its "offline" is cut here.
     private static final int MAX_SESSION = 6 * 3600;
 
+    public static final String[] REPLY_RANGES = {"Under 1 min", "1–5 min", "5–15 min", "15–60 min", "1–3 h", "3–6 h"};
+    private static final int[] REPLY_LIMITS = {60, 300, 900, 3600, 3 * 3600, Integer.MAX_VALUE};
+
     public static final int BUCKET_DAY = 0;
     public static final int BUCKET_WEEK = 1;
     public static final int BUCKET_MONTH = 2;
@@ -63,6 +66,55 @@ public final class VeyraActionStats {
         public final int[] myByHour = new int[24];
         // [day of week, 0 = first day of the week in this locale][hour]
         public final int[][] theirHeat = new int[7][24];
+
+        // Reply speed: replies per range of REPLY_RANGES, for each side; p90 = 9 of 10 replies are faster.
+        public final int[] theirReplyDist = new int[REPLY_RANGES.length];
+        public final int[] myReplyDist = new int[REPLY_RANGES.length];
+        public int theirReplyP90 = -1;
+        public int myReplyP90 = -1;
+        public int theirReplies;
+        public int myReplies;
+
+        // Conversations (messages with less than CONVERSATION_GAP between them).
+        public int conversations;
+        public float conversationAvgMessages;
+        public int conversationAvgSeconds;
+        public int longestConversationMessages;
+        public int longestConversationSeconds;
+        public int longestConversationDate;
+
+        // Days in a row with messages: the longest run in the period and the one going on now.
+        public int longestStreak;
+        public int longestStreakEnd;
+        public int currentStreak;
+        // The day with the most messages.
+        public int busiestDay;
+        public int busiestDayCount;
+        public int firstMessage;
+        public int lastMessage;
+        public int lastTheirs;
+
+        // [day of week, 0 = first day of the week in this locale]
+        public final int[] theirByDow = new int[7];
+        public final int[] myByDow = new int[7];
+        // 00:00–05:59
+        public int theirNight;
+        public int myNight;
+        // Messages in a row before the other side answers, on average.
+        public float theirBurst;
+        public float myBurst;
+        // Messages in the first and the second half of the period, for the trend.
+        public int firstHalf;
+        public int secondHalf;
+
+        public int longestSession;
+        public int longestSessionDate;
+        public final int[] onlineByHour = new int[24]; // minutes
+
+        // Their reactions, emoji -> count (custom emoji together as "Custom").
+        public final java.util.HashMap<String, Integer> reactions = new java.util.HashMap<>();
+        public int[] bucketReactions = new int[0];
+        public int[] bucketProfile = new int[0];
 
         public int bucketType;
         public String[] bucketLabels = new String[0];
@@ -148,6 +200,8 @@ public final class VeyraActionStats {
         r.bucketDeleted = new int[buckets];
         r.bucketEdits = new int[buckets];
         r.bucketOnlineMinutes = new int[buckets];
+        r.bucketReactions = new int[buckets];
+        r.bucketProfile = new int[buckets];
         for (int i = 0; i < buckets; i++) {
             r.bucketLabels[i] = bucketLabel(r.bucketType, start, i);
         }
@@ -157,9 +211,14 @@ public final class VeyraActionStats {
         int firstDow = cal.getFirstDayOfWeek();
         ArrayList<Integer> theirReplies = new ArrayList<>();
         ArrayList<Integer> myReplies = new ArrayList<>();
-        java.util.HashSet<Long> days = new java.util.HashSet<>();
+        java.util.HashMap<Long, int[]> days = new java.util.HashMap<>();
         int prevDate = 0;
         int prevOut = -1;
+        int mid = start + (end - start) / 2;
+        int convStart = 0, convMessages = 0, convCount = 0;
+        long convMessagesSum = 0, convSecondsSum = 0;
+        int runLength = 0;
+        long theirRuns = 0, theirRunCount = 0, myRuns = 0, myRunCount = 0;
         for (int[] m : messages) {
             int date = m[0];
             boolean out = m[1] != 0;
@@ -167,31 +226,123 @@ public final class VeyraActionStats {
             int hour = cal.get(Calendar.HOUR_OF_DAY);
             int dow = (cal.get(Calendar.DAY_OF_WEEK) - firstDow + 7) % 7;
             int b = clamp(bucketIndex(r.bucketType, firstDay, start, date), buckets);
-            days.add(dayStart(date));
+            long day = dayStart(date);
+            int[] dayCount = days.get(day);
+            if (dayCount == null) days.put(day, dayCount = new int[1]);
+            dayCount[0]++;
+            if (r.firstMessage == 0) r.firstMessage = date;
+            r.lastMessage = date;
+            if (date < mid) r.firstHalf++;
+            else r.secondHalf++;
             if (out) {
                 r.myMessages++;
                 r.myByHour[hour]++;
+                r.myByDow[dow]++;
                 r.bucketMine[b]++;
+                if (hour < 6) r.myNight++;
             } else {
                 r.theirMessages++;
                 r.theirByHour[hour]++;
+                r.theirByDow[dow]++;
                 r.theirHeat[dow][hour]++;
                 r.bucketTheirs[b]++;
+                r.lastTheirs = date;
+                if (hour < 6) r.theirNight++;
             }
-            if (prevOut < 0 || date - prevDate > CONVERSATION_GAP) {
+            boolean newConversation = prevOut < 0 || date - prevDate > CONVERSATION_GAP;
+            boolean sideChanged = !newConversation && (out ? 1 : 0) != prevOut;
+            // A run of messages from one side ends when the other side writes or the conversation ends.
+            if (prevOut >= 0 && (newConversation || sideChanged)) {
+                if (prevOut == 1) {
+                    myRuns += runLength;
+                    myRunCount++;
+                } else {
+                    theirRuns += runLength;
+                    theirRunCount++;
+                }
+                runLength = 0;
+            }
+            runLength++;
+            if (newConversation) {
+                if (convMessages > 0) {
+                    convCount++;
+                    convMessagesSum += convMessages;
+                    convSecondsSum += prevDate - convStart;
+                    noteConversation(r, convMessages, prevDate - convStart, convStart);
+                }
+                convStart = date;
+                convMessages = 0;
                 if (out) r.startedByMe++;
                 else r.startedByThem++;
-            } else if ((out ? 1 : 0) != prevOut) {
-                (out ? myReplies : theirReplies).add(Math.max(0, date - prevDate));
+            } else if (sideChanged) {
+                int delay = Math.max(0, date - prevDate);
+                (out ? myReplies : theirReplies).add(delay);
+                int[] dist = out ? r.myReplyDist : r.theirReplyDist;
+                for (int i = 0; i < REPLY_LIMITS.length; i++) {
+                    if (delay < REPLY_LIMITS[i]) {
+                        dist[i]++;
+                        break;
+                    }
+                }
             }
+            convMessages++;
             prevDate = date;
             prevOut = out ? 1 : 0;
         }
+        if (prevOut >= 0) {
+            if (prevOut == 1) {
+                myRuns += runLength;
+                myRunCount++;
+            } else {
+                theirRuns += runLength;
+                theirRunCount++;
+            }
+        }
+        if (convMessages > 0) {
+            convCount++;
+            convMessagesSum += convMessages;
+            convSecondsSum += prevDate - convStart;
+            noteConversation(r, convMessages, prevDate - convStart, convStart);
+        }
+        r.conversations = convCount;
+        if (convCount > 0) {
+            r.conversationAvgMessages = convMessagesSum / (float) convCount;
+            r.conversationAvgSeconds = (int) (convSecondsSum / convCount);
+        }
+        r.theirBurst = theirRunCount > 0 ? theirRuns / (float) theirRunCount : 0;
+        r.myBurst = myRunCount > 0 ? myRuns / (float) myRunCount : 0;
         r.activeDays = days.size();
+        r.theirReplies = theirReplies.size();
+        r.myReplies = myReplies.size();
         r.theirReplyMedian = median(theirReplies);
         r.theirReplyAverage = average(theirReplies);
+        r.theirReplyP90 = percentile(theirReplies, 0.9f);
         r.myReplyMedian = median(myReplies);
         r.myReplyAverage = average(myReplies);
+        r.myReplyP90 = percentile(myReplies, 0.9f);
+
+        // Busiest day and streaks of days in a row with messages.
+        ArrayList<Long> sortedDays = new ArrayList<>(days.keySet());
+        Collections.sort(sortedDays);
+        int run = 0;
+        long prevDay = 0;
+        for (long d : sortedDays) {
+            int count = days.get(d)[0];
+            if (count > r.busiestDayCount) {
+                r.busiestDayCount = count;
+                r.busiestDay = (int) d;
+            }
+            run = prevDay != 0 && (d - prevDay + 7200) / 86400 == 1 ? run + 1 : 1;
+            if (run > r.longestStreak) {
+                r.longestStreak = run;
+                r.longestStreakEnd = (int) d;
+            }
+            prevDay = d;
+        }
+        long today = dayStart(end);
+        if (prevDay != 0 && (today - prevDay + 7200) / 86400 <= 1) {
+            r.currentStreak = run;
+        }
 
         // Log: deletions, edits, reactions, profile, online sessions.
         int onlineSince = 0;
@@ -214,9 +365,16 @@ public final class VeyraActionStats {
                     r.edits++;
                     r.bucketEdits[b]++;
                     break;
-                case VeyraActionLog.TYPE_REACTION_ADDED:
+                case VeyraActionLog.TYPE_REACTION_ADDED: {
                     r.reactionsAdded++;
+                    r.bucketReactions[b]++;
+                    String key = e.newValue == null ? null : VeyraEditHistoryManager.customEmojiId(e.newValue) != 0 ? "Custom" : e.newValue;
+                    if (key != null && !key.isEmpty()) {
+                        Integer c = r.reactions.get(key);
+                        r.reactions.put(key, c == null ? 1 : c + 1);
+                    }
                     break;
+                }
                 case VeyraActionLog.TYPE_REACTION_REMOVED:
                     r.reactionsRemoved++;
                     break;
@@ -235,16 +393,55 @@ public final class VeyraActionStats {
                         r.onlineSessions++;
                         int sb = clamp(bucketIndex(r.bucketType, firstDay, start, onlineSince), buckets);
                         r.bucketOnlineMinutes[sb] += length / 60;
+                        if (length > r.longestSession) {
+                            r.longestSession = length;
+                            r.longestSessionDate = onlineSince;
+                        }
+                        spreadOverHours(r.onlineByHour, onlineSince, length);
                         onlineSince = 0;
                     }
                     break;
                 default:
                     if (VeyraActionLog.groupOf(e.type) == VeyraActionLog.GROUP_PROFILE) {
                         r.profileChanges++;
+                        r.bucketProfile[b]++;
                     }
                     break;
             }
         }
+    }
+
+    private static void noteConversation(Result r, int messages, int seconds, int date) {
+        if (messages > r.longestConversationMessages) {
+            r.longestConversationMessages = messages;
+            r.longestConversationSeconds = seconds;
+            r.longestConversationDate = date;
+        }
+    }
+
+    // Adds the minutes of a session to the hours of the day it covers.
+    private static void spreadOverHours(int[] minutesByHour, int start, int seconds) {
+        Calendar c = Calendar.getInstance();
+        int t = start;
+        int left = seconds;
+        while (left > 0) {
+            c.setTimeInMillis(t * 1000L);
+            int intoHour = c.get(Calendar.MINUTE) * 60 + c.get(Calendar.SECOND);
+            int chunk = Math.min(left, 3600 - intoHour);
+            minutesByHour[c.get(Calendar.HOUR_OF_DAY)] += Math.max(chunk / 60, chunk > 0 ? 1 : 0);
+            t += chunk;
+            left -= chunk;
+        }
+    }
+
+    private static int percentile(ArrayList<Integer> values, float p) {
+        if (values.isEmpty()) {
+            return -1;
+        }
+        ArrayList<Integer> sorted = new ArrayList<>(values);
+        Collections.sort(sorted);
+        int index = Math.min(sorted.size() - 1, Math.max(0, (int) Math.ceil(p * sorted.size()) - 1));
+        return sorted.get(index);
     }
 
     // Story ids grow by one per story: new - old stories were posted.

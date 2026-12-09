@@ -53,6 +53,92 @@ public final class VeyraChatBadges {
         }
     }
 
+    // Hook: ProfileActivity, the name's second right icon (the verified / scam slot, unused otherwise).
+    // A deleted account keeps its own mark; a person who deleted the chat for both sides gets a red
+    // round badge with a trash glyph, readable on any profile colour. Null when neither applies.
+    public static Drawable profileIcon(int account, org.telegram.tgnet.TLRPC.User user, long dialogId, int nameColor) {
+        if (user == null) {
+            return null;
+        }
+        Drawable deleted = VeyraDeletedAccounts.profileIcon(user, nameColor);
+        if (deleted != null) {
+            return deleted;
+        }
+        if (user.self || user.bot) {
+            return null;
+        }
+        if (isDeletedByPeer(account, user.id) || dialogId != user.id && DialogObject.isEncryptedDialog(dialogId) && isDeletedByPeer(account, dialogId)) {
+            if (peerDeletedBadge == null) {
+                peerDeletedBadge = new BadgeDrawable(R.drawable.msg_delete, 0xFFE5484D, AndroidUtilities.dp(20));
+            }
+            return peerDeletedBadge;
+        }
+        return null;
+    }
+
+    private static BadgeDrawable peerDeletedBadge;
+
+    // A filled circle with a white glyph in it.
+    private static final class BadgeDrawable extends Drawable {
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final Drawable glyph;
+        private final int size;
+        private int alpha = 255;
+
+        BadgeDrawable(int glyphRes, int color, int size) {
+            this.size = size;
+            paint.setColor(color);
+            Drawable g = null;
+            try {
+                g = ContextCompat.getDrawable(ApplicationLoader.applicationContext, glyphRes);
+                if (g != null) {
+                    g = g.mutate();
+                    g.setColorFilter(new PorterDuffColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN));
+                }
+            } catch (Throwable ignore) {
+            }
+            glyph = g;
+        }
+
+        @Override
+        public int getIntrinsicWidth() {
+            return size;
+        }
+
+        @Override
+        public int getIntrinsicHeight() {
+            return size;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            android.graphics.Rect b = getBounds();
+            float r = Math.min(b.width(), b.height()) / 2f;
+            paint.setAlpha(alpha);
+            canvas.drawCircle(b.exactCenterX(), b.exactCenterY(), r, paint);
+            if (glyph != null) {
+                int inset = Math.round(r * 0.36f);
+                glyph.setBounds(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
+                glyph.setAlpha(alpha);
+                glyph.draw(canvas);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            this.alpha = alpha;
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+        }
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
     // The icons in order: deleted for both sides (red), read receipts hidden, deleted messages kept. Null when none.
     private static Drawable[] icons(int account, long dialogId, int iconColor, int alertColor) {
         if (dialogId == 0) {
