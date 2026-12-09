@@ -1237,7 +1237,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         header.addPadded(emptyView);
 
         listView = new RecyclerListView(context);
-        listView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
+        listView.setLayoutManager(VeyraLogHeader.newLayoutManager(context));
         listView.setVerticalScrollBarEnabled(true);
         listView.setClipToPadding(false);
         listView.setPadding(0, 0, 0, AndroidUtilities.dp(16));
