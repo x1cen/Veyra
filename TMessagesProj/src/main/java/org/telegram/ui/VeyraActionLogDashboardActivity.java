@@ -256,9 +256,9 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
         });
         searchItem.setSearchFieldHint("Search people and events");
         ActionBarMenuItem other = menu.addItem(MENU_OTHER, R.drawable.ic_ab_other);
-        other.addSubItem(MENU_EXPORT_CSV, R.drawable.msg_download, "Export All as CSV");
-        other.addSubItem(MENU_EXPORT_JSON, R.drawable.msg_download, "Export All as JSON");
-        other.addSubItem(MENU_SETTINGS, R.drawable.msg_settings, "Action Log Settings");
+        other.addSubItem(MENU_EXPORT_CSV, R.drawable.msg_download, "Export CSV");
+        other.addSubItem(MENU_EXPORT_JSON, R.drawable.msg_download, "Export JSON");
+        other.addSubItem(MENU_SETTINGS, R.drawable.msg_settings, "Settings");
 
         FrameLayout frame = new FrameLayout(context);
         frame.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));

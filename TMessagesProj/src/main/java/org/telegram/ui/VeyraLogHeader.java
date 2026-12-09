@@ -28,12 +28,15 @@ import org.telegram.ui.Components.blur3.capture.IBlur3Capture;
 
 import java.util.ArrayList;
 
-// Veyra: the frame of the Action Log and the Group Action Log, laid out like Telegram's profile screen.
-// The profile card sits at the top in the peer's colours, under a transparent action bar; the tabs come
-// right below it on a sheet with rounded top corners and a frosted-glass background (the pages scroll under
-// it). While a page scrolls, the card slides up under the action bar and fades, the action bar takes the
-// card's colour and shows its title, and the tabs stay pinned below it. Without a card (the log of every
-// group) the action bar keeps its usual look and the blurred tabs sit right under it.
+// Veyra: the frame of the Observation screens (a person, a group, a channel) and the Group Action Log, laid
+// out like Telegram's profile screen. The profile card sits at the top in the peer's colours, under a
+// transparent action bar; the tabs come right below it on a sheet with rounded top corners and a
+// frosted-glass background (the pages scroll under it). While a page scrolls, the card slides up as in
+// Telegram's profile: the photo rises and shrinks into the top of the screen and melts away (Telegram's
+// ProfileGooeyView), the name and status stay centred in the action bar, the rest fades, and the tabs stay pinned below the bar. Pages always scroll far enough
+// for the tabs to stick (bottom padding), and the screen is told when they do (setOnStuckChanged: search and
+// calendar only show then). Without a card (the log of every group) the action bar keeps its usual look and
+// the blurred tabs sit right under it.
 // Fragments using it must not add their action bar to the container (setAddToContainer(false)): the header
 // adds it on top of everything.
 public class VeyraLogHeader {
@@ -48,7 +51,6 @@ public class VeyraLogHeader {
     public final VeyraSettingsBaseActivity.TabsCell tabs;
     private final VeyraProfileCard card;
     private final ActionBar actionBar;
-    private final View barBackground;
     private final FrameLayout tabsBar;
     private final ArrayList<View> pageViews = new ArrayList<>();
     private final ArrayList<View> paddedViews = new ArrayList<>();
@@ -66,6 +68,11 @@ public class VeyraLogHeader {
     private View activePage;
     private int collapse;
     private int headerHeight = -1;
+    private final ArrayList<Integer> basePadding = new ArrayList<>();
+    private boolean stuck;
+    private int syncTries;
+    private boolean searching;
+    private java.util.function.Consumer<Boolean> onStuckChanged;
 
     public VeyraLogHeader(Context context, ActionBar actionBar, VeyraProfileCard card) {
         this.actionBar = actionBar;
@@ -75,6 +82,9 @@ public class VeyraLogHeader {
 
         root = rootView = new Root(context);
         root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        stuck = card == null;
+        // Short pages get enough bottom padding to scroll the tabs up under the action bar.
+        root.getViewTreeObserver().addOnGlobalLayoutListener(this::updateBottomPadding);
 
         // What the glass shows: whatever is drawn behind the tabs (the pages, the card, the bar colour).
         blurCapture = (canvas, position) -> {
@@ -100,11 +110,8 @@ public class VeyraLogHeader {
 
         if (card != null) {
             root.addView(card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
-            barBackground = new View(context);
-            barBackground.setAlpha(0f);
-            root.addView(barBackground, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
-        } else {
-            barBackground = null;
+            // The photo's own layer, over the whole screen from its top, so it can rise into the top edge.
+            root.addView(card.getAvatarLayer(), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP));
         }
 
         tabsBar = new FrameLayout(context);
@@ -168,7 +175,8 @@ public class VeyraLogHeader {
         return blur != null && SharedConfig.chatBlurEnabled();
     }
 
-    // White items over the card's colours; the title and subtitle show once the card has slid away.
+    // White items over the card's colours. The card's own name and photo move into the bar, so the bar's
+    // title and subtitle stay hidden.
     private void styleActionBar() {
         actionBar.setBackgroundColor(Color.TRANSPARENT);
         actionBar.setCastShadows(false);
@@ -178,9 +186,6 @@ public class VeyraLogHeader {
         actionBar.setSubtitleColor(0xCCFFFFFF);
         actionBar.setSearchTextColor(Color.WHITE, false);
         actionBar.setSearchTextColor(0x99FFFFFF, true);
-        if (barBackground != null) {
-            barBackground.setBackgroundColor(card.getBarColor());
-        }
     }
 
     // Call after the card's peer (and so its colours) changed.
@@ -195,10 +200,58 @@ public class VeyraLogHeader {
         return card != null;
     }
 
+    // Called with true once the tabs reach the action bar, false when they leave it (always true without a card).
+    public void setOnStuckChanged(java.util.function.Consumer<Boolean> listener) {
+        onStuckChanged = listener;
+        if (listener != null) {
+            listener.accept(stuck);
+        }
+    }
+
+    public boolean isStuck() {
+        return stuck;
+    }
+
+    // While the search field is open it takes the bar: the card's photo and name leave it.
+    public void setSearching(boolean value) {
+        if (searching != value) {
+            searching = value;
+            updatePositions();
+        }
+    }
+
+    // Shows or hides an action bar item (search, calendar) with Telegram's scale-and-fade.
+    public static void showMenuItem(View item, boolean show, boolean animated) {
+        if (item == null) {
+            return;
+        }
+        if (!show && item.getVisibility() == View.VISIBLE && item.getTag() == null) {
+            animated = false; // made visible by someone else (the search field closing): hide at once
+        }
+        AndroidUtilities.updateViewVisibilityAnimated(item, show, 0.5f, false, animated);
+    }
+
+    // The layout manager for list pages. Like the one of Telegram's profile, it also lays out rows in the
+    // list's padding, which the list shows (clipToPadding off): above, under the tabs' glass; below, where a
+    // short list gets its extra bottom padding. Without it the rows of a short list under that padding were
+    // never laid out, its height couldn't be measured, and the list jumped back to its top after a tab
+    // switch, leaving its rows in the middle of the screen under a collapsed header.
+    public static LinearLayoutManager newLayoutManager(Context context) {
+        return new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false) {
+            @Override
+            protected void calculateExtraLayoutSpace(@NonNull RecyclerView.State state, @NonNull int[] extraLayoutSpace) {
+                super.calculateExtraLayoutSpace(state, extraLayoutSpace);
+                extraLayoutSpace[0] = Math.max(extraLayoutSpace[0], getPaddingTop());
+                extraLayoutSpace[1] = Math.max(extraLayoutSpace[1], getPaddingBottom());
+            }
+        };
+    }
+
     // A page that scrolls under the header: it gets the header's height as top padding.
     public void addPage(View page) {
         pageViews.add(page);
         paddedViews.add(page);
+        basePadding.add(page.getPaddingBottom());
         if (page instanceof RecyclerView) {
             ((RecyclerView) page).setClipToPadding(false);
             ((RecyclerView) page).addOnScrollListener(new RecyclerView.OnScrollListener() {
@@ -228,7 +281,15 @@ public class VeyraLogHeader {
             return;
         }
         activePage = page;
+        syncTries = 3;
         int c = Math.min(collapse, maxCollapse());
+        // Room to scroll that far before the page's own bottom padding is known (see updateBottomPadding):
+        // without it a short list can't reach the header's position, and the list's layout pushes its items
+        // down to the middle of the screen until the user scrolls.
+        int visible = root.getMeasuredHeight() - barHeight() - AndroidUtilities.dp(TABS_HEIGHT);
+        if (card != null && visible > 0 && page.getPaddingBottom() < visible) {
+            page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), visible);
+        }
         if (page instanceof RecyclerView && ((RecyclerView) page).getLayoutManager() instanceof LinearLayoutManager) {
             ((LinearLayoutManager) ((RecyclerView) page).getLayoutManager()).scrollToPositionWithOffset(0, -c);
         } else if (page instanceof ScrollView) {
@@ -243,12 +304,16 @@ public class VeyraLogHeader {
     }
 
     private void onPageScrolled(View page, int dx, int dy) {
-        if (blur != null && (dx != 0 || dy != 0)) {
+        if (dx == 0 && dy == 0) {
+            return; // a layout pass, not a scroll: the header keeps its state, updateBottomPadding re-syncs the page
+        }
+        if (blur != null) {
             blur.onScrolled(dx, dy);
         }
         if (page != activePage || page.getVisibility() != View.VISIBLE) {
             return;
         }
+        syncTries = 0;
         collapse = Math.max(0, offsetOf(page));
         updatePositions();
         root.invalidate();
@@ -290,10 +355,6 @@ public class VeyraLogHeader {
             return;
         }
         headerHeight = h;
-        if (barBackground != null) {
-            barBackground.getLayoutParams().height = barHeight();
-            barBackground.requestLayout();
-        }
         for (int i = 0; i < paddedViews.size(); i++) {
             applyPadding(paddedViews.get(i));
         }
@@ -324,17 +385,88 @@ public class VeyraLogHeader {
         int c = Math.min(collapse, max);
         float progress = max > 0 ? c / (float) max : 1f;
         card.setTranslationY(-c);
-        card.setContentAlpha(Math.max(0f, 1f - progress * 1.4f));
+        int statusBar = actionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0;
+        int menuWidth = actionBar.menu != null ? actionBar.menu.getMeasuredWidth() : AndroidUtilities.dp(48);
+        card.setCollapse(progress, c, statusBar, bar - statusBar, AndroidUtilities.dp(64), root.getMeasuredWidth() - menuWidth - AndroidUtilities.dp(8), searching);
         tabsBar.setTranslationY(Math.max(bar, card.getMeasuredHeight() - AndroidUtilities.dp(OVERLAP) - c));
-        float barAlpha = Math.max(0f, Math.min(1f, (progress - 0.55f) / 0.45f));
-        if (barBackground != null) {
-            barBackground.setAlpha(barAlpha);
-        }
         if (actionBar.getTitleTextView() != null) {
-            actionBar.getTitleTextView().setAlpha(barAlpha);
+            actionBar.getTitleTextView().setAlpha(0f);
         }
         if (actionBar.getSubtitleTextView() != null) {
-            actionBar.getSubtitleTextView().setAlpha(barAlpha);
+            actionBar.getSubtitleTextView().setAlpha(0f);
+        }
+        setStuck(max > 0 && c >= max - 1);
+    }
+
+    private void setStuck(boolean value) {
+        if (stuck != value) {
+            stuck = value;
+            if (onStuckChanged != null) {
+                onStuckChanged.accept(value);
+            }
+        }
+    }
+
+    // Enough bottom padding on every page for its content to scroll the tabs up to the action bar.
+    private void updateBottomPadding() {
+        if (card == null || headerHeight < 0) {
+            return;
+        }
+        int visible = root.getMeasuredHeight() - barHeight() - AndroidUtilities.dp(TABS_HEIGHT);
+        for (int i = 0; i < pageViews.size(); i++) {
+            View page = pageViews.get(i);
+            int content;
+            if (page instanceof RecyclerView) {
+                RecyclerView rv = (RecyclerView) page;
+                RecyclerView.Adapter<?> adapter = rv.getAdapter();
+                int count = adapter != null ? adapter.getItemCount() : 0;
+                if (count == 0) {
+                    content = 0;
+                } else {
+                    View first = rv.getLayoutManager() != null ? rv.getLayoutManager().findViewByPosition(0) : null;
+                    View last = rv.getLayoutManager() != null ? rv.getLayoutManager().findViewByPosition(count - 1) : null;
+                    content = first != null && last != null ? last.getBottom() - first.getTop() : Integer.MAX_VALUE / 2;
+                }
+            } else if (page instanceof ScrollView && ((ScrollView) page).getChildCount() > 0) {
+                content = ((ScrollView) page).getChildAt(0).getMeasuredHeight();
+            } else {
+                continue;
+            }
+            int padding = Math.max(basePadding.get(i), visible - content);
+            if (Math.abs(page.getPaddingBottom() - padding) > 1) {
+                page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), padding);
+                if (page == activePage) {
+                    syncTries = Math.max(syncTries, 2); // its content changed: keep it where the header is
+                }
+            }
+        }
+        syncActivePage();
+    }
+
+    // After a tab switch or new content, the shown page is scrolled to where the header is (a few tries, as
+    // its padding may still change); a scroll by the user ends it.
+    private void syncActivePage() {
+        View page = activePage;
+        if (page == null || syncTries <= 0 || page.getVisibility() == View.GONE) {
+            return;
+        }
+        int max = maxCollapse();
+        int c = Math.min(collapse, max);
+        int offset = Math.min(offsetOf(page), max);
+        if (Math.abs(offset - c) <= 1) {
+            syncTries = 0;
+            return;
+        }
+        if (page instanceof RecyclerView) {
+            RecyclerView rv = (RecyclerView) page;
+            if (rv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE || !(rv.getLayoutManager() instanceof LinearLayoutManager)) {
+                return;
+            }
+            syncTries--;
+            ((LinearLayoutManager) rv.getLayoutManager()).scrollToPositionWithOffset(0, -c);
+        } else if (page instanceof ScrollView) {
+            syncTries--;
+            page.post(() -> ((ScrollView) page).scrollTo(0, c));
         }
     }
 
