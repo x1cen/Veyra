@@ -1033,13 +1033,42 @@ public final class VeyraStatsViews {
 
     // A list of short findings, each with a coloured mark in front.
     public static LinearLayout insights(Context context, java.util.List<CharSequence> lines, java.util.List<Integer> colors) {
+        return insights(context, lines, colors, null);
+    }
+
+    // Findings as Telegram-style rows: the topic's icon in a tinted circle, the sentence next to it, a thin
+    // divider between rows. icons may be null (or shorter): a coloured dot is drawn instead.
+    public static LinearLayout insights(Context context, java.util.List<CharSequence> lines, java.util.List<Integer> colors, java.util.List<Integer> icons) {
         LinearLayout box = new LinearLayout(context);
         box.setOrientation(LinearLayout.VERTICAL);
+        int divider = Theme.getColor(Theme.key_divider);
         for (int i = 0; i < lines.size(); i++) {
+            int color = colors.get(i);
             LinearLayout row = new LinearLayout(context);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            View mark = new View(context);
-            mark.setBackground(card(colors.get(i), 3));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(8), 0, dp(8));
+
+            android.widget.ImageView badge = new android.widget.ImageView(context);
+            GradientDrawable circle = new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(Theme.multAlpha(color, 0.15f));
+            badge.setBackground(circle);
+            badge.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+            int icon = icons != null && i < icons.size() && icons.get(i) != null ? icons.get(i) : 0;
+            if (icon != 0) {
+                badge.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+                badge.setPadding(dp(7), dp(7), dp(7), dp(7));
+                badge.setImageResource(icon);
+                badge.setColorFilter(new android.graphics.PorterDuffColorFilter(color, android.graphics.PorterDuff.Mode.SRC_IN));
+            } else {
+                GradientDrawable dot = new GradientDrawable();
+                dot.setShape(GradientDrawable.OVAL);
+                dot.setColor(color);
+                dot.setSize(dp(8), dp(8));
+                badge.setImageDrawable(dot);
+            }
+
             TextView text = new TextView(context);
             text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
             text.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
@@ -1048,12 +1077,18 @@ public final class VeyraStatsViews {
             text.setText(lines.get(i));
             if (LocaleController.isRTL) {
                 row.addView(text, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-                row.addView(mark, LayoutHelper.createLinear(4, 18, Gravity.TOP, 10, 1, 0, 0));
+                row.addView(badge, LayoutHelper.createLinear(34, 34, Gravity.CENTER_VERTICAL, 12, 0, 0, 0));
             } else {
-                row.addView(mark, LayoutHelper.createLinear(4, 18, Gravity.TOP, 0, 1, 10, 0));
+                row.addView(badge, LayoutHelper.createLinear(34, 34, Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
                 row.addView(text, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
             }
-            box.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, i == 0 ? 0 : 10, 0, 0));
+            if (i > 0) {
+                View line = new View(context);
+                line.setBackgroundColor(divider);
+                box.addView(line, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, LocaleController.isRTL ? 0 : 46, 0, LocaleController.isRTL ? 46 : 0, 0));
+                line.getLayoutParams().height = Math.max(1, AndroidUtilities.dp(0.5f));
+            }
+            box.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
         return box;
     }

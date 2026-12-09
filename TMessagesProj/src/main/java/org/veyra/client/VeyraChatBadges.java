@@ -141,8 +141,8 @@ public final class VeyraChatBadges {
 
     // The icons in order: deleted for both sides (red), read receipts hidden, deleted messages kept. Null when none.
     private static Drawable[] icons(int account, long dialogId, int iconColor, int alertColor) {
-        if (dialogId == 0) {
-            return null;
+        if (dialogId == 0 || dialogId == org.telegram.messenger.UserConfig.getInstance(account).getClientUserId()) {
+            return null; // Saved Messages: no Veyra marks
         }
         ArrayList<Drawable> icons = new ArrayList<>(4);
         if (VeyraDeletedAccounts.isDeletedAccountDialog(account, dialogId)) {

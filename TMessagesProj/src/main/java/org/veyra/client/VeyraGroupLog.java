@@ -420,6 +420,11 @@ public final class VeyraGroupLog {
     // Counted per hour in SQL (small result), then spread to local days and hours here. Read on the storage
     // queue; the result arrives on the UI thread.
     public static void loadStoredMessageStats(int account, java.util.Collection<Long> gids, int from, org.telegram.messenger.Utilities.Callback<MessageStats> callback) {
+        loadStoredMessageStats(account, gids, from, 0, callback);
+    }
+
+    // to: the last second to count, 0 = up to now.
+    public static void loadStoredMessageStats(int account, java.util.Collection<Long> gids, int from, int to, org.telegram.messenger.Utilities.Callback<MessageStats> callback) {
         final ArrayList<Long> ids = new ArrayList<>(gids);
         MessagesStorage storage = MessagesStorage.getInstance(account);
         storage.getStorageQueue().postRunnable(() -> {
@@ -435,8 +440,8 @@ public final class VeyraGroupLog {
                     SQLiteDatabase db = storage.getDatabase();
                     if (db != null) {
                         c = db.queryFinalized(String.format(Locale.US,
-                                "SELECT date / 3600, out, COUNT(*) FROM messages_v2 WHERE uid IN(%s) AND mid > 0 AND date >= %d GROUP BY date / 3600, out ORDER BY date / 3600",
-                                in, Math.max(0, from)));
+                                "SELECT date / 3600, out, COUNT(*) FROM messages_v2 WHERE uid IN(%s) AND mid > 0 AND date >= %d AND date <= %d GROUP BY date / 3600, out ORDER BY date / 3600",
+                                in, Math.max(0, from), to > 0 ? to : Integer.MAX_VALUE));
                         java.util.Calendar cal = java.util.Calendar.getInstance();
                         int firstDow = cal.getFirstDayOfWeek();
                         java.util.HashSet<Long> days = new java.util.HashSet<>();

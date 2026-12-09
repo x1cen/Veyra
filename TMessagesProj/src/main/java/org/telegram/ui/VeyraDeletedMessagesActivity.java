@@ -77,13 +77,9 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
     private static final int TAB_GROUPS = 2;
     private static final int TAB_CHANNELS = 3;
 
-    private static final int RANGE_ALL = 0;
-    private static final int RANGE_TODAY = 1;
-    private static final int RANGE_7 = 2;
-    private static final int RANGE_30 = 3;
-    private static final int RANGE_CUSTOM = 4;
-    private static final int[] RANGE_IDS = {RANGE_ALL, RANGE_TODAY, RANGE_7, RANGE_30, RANGE_CUSTOM};
-    private static final String[] RANGE_TITLES = {"All Time", "Today", "Last 7 Days", "Last 30 Days", "Custom Period…"};
+    // Periods as in VeyraPeriodSheet (presets in days, CUSTOM = any from / to).
+    private static final int RANGE_ALL = VeyraPeriodSheet.ALL;
+    private static final int RANGE_CUSTOM = VeyraPeriodSheet.CUSTOM;
     private static final long FIRST_DAY_MS = 1376438400000L;
 
     private static final int VIEW_HEADER = 0;
@@ -378,7 +374,7 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
 
     private boolean inRange(int date) {
         if (rangePreset == RANGE_ALL) return true;
-        return date >= rangeFrom && (rangeTo == 0 || date < rangeTo);
+        return date >= rangeFrom && (rangeTo == 0 || date <= rangeTo);
     }
 
     private boolean matches(Item item) {
@@ -459,71 +455,21 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
     }
 
     private String rangeTitle() {
-        if (rangePreset == RANGE_CUSTOM) {
-            return VeyraActionLogActivity.fullDate(rangeFrom) + " – " + VeyraActionLogActivity.fullDate(Math.max(rangeFrom, rangeTo - 1));
-        }
-        for (int i = 0; i < RANGE_IDS.length; i++) {
-            if (RANGE_IDS[i] == rangePreset) return RANGE_TITLES[i];
-        }
-        return "";
-    }
-
-    private void setPreset(int preset) {
-        int now = (int) (System.currentTimeMillis() / 1000L);
-        int today = (int) VeyraActionStats.dayStart(now);
-        rangePreset = preset;
-        rangeTo = 0;
-        switch (preset) {
-            case RANGE_TODAY: rangeFrom = today; break;
-            case RANGE_7: rangeFrom = today - 6 * 86400; break;
-            case RANGE_30: rangeFrom = today - 29 * 86400; break;
-            default: rangeFrom = 0; break;
-        }
-        rebuild();
+        return VeyraPeriodSheet.label(rangePreset, rangeFrom, rangeTo);
     }
 
     private void showPeriodPicker() {
-        if (getParentActivity() == null) return;
-        CharSequence[] items = new CharSequence[RANGE_TITLES.length];
-        for (int i = 0; i < items.length; i++) {
-            items[i] = (RANGE_IDS[i] == rangePreset ? "✓  " : "") + RANGE_TITLES[i];
+        long min = 0;
+        for (int i = 0; i < all.size(); i++) {
+            int d = all.get(i).deletedAt;
+            if (d > 0 && (min == 0 || d * 1000L < min)) min = d * 1000L;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle("Deleted During");
-        builder.setItems(items, (dialog, which) -> {
-            if (RANGE_IDS[which] == RANGE_CUSTOM) {
-                int now = (int) (System.currentTimeMillis() / 1000L);
-                int from = rangePreset == RANGE_CUSTOM ? rangeFrom : (int) VeyraActionStats.dayStart(now - 29 * 86400);
-                int to = rangePreset == RANGE_CUSTOM && rangeTo > 0 ? rangeTo - 86400 : (int) VeyraActionStats.dayStart(now);
-                showCustomRange(from, to);
-            } else {
-                setPreset(RANGE_IDS[which]);
-            }
-        });
-        showDialog(builder.create());
-    }
-
-    private void showCustomRange(int fromDay, int toDay) {
-        if (getParentActivity() == null) return;
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle("Custom Period");
-        builder.setItems(new CharSequence[]{"From:  " + VeyraActionLogActivity.fullDate(fromDay), "To:  " + VeyraActionLogActivity.fullDate(toDay)}, (dialog, which) -> {
-            org.telegram.ui.ActionBar.BottomSheet.Builder picker = AlertsCreator.createCalendarPickerDialog(getParentActivity(),
-                    which == 0 ? FIRST_DAY_MS : fromDay * 1000L,
-                    day -> AndroidUtilities.runOnUIThread(() -> showCustomRange(which == 0 ? day : fromDay, which == 0 ? Math.max(day, toDay) : day), 200),
-                    null);
-            if (picker != null) {
-                showDialog(picker.create());
-            }
-        });
-        builder.setPositiveButton("Apply", (dialog, which) -> {
-            rangePreset = RANGE_CUSTOM;
-            rangeFrom = fromDay;
-            rangeTo = toDay + 86400;
+        VeyraPeriodSheet.show(this, rangePreset, rangeFrom, rangeTo, min, (preset, from, to) -> {
+            rangePreset = preset;
+            rangeFrom = from;
+            rangeTo = to;
             rebuild();
         });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
     }
 
     // A list of the chats (or senders) with their counts, most first.
@@ -694,7 +640,7 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         other.addSubItem(MENU_BY_CHAT, R.drawable.msg_discussion, "Filter by Chat");
         other.addSubItem(MENU_BY_PERSON, R.drawable.msg_openprofile, "Filter by Person");
         other.addSubItem(MENU_CLEAR_FILTERS, R.drawable.msg_clear, "Clear Filters");
-        other.addSubItem(MENU_SETTINGS, R.drawable.msg_settings, "Message History Settings");
+        other.addSubItem(MENU_SETTINGS, R.drawable.msg_settings, "Settings");
 
         FrameLayout frame = new FrameLayout(context);
         frame.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
