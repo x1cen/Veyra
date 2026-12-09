@@ -160,8 +160,11 @@ public final class VeyraStatsViews {
         private ValueFormatter formatter = String::valueOf;
         private int max = 1;
         private int selected = -1;
+        private boolean showAverage;
+        private float average;
 
         private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint avgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint labelPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint tipPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -174,6 +177,16 @@ public final class VeyraStatsViews {
             tipPaint.setTextSize(dp(12));
             tipPaint.setTypeface(AndroidUtilities.bold());
             gridPaint.setStrokeWidth(Math.max(1, dp(0.5f)));
+            avgPaint.setStyle(Paint.Style.STROKE);
+            avgPaint.setStrokeWidth(dp(1.2f));
+            avgPaint.setPathEffect(new android.graphics.DashPathEffect(new float[]{dp(4), dp(3)}, 0));
+        }
+
+        // A dashed line at the average of the bars' totals, labelled "avg".
+        public BarChartView withAverage() {
+            showAverage = true;
+            invalidate();
+            return this;
         }
 
         public void set(String[] labels, int[][] series, int[] colors, String[] names, ValueFormatter formatter) {
@@ -183,9 +196,12 @@ public final class VeyraStatsViews {
             this.names = names;
             if (formatter != null) this.formatter = formatter;
             max = 1;
+            long sum = 0;
             for (int i = 0; i < labels.length; i++) {
                 max = Math.max(max, total(i));
+                sum += total(i);
             }
+            average = labels.length > 0 ? sum / (float) labels.length : 0;
             selected = -1;
             invalidate();
         }
@@ -284,6 +300,21 @@ public final class VeyraStatsViews {
                     }
                     y -= h;
                 }
+            }
+
+            if (showAverage && average > 0 && n > 2) {
+                float y = bottom - chartHeight * average / max;
+                avgPaint.setColor(Theme.multAlpha(black, 0.55f));
+                canvas.drawLine(0, y, width, y, avgPaint);
+                String avg = "avg " + (average >= 10 ? formatter.format(Math.round(average)) : String.format(java.util.Locale.US, "%.1f", average));
+                float tw = labelPaint.measureText(avg);
+                float tx = LocaleController.isRTL ? 0 : width - tw;
+                tipBg.setColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+                rect.set(tx - dp(3), y - dp(14), tx + tw + dp(3), y - dp(2));
+                canvas.drawRoundRect(rect, dp(4), dp(4), tipBg);
+                labelPaint.setColor(black);
+                canvas.drawText(avg, tx, y - dp(4), labelPaint);
+                labelPaint.setColor(gray);
             }
 
             // Labels: every step-th bucket, about one per 64dp.
@@ -455,6 +486,586 @@ public final class VeyraStatsViews {
                 canvas.drawText(text, left + dp(8), dp(15), tipPaint);
             }
         }
+    }
+
+    // ---- tooltip shared by the new charts ----
+
+    static void drawTip(Canvas canvas, String text, float cx, float viewWidth, TextPaint paint, Paint bg, RectF rect, int textColor) {
+        text = TextUtils.ellipsize(text, paint, viewWidth - dp(16), TextUtils.TruncateAt.END).toString();
+        float w = paint.measureText(text) + dp(16);
+        float left = Math.max(0, Math.min(viewWidth - w, cx - w / 2));
+        rect.set(left, 0, left + w, dp(22));
+        bg.setColor(Theme.multAlpha(textColor, 0.08f));
+        canvas.drawRoundRect(rect, dp(8), dp(8), bg);
+        paint.setColor(textColor);
+        canvas.drawText(text, left + dp(8), dp(15), paint);
+    }
+
+    // ---- donut ----
+
+    // A ring split by share, the total (or the tapped part) in the middle, and a legend with values and
+    // percentages beside it. Tap a part or its legend row to see it in the middle.
+    public static final class DonutView extends View {
+        private static final int ROW = 26;
+
+        private String[] names = new String[0];
+        private int[] values = new int[0];
+        private int[] colors = new int[0];
+        private String centerValue = "";
+        private String centerLabel = "";
+        private ValueFormatter formatter = String::valueOf;
+        private int total;
+        private int selected = -1;
+
+        private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint valuePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint smallPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint rowPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint rowValuePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        public DonutView(Context context) {
+            super(context);
+            arcPaint.setStyle(Paint.Style.STROKE);
+            valuePaint.setTypeface(AndroidUtilities.bold());
+            valuePaint.setTextSize(dp(20));
+            valuePaint.setTextAlign(Paint.Align.CENTER);
+            smallPaint.setTextSize(dp(11));
+            smallPaint.setTextAlign(Paint.Align.CENTER);
+            rowPaint.setTextSize(dp(13));
+            rowValuePaint.setTextSize(dp(13));
+            rowValuePaint.setTypeface(AndroidUtilities.bold());
+        }
+
+        // Parts with 0 are left out.
+        public void set(String[] names, int[] values, int[] colors, String centerValue, String centerLabel, ValueFormatter formatter) {
+            int n = 0;
+            for (int v : values) if (v > 0) n++;
+            this.names = new String[n];
+            this.values = new int[n];
+            this.colors = new int[n];
+            total = 0;
+            for (int i = 0, j = 0; i < values.length; i++) {
+                if (values[i] <= 0) continue;
+                this.names[j] = names[i];
+                this.values[j] = values[i];
+                this.colors[j] = colors[i];
+                total += values[i];
+                j++;
+            }
+            this.centerValue = centerValue;
+            this.centerLabel = centerLabel;
+            if (formatter != null) this.formatter = formatter;
+            selected = -1;
+            requestLayout();
+            invalidate();
+        }
+
+        private float ring() {
+            return Math.min(dp(124), getWidth() * 0.4f);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int width = MeasureSpec.getSize(widthMeasureSpec);
+            float ring = Math.min(dp(124), width * 0.4f);
+            setMeasuredDimension(width, (int) Math.max(ring, dp(ROW) * names.length) + dp(4));
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (event.getAction() != MotionEvent.ACTION_DOWN || names.length == 0) {
+                return event.getAction() == MotionEvent.ACTION_UP || super.onTouchEvent(event);
+            }
+            float ring = ring();
+            boolean rtl = LocaleController.isRTL;
+            float cx = rtl ? getWidth() - ring / 2 : ring / 2;
+            float cy = getHeight() / 2f;
+            float x = event.getX(), y = event.getY();
+            int hit = -1;
+            if (Math.abs(x - cx) <= ring / 2 && Math.abs(y - cy) <= ring / 2) {
+                double angle = Math.toDegrees(Math.atan2(y - cy, x - cx)) + 90;
+                if (angle < 0) angle += 360;
+                float acc = 0;
+                for (int i = 0; i < values.length; i++) {
+                    acc += 360f * values[i] / Math.max(1, total);
+                    if (angle <= acc) {
+                        hit = i;
+                        break;
+                    }
+                }
+            } else {
+                float listTop = (getHeight() - dp(ROW) * names.length) / 2f;
+                int row = (int) ((y - listTop) / dp(ROW));
+                if (row >= 0 && row < names.length) hit = row;
+            }
+            selected = hit == selected ? -1 : hit;
+            invalidate();
+            return true;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            boolean rtl = LocaleController.isRTL;
+            float ring = ring();
+            float stroke = dp(15);
+            float cx = rtl ? getWidth() - ring / 2 : ring / 2;
+            float cy = getHeight() / 2f;
+            float radius = ring / 2 - stroke / 2 - dp(3);
+            rect.set(cx - radius, cy - radius, cx + radius, cy + radius);
+            arcPaint.setStrokeWidth(stroke);
+            if (total <= 0) {
+                arcPaint.setColor(Theme.multAlpha(gray, 0.15f));
+                canvas.drawArc(rect, 0, 360, false, arcPaint);
+            } else {
+                float start = -90;
+                float gap = values.length > 1 ? 2.2f : 0;
+                for (int i = 0; i < values.length; i++) {
+                    float sweep = 360f * values[i] / total;
+                    boolean dim = selected >= 0 && selected != i;
+                    arcPaint.setColor(dim ? Theme.multAlpha(colors[i], 0.3f) : colors[i]);
+                    arcPaint.setStrokeWidth(selected == i ? stroke + dp(4) : stroke);
+                    canvas.drawArc(rect, start + gap / 2, Math.max(0.5f, sweep - gap), false, arcPaint);
+                    start += sweep;
+                }
+            }
+            String big = selected >= 0 ? percent(values[selected], total) : centerValue;
+            String small = selected >= 0 ? names[selected] : centerLabel;
+            valuePaint.setColor(selected >= 0 ? colors[selected] : black);
+            canvas.drawText(big, cx, cy + dp(3), valuePaint);
+            smallPaint.setColor(gray);
+            String smallText = TextUtils.ellipsize(small, smallPaint, radius * 1.5f, TextUtils.TruncateAt.END).toString();
+            canvas.drawText(smallText, cx, cy + dp(18), smallPaint);
+
+            // Legend: dot, name, value and share.
+            float listLeft = rtl ? 0 : ring + dp(18);
+            float listRight = rtl ? getWidth() - ring - dp(18) : getWidth();
+            float listTop = (getHeight() - dp(ROW) * names.length) / 2f;
+            for (int i = 0; i < names.length; i++) {
+                float rowCy = listTop + dp(ROW) * i + dp(ROW) / 2f;
+                boolean dim = selected >= 0 && selected != i;
+                dotPaint.setColor(dim ? Theme.multAlpha(colors[i], 0.35f) : colors[i]);
+                float dotX = rtl ? listRight - dp(5) : listLeft + dp(5);
+                canvas.drawCircle(dotX, rowCy, dp(5), dotPaint);
+                String value = formatter.format(values[i]) + "  " + percent(values[i], total);
+                rowValuePaint.setColor(dim ? Theme.multAlpha(black, 0.45f) : black);
+                float vw = rowValuePaint.measureText(value);
+                rowPaint.setColor(dim ? Theme.multAlpha(gray, 0.6f) : gray);
+                float nameSpace = listRight - listLeft - dp(16) - vw - dp(8);
+                String name = TextUtils.ellipsize(names[i], rowPaint, Math.max(0, nameSpace), TextUtils.TruncateAt.END).toString();
+                float baseline = rowCy + dp(4.5f);
+                if (rtl) {
+                    canvas.drawText(name, listRight - dp(16) - rowPaint.measureText(name), baseline, rowPaint);
+                    canvas.drawText(value, listLeft, baseline, rowValuePaint);
+                } else {
+                    canvas.drawText(name, listLeft + dp(16), baseline, rowPaint);
+                    canvas.drawText(value, listRight - vw, baseline, rowValuePaint);
+                }
+            }
+        }
+    }
+
+    static String percent(int part, int total) {
+        if (total <= 0) return "—";
+        float p = part * 100f / total;
+        return p > 0 && p < 1 ? "<1%" : Math.round(p) + "%";
+    }
+
+    // ---- line / area chart ----
+
+    // Smooth lines, one per series, the first one filled with a fading area. Tap or drag to read a point.
+    public static final class LineChartView extends View {
+        private static final int CHART_HEIGHT = 150;
+        private static final int LABELS_HEIGHT = 22;
+        private static final int TOOLTIP_HEIGHT = 26;
+
+        private String[] labels = new String[0];
+        private int[][] series = new int[0][];
+        private int[] colors = new int[0];
+        private String[] names = new String[0];
+        private ValueFormatter formatter = String::valueOf;
+        private int max = 1;
+        private int selected = -1;
+        private boolean fillAll;
+
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint labelPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint tipPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint tipBg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final android.graphics.Path path = new android.graphics.Path();
+        private final android.graphics.Path area = new android.graphics.Path();
+
+        public LineChartView(Context context) {
+            super(context);
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeWidth(dp(2.2f));
+            linePaint.setStrokeCap(Paint.Cap.ROUND);
+            linePaint.setStrokeJoin(Paint.Join.ROUND);
+            labelPaint.setTextSize(dp(11));
+            tipPaint.setTextSize(dp(12));
+            tipPaint.setTypeface(AndroidUtilities.bold());
+            gridPaint.setStrokeWidth(Math.max(1, dp(0.5f)));
+        }
+
+        public LineChartView fillAll() {
+            fillAll = true;
+            return this;
+        }
+
+        public void set(String[] labels, int[][] series, int[] colors, String[] names, ValueFormatter formatter) {
+            this.labels = labels;
+            this.series = series;
+            this.colors = colors;
+            this.names = names;
+            if (formatter != null) this.formatter = formatter;
+            max = 1;
+            for (int[] s : series) for (int v : s) max = Math.max(max, v);
+            selected = -1;
+            invalidate();
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(TOOLTIP_HEIGHT + CHART_HEIGHT + LABELS_HEIGHT));
+        }
+
+        private float xOf(int i) {
+            int n = labels.length;
+            float pad = dp(6);
+            float w = getWidth() - pad * 2;
+            float x = n <= 1 ? getWidth() / 2f : pad + w * i / (n - 1);
+            return LocaleController.isRTL ? getWidth() - x : x;
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int n = labels.length;
+            if (n == 0) return false;
+            int action = event.getAction();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                getParent().requestDisallowInterceptTouchEvent(true);
+                int best = 0;
+                float bestD = Float.MAX_VALUE;
+                for (int i = 0; i < n; i++) {
+                    float d = Math.abs(xOf(i) - event.getX());
+                    if (d < bestD) {
+                        bestD = d;
+                        best = i;
+                    }
+                }
+                if (best != selected) {
+                    selected = best;
+                    invalidate();
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                getParent().requestDisallowInterceptTouchEvent(false);
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+            float top = dp(TOOLTIP_HEIGHT);
+            float bottom = top + dp(CHART_HEIGHT);
+            float width = getWidth();
+            int n = labels.length;
+
+            gridPaint.setColor(Theme.multAlpha(gray, 0.22f));
+            for (int i = 0; i <= 3; i++) {
+                float y = bottom - (bottom - top) * i / 3f;
+                canvas.drawLine(0, y, width, y, gridPaint);
+            }
+            labelPaint.setColor(gray);
+            String maxText = formatter.format(max);
+            canvas.drawText(maxText, LocaleController.isRTL ? width - labelPaint.measureText(maxText) : 0, top - dp(4), labelPaint);
+            if (n == 0) return;
+
+            float chartHeight = bottom - top - dp(16);
+            for (int s = series.length - 1; s >= 0; s--) {
+                int[] v = series[s];
+                path.reset();
+                float px = 0, py = 0;
+                for (int i = 0; i < n; i++) {
+                    float x = xOf(i);
+                    float y = bottom - chartHeight * (i < v.length ? v[i] : 0) / max;
+                    if (i == 0) {
+                        path.moveTo(x, y);
+                    } else {
+                        float mx = (px + x) / 2;
+                        path.cubicTo(mx, py, mx, y, x, y);
+                    }
+                    px = x;
+                    py = y;
+                }
+                if (n == 1) path.lineTo(px + 0.1f, py);
+                if (s == 0 || fillAll) {
+                    area.set(path);
+                    area.lineTo(xOf(n - 1), bottom);
+                    area.lineTo(xOf(0), bottom);
+                    area.close();
+                    fillPaint.setShader(new android.graphics.LinearGradient(0, top, 0, bottom,
+                            Theme.multAlpha(colors[s], fillAll ? 0.22f : 0.32f), Theme.multAlpha(colors[s], 0f), android.graphics.Shader.TileMode.CLAMP));
+                    canvas.drawPath(area, fillPaint);
+                }
+                linePaint.setColor(colors[s]);
+                canvas.drawPath(path, linePaint);
+            }
+
+            int step = Math.max(1, (int) Math.ceil(n / Math.max(1f, width / dp(64))));
+            for (int i = 0; i < n; i += step) {
+                String text = labels[i];
+                if (text == null) continue;
+                float w = labelPaint.measureText(text);
+                float x = Math.max(0, Math.min(width - w, xOf(i) - w / 2));
+                canvas.drawText(text, x, bottom + dp(15), labelPaint);
+            }
+
+            if (selected >= 0 && selected < n) {
+                float x = xOf(selected);
+                gridPaint.setColor(Theme.multAlpha(black, 0.3f));
+                canvas.drawLine(x, top, x, bottom, gridPaint);
+                StringBuilder sb = new StringBuilder(labels[selected]).append(":  ");
+                for (int s = 0; s < series.length; s++) {
+                    int value = selected < series[s].length ? series[s][selected] : 0;
+                    float y = bottom - chartHeight * value / max;
+                    dotPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+                    canvas.drawCircle(x, y, dp(5), dotPaint);
+                    dotPaint.setColor(colors[s]);
+                    canvas.drawCircle(x, y, dp(3.5f), dotPaint);
+                    if (s > 0) sb.append("  ·  ");
+                    if (series.length > 1 && names != null && s < names.length) sb.append(names[s]).append(' ');
+                    sb.append(formatter.format(value));
+                }
+                drawTip(canvas, sb.toString(), x, width, tipPaint, tipBg, rect, black);
+            }
+        }
+    }
+
+    // ---- two sides compared ----
+
+    // Rows of "label: left value | right value" over a bar split by their shares (e.g. them vs. you).
+    public static final class SplitBarsView extends View {
+        private static final int ROW = 46;
+
+        private String[] labels = new String[0];
+        private int[] left = new int[0];
+        private int[] right = new int[0];
+        private String[] leftText = new String[0];
+        private String[] rightText = new String[0];
+        private int leftColor;
+        private int rightColor;
+
+        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint labelPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint valuePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        public SplitBarsView(Context context) {
+            super(context);
+            labelPaint.setTextSize(dp(13));
+            labelPaint.setTextAlign(Paint.Align.CENTER);
+            valuePaint.setTextSize(dp(13));
+            valuePaint.setTypeface(AndroidUtilities.bold());
+        }
+
+        // The shares come from left/right; leftText/rightText are what is written (may be null: the numbers).
+        public void set(String[] labels, int[] left, int[] right, String[] leftText, String[] rightText, int leftColor, int rightColor) {
+            this.labels = labels;
+            this.left = left;
+            this.right = right;
+            this.leftText = leftText;
+            this.rightText = rightText;
+            this.leftColor = leftColor;
+            this.rightColor = rightColor;
+            requestLayout();
+            invalidate();
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(ROW) * labels.length);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            float width = getWidth();
+            boolean rtl = LocaleController.isRTL;
+            for (int i = 0; i < labels.length; i++) {
+                float rowTop = dp(ROW) * i;
+                float baseline = rowTop + dp(17);
+                labelPaint.setColor(gray);
+                canvas.drawText(labels[i], width / 2, baseline, labelPaint);
+                String lt = leftText != null && leftText[i] != null ? leftText[i] : String.valueOf(left[i]);
+                String rt = rightText != null && rightText[i] != null ? rightText[i] : String.valueOf(right[i]);
+                // "left" is the first side; in RTL it is drawn on the right.
+                valuePaint.setColor(leftColor);
+                canvas.drawText(lt, rtl ? width - valuePaint.measureText(lt) : 0, baseline, valuePaint);
+                valuePaint.setColor(rightColor);
+                canvas.drawText(rt, rtl ? 0 : width - valuePaint.measureText(rt), baseline, valuePaint);
+
+                float barTop = rowTop + dp(25);
+                float barH = dp(8);
+                int total = left[i] + right[i];
+                float split = total <= 0 ? 0.5f : left[i] / (float) total;
+                float r = barH / 2;
+                float gap = total > 0 && left[i] > 0 && right[i] > 0 ? dp(2) : 0;
+                float firstW = width * split;
+                barPaint.setColor(total <= 0 ? Theme.multAlpha(gray, 0.15f) : leftColor);
+                if (rtl) {
+                    rect.set(width - firstW + gap / 2, barTop, width, barTop + barH);
+                } else {
+                    rect.set(0, barTop, firstW - gap / 2, barTop + barH);
+                }
+                if (firstW > 0 || total <= 0) canvas.drawRoundRect(rect, r, r, barPaint);
+                barPaint.setColor(total <= 0 ? Theme.multAlpha(gray, 0.15f) : rightColor);
+                if (rtl) {
+                    rect.set(0, barTop, width - firstW - gap / 2, barTop + barH);
+                } else {
+                    rect.set(firstW + gap / 2, barTop, width, barTop + barH);
+                }
+                if (width - firstW > 0) canvas.drawRoundRect(rect, r, r, barPaint);
+            }
+        }
+    }
+
+    // ---- horizontal bars ----
+
+    // One row per item: its name, a bar per series and the value at the bar's end. Good for rankings
+    // and distributions (reply speed, reactions, kinds of messages).
+    public static final class HBarsView extends View {
+        private String[] labels = new String[0];
+        private int[][] series = new int[0][];
+        private int[] colors = new int[0];
+        private ValueFormatter formatter = String::valueOf;
+        private int max = 1;
+        private float labelWidth;
+
+        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint labelPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint valuePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        public HBarsView(Context context) {
+            super(context);
+            labelPaint.setTextSize(dp(13));
+            valuePaint.setTextSize(dp(12));
+            valuePaint.setTypeface(AndroidUtilities.bold());
+        }
+
+        public void set(String[] labels, int[][] series, int[] colors, ValueFormatter formatter) {
+            this.labels = labels;
+            this.series = series;
+            this.colors = colors;
+            if (formatter != null) this.formatter = formatter;
+            max = 1;
+            for (int[] s : series) for (int v : s) max = Math.max(max, v);
+            requestLayout();
+            invalidate();
+        }
+
+        private int rowHeight() {
+            return series.length > 1 ? dp(14 + 9 * series.length) : dp(28);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), rowHeight() * labels.length);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            float width = getWidth();
+            boolean rtl = LocaleController.isRTL;
+            labelWidth = 0;
+            for (String l : labels) labelWidth = Math.max(labelWidth, labelPaint.measureText(l));
+            labelWidth = Math.min(labelWidth, width * 0.34f) + dp(10);
+            float valueSpace = dp(44);
+            float barSpace = Math.max(dp(20), width - labelWidth - valueSpace);
+            int rowH = rowHeight();
+            float barH = series.length > 1 ? dp(7) : dp(10);
+            for (int i = 0; i < labels.length; i++) {
+                float rowTop = rowH * i;
+                labelPaint.setColor(black);
+                String label = TextUtils.ellipsize(labels[i], labelPaint, labelWidth - dp(10), TextUtils.TruncateAt.END).toString();
+                float labelY = rowTop + rowH / 2f + dp(4.5f);
+                canvas.drawText(label, rtl ? width - labelPaint.measureText(label) : 0, labelY, labelPaint);
+                float barsTop = rowTop + (rowH - (barH * series.length + dp(2) * (series.length - 1))) / 2f;
+                for (int s = 0; s < series.length; s++) {
+                    int v = i < series[s].length ? series[s][i] : 0;
+                    float w = v <= 0 ? 0 : Math.max(dp(3), barSpace * v / max);
+                    float y = barsTop + s * (barH + dp(2));
+                    float x0 = rtl ? width - labelWidth - w : labelWidth;
+                    barPaint.setColor(Theme.multAlpha(gray, 0.1f));
+                    rect.set(rtl ? width - labelWidth - barSpace : labelWidth, y, rtl ? width - labelWidth : labelWidth + barSpace, y + barH);
+                    canvas.drawRoundRect(rect, barH / 2, barH / 2, barPaint);
+                    if (w > 0) {
+                        barPaint.setColor(colors[s % colors.length]);
+                        rect.set(x0, y, x0 + w, y + barH);
+                        canvas.drawRoundRect(rect, barH / 2, barH / 2, barPaint);
+                    }
+                    String text = formatter.format(v);
+                    valuePaint.setColor(series.length > 1 ? colors[s % colors.length] : gray);
+                    float tx = rtl ? width - labelWidth - barSpace - dp(6) - valuePaint.measureText(text) : labelWidth + barSpace + dp(6);
+                    canvas.drawText(text, Math.max(0, tx), y + barH / 2 + dp(4), valuePaint);
+                }
+            }
+        }
+    }
+
+    // ---- highlights ----
+
+    // A list of short findings, each with a coloured mark in front.
+    public static LinearLayout insights(Context context, java.util.List<CharSequence> lines, java.util.List<Integer> colors) {
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < lines.size(); i++) {
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            View mark = new View(context);
+            mark.setBackground(card(colors.get(i), 3));
+            TextView text = new TextView(context);
+            text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            text.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            text.setLineSpacing(dp(2), 1f);
+            text.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+            text.setText(lines.get(i));
+            if (LocaleController.isRTL) {
+                row.addView(text, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+                row.addView(mark, LayoutHelper.createLinear(4, 18, Gravity.TOP, 10, 1, 0, 0));
+            } else {
+                row.addView(mark, LayoutHelper.createLinear(4, 18, Gravity.TOP, 0, 1, 10, 0));
+                row.addView(text, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+            }
+            box.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, i == 0 ? 0 : 10, 0, 0));
+        }
+        return box;
+    }
+
+    // Bold value in a sentence: bold("They reply in ", "4 min", " on average").
+    public static CharSequence bold(String before, String value, String after) {
+        SpannableStringBuilder sb = new SpannableStringBuilder(before);
+        int start = sb.length();
+        sb.append(value);
+        sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append(after);
+        return sb;
     }
 
     // ---- horizontal chips (period presets) ----

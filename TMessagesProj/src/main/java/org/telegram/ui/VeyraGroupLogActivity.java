@@ -587,6 +587,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
 
         int C_RED = VeyraActionLogActivity.COLOR_RED, C_ORANGE = VeyraActionLogActivity.COLOR_ORANGE, C_BLUE = VeyraActionLogActivity.COLOR_BLUE,
                 C_GREEN = VeyraActionLogActivity.COLOR_GREEN, C_PURPLE = VeyraActionLogActivity.COLOR_PURPLE, C_TEAL = VeyraActionLogActivity.COLOR_TEAL;
+        addHighlights(context, ms, shown, deleted, deletedMine, edited, reactionsAdded, joined, left, removed);
         VeyraStatsViews.KpiGrid kpis = new VeyraStatsViews.KpiGrid(context);
         if (filterPerson == 0) {
             kpis.add(String.valueOf(storedTotal), "Messages", "Stored on this device" + (storedTotal > 0 ? "\nOthers " + (storedTotal - storedMine) + "  ·  yours " + storedMine : ""), C_BLUE);
@@ -607,8 +608,23 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         int net = joined - left - removed;
         kpis.add((net > 0 ? "+" : "") + net, "Member change", "Joined minus left and removed", net >= 0 ? C_GREEN : C_RED);
         kpis.add(String.valueOf(titles + photos + pins), "Group changes", "Names " + titles + "  ·  photos " + photos + "  ·  pins " + pins, C_BLUE);
+        if (filterPerson == 0 && storedTotal > 0) {
+            int[] dow = new int[7];
+            for (int d = 0; d < 7; d++) for (int h = 0; h < 24; h++) dow[d] += ms.heat[d][h];
+            int pd = peak(dow);
+            if (pd >= 0) {
+                kpis.add(VeyraActionLogActivity.dayNames(false)[pd], "Busiest weekday", dow[pd] + " messages  ·  " + percent(dow[pd], storedTotal) + " of all", C_ORANGE);
+            }
+            int night = 0;
+            for (int h = 0; h < 6; h++) night += ms.byHourOthers[h] + ms.byHourMine[h];
+            kpis.add(percent(night, storedTotal), "At night", night + " messages between 00:00 and 06:00", C_PURPLE);
+            kpis.add(percent(storedMine, storedTotal), "Your share", storedMine + " of " + storedTotal + " messages are yours", C_GREEN);
+        }
+        if (deleted > 0 && filterPerson == 0 && storedTotal > 0) {
+            kpis.add(percent(deleted, storedTotal + deleted), "Deletion rate", "Deleted messages among all messages seen", C_RED);
+        }
         kpis.finish();
-        generalLayout.addView(kpis, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
+        generalLayout.addView(kpis, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 12, 12, 0));
 
         addCharts(context, shown, ms);
 
@@ -625,6 +641,93 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
 
     private static String percent(int part, int total) {
         return total <= 0 ? "—" : Math.round(part * 100f / total) + "%";
+    }
+
+    // The period in a few sentences, above the numbers.
+    private void addHighlights(Context context, VeyraGroupLog.MessageStats ms, ArrayList<VeyraGroupLog.Entry> shown, int deleted, int deletedMine,
+                               int edited, int reactionsAdded, int joined, int left, int removed) {
+        ArrayList<CharSequence> lines = new ArrayList<>();
+        ArrayList<Integer> colors = new ArrayList<>();
+        boolean messages = filterPerson == 0 && ms.total > 0;
+        if (messages) {
+            lines.add(VeyraStatsViews.bold("", ms.total + " messages", " stored in " + ms.activeDays + (ms.activeDays == 1 ? " active day" : " active days")
+                    + String.format(java.util.Locale.US, " (%.1f a day)", ms.total / (float) Math.max(1, ms.activeDays)) + "; " + percent(ms.mine, ms.total) + " are yours."));
+            colors.add(VeyraActionLogActivity.COLOR_BLUE);
+            int[] all24 = new int[24];
+            for (int h = 0; h < 24; h++) all24[h] = ms.byHourOthers[h] + ms.byHourMine[h];
+            int[] dow = new int[7];
+            for (int d = 0; d < 7; d++) for (int h = 0; h < 24; h++) dow[d] += ms.heat[d][h];
+            int ph = peak(all24), pd = peak(dow);
+            if (ph >= 0 && ms.total >= 10) {
+                lines.add(VeyraStatsViews.bold("The group is most active " + (pd >= 0 ? "on " + VeyraActionLogActivity.dayNames(true)[pd] + ", " : ""), "around " + hour(ph), "."));
+                colors.add(VeyraActionLogActivity.COLOR_ORANGE);
+            }
+            // Trend: second half of the period against the first.
+            if (ms.hours.size() > 1) {
+                int start = ms.hours.get(0)[0], end = ms.hours.get(ms.hours.size() - 1)[0];
+                if (rangePreset != RANGE_ALL && rangeFrom > 0) start = rangeFrom;
+                int now = (int) (System.currentTimeMillis() / 1000);
+                if (rangePreset != RANGE_ALL) end = now;
+                int mid = start + (end - start) / 2;
+                int a = 0, b = 0;
+                for (int i = 0; i < ms.hours.size(); i++) {
+                    int[] h = ms.hours.get(i);
+                    if (h[0] < mid) a += h[1] + h[2];
+                    else b += h[1] + h[2];
+                }
+                if (a + b >= 20 && end - start >= 3 * 86400) {
+                    int change = a == 0 ? 100 : Math.round((b - a) * 100f / a);
+                    if (Math.abs(change) >= 15) {
+                        lines.add(VeyraStatsViews.bold("Activity is ", (change > 0 ? "up " : "down ") + Math.abs(change) + "%", " in the second half of the period."));
+                        colors.add(change > 0 ? VeyraActionLogActivity.COLOR_GREEN : VeyraActionLogActivity.COLOR_RED);
+                    }
+                }
+            }
+        }
+        if (deleted > 0) {
+            lines.add(VeyraStatsViews.bold("", deleted + (deleted == 1 ? " message" : " messages"), " deleted" + (deletedMine > 0 ? " (" + deletedMine + " of yours)" : "")
+                    + (edited > 0 ? ", " + edited + " edited." : ".")));
+            colors.add(VeyraActionLogActivity.COLOR_RED);
+        } else if (edited > 0) {
+            lines.add(VeyraStatsViews.bold("", edited + (edited == 1 ? " message" : " messages"), " edited."));
+            colors.add(VeyraActionLogActivity.COLOR_ORANGE);
+        }
+        if (joined + left + removed > 0) {
+            int net = joined - left - removed;
+            lines.add(VeyraStatsViews.bold("Members: ", (net > 0 ? "+" : "") + net, "  (" + joined + " joined, " + left + " left" + (removed > 0 ? ", " + removed + " removed" : "") + ")."));
+            colors.add(net >= 0 ? VeyraActionLogActivity.COLOR_GREEN : VeyraActionLogActivity.COLOR_RED);
+        }
+        if (reactionsAdded > 0) {
+            HashMap<String, int[]> counts = new HashMap<>();
+            for (int i = 0; i < shown.size(); i++) {
+                VeyraGroupLog.Entry e = shown.get(i);
+                if (e.type != VeyraGroupLog.TYPE_REACTION_ADDED || TextUtils.isEmpty(e.newValue) || VeyraEditHistoryManager.customEmojiId(e.newValue) != 0) continue;
+                int[] c = counts.get(e.newValue);
+                if (c == null) counts.put(e.newValue, c = new int[1]);
+                c[0] += Math.max(1, e.extra);
+            }
+            ArrayList<Map.Entry<String, int[]>> topList = top(counts, 1);
+            lines.add(VeyraStatsViews.bold("", reactionsAdded + (reactionsAdded == 1 ? " reaction" : " reactions"),
+                    topList.isEmpty() ? "." : "; the favourite is " + topList.get(0).getKey() + " (" + percent(topList.get(0).getValue()[0], reactionsAdded) + ")."));
+            colors.add(VeyraActionLogActivity.COLOR_PURPLE);
+        }
+        if (lines.isEmpty()) {
+            return;
+        }
+        generalLayout.addView(VeyraStatsViews.chartCard(context, "Highlights", null, VeyraStatsViews.insights(context, lines, colors)),
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
+    }
+
+    private void hbars(Context context, String title, String subtitle, ArrayList<Map.Entry<String, int[]>> list, int color) {
+        String[] labels = new String[list.size()];
+        int[] values = new int[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            labels[i] = list.get(i).getKey();
+            values[i] = list.get(i).getValue()[0];
+        }
+        VeyraStatsViews.HBarsView view = new VeyraStatsViews.HBarsView(context);
+        view.set(labels, new int[][]{values}, new int[]{color}, null);
+        addChart(context, title, subtitle, view, null, null);
     }
 
     private void setRange(int preset) {
@@ -750,7 +853,19 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                 others[index] += h[1];
                 mine[index] += h[2];
             }
-            bars(context, "Messages", b.per() + "  ·  stored on this device", b.labels, new int[][]{others, mine}, othersYou, othersYouColors);
+            VeyraStatsViews.BarChartView chart = new VeyraStatsViews.BarChartView(context).withAverage();
+            chart.set(b.labels, new int[][]{others, mine}, othersYouColors, othersYou, null);
+            addChart(context, "Messages", b.per() + "  ·  stored on this device  ·  tap for details", chart, othersYou, othersYouColors);
+            if (b.count > 2) {
+                int[] cumOthers = new int[b.count], cumMine = new int[b.count];
+                for (int i = 0; i < b.count; i++) {
+                    cumOthers[i] = others[i] + (i > 0 ? cumOthers[i - 1] : 0);
+                    cumMine[i] = mine[i] + (i > 0 ? cumMine[i - 1] : 0);
+                }
+                VeyraStatsViews.LineChartView line = new VeyraStatsViews.LineChartView(context).fillAll();
+                line.set(b.labels, new int[][]{cumOthers, cumMine}, othersYouColors, othersYou, null);
+                addChart(context, "Growth", "Messages added up over the period  ·  tap for details", line, othersYou, othersYouColors);
+            }
         }
 
         if (!shown.isEmpty()) {
@@ -819,6 +934,11 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             String tap = "  ·  tap a bar for details";
             bars(context, "Events", b.per() + tap, b.labels, new int[][]{deleted, edited, reactions, members, group},
                     new String[]{"Deleted", "Edited", "Reactions", "Members", "Group"}, new int[]{red, orange, purple, green, blue});
+            int[] mix = {sum(deleted), sum(edited), sum(added), sum(takenBack), sum(joined), sum(left), sum(removed), sum(group)};
+            VeyraStatsViews.DonutView donut = new VeyraStatsViews.DonutView(context);
+            donut.set(new String[]{"Deleted", "Edited", "Reactions", "Taken back", "Joined", "Left", "Removed", "Group changes"}, mix,
+                    new int[]{red, orange, purple, 0xFFB39DDB, green, 0xFFF2C94C, 0xFFB71C1C, blue}, String.valueOf(sum(mix)), "events", null);
+            addChart(context, "Events by kind", "Share of each kind of event" + tap, donut, null, null);
             if (sum(deleted) + sum(edited) > 0) {
                 bars(context, "Deleted & edited", b.per(), b.labels, new int[][]{deleted, edited},
                         new String[]{"Deleted", "Edited"}, new int[]{red, orange});
@@ -826,30 +946,33 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             if (sum(joined) + sum(left) + sum(removed) > 0) {
                 bars(context, "Members", b.per() + "  ·  joined and added, left, removed", b.labels, new int[][]{joined, left, removed},
                         new String[]{"Joined", "Left", "Removed"}, new int[]{green, orange, red});
+                if (b.count > 2) {
+                    // Net change added up; shifted so the chart starts at 0 even when members only left.
+                    int[] net = new int[b.count];
+                    int min = 0;
+                    for (int i = 0; i < b.count; i++) {
+                        net[i] = joined[i] - left[i] - removed[i] + (i > 0 ? net[i - 1] : 0);
+                        min = Math.min(min, net[i]);
+                    }
+                    final int shift = -min;
+                    for (int i = 0; i < b.count; i++) net[i] += shift;
+                    VeyraStatsViews.LineChartView line = new VeyraStatsViews.LineChartView(context);
+                    line.set(b.labels, new int[][]{net}, new int[]{green}, new String[]{"Change"}, v -> {
+                        int value = v - shift;
+                        return (value > 0 ? "+" : "") + value;
+                    });
+                    addChart(context, "Member trend", "Members gained or lost since the start of the period" + tap, line, null, null);
+                }
             }
             if (sum(added) + sum(takenBack) > 0) {
                 bars(context, "Reactions", b.per(), b.labels, new int[][]{added, takenBack},
                         new String[]{"Added", "Taken back"}, new int[]{purple, red});
             }
-            if (reactionCounts.size() > 1) {
-                ArrayList<Map.Entry<String, int[]>> list = top(reactionCounts, 10);
-                String[] labels = new String[list.size()];
-                int[] values = new int[list.size()];
-                for (int i = 0; i < list.size(); i++) {
-                    labels[i] = list.get(i).getKey();
-                    values[i] = list.get(i).getValue()[0];
-                }
-                bars(context, "Top reactions", "Most added in this period", labels, new int[][]{values}, new String[]{"Added"}, new int[]{purple});
+            if (!reactionCounts.isEmpty()) {
+                hbars(context, "Top reactions", "Most added in this period", top(reactionCounts, 10), purple);
             }
-            if (deletedKinds.size() > 1) {
-                ArrayList<Map.Entry<String, int[]>> list = top(deletedKinds, 8);
-                String[] labels = new String[list.size()];
-                int[] values = new int[list.size()];
-                for (int i = 0; i < list.size(); i++) {
-                    labels[i] = list.get(i).getKey();
-                    values[i] = list.get(i).getValue()[0];
-                }
-                bars(context, "What was deleted", "Deleted messages by kind (single deletions)", labels, new int[][]{values}, new String[]{"Deleted"}, new int[]{red});
+            if (!deletedKinds.isEmpty()) {
+                hbars(context, "What was deleted", "Deleted messages by kind (single deletions)", top(deletedKinds, 8), red);
             }
             if (shown.size() >= 5) {
                 String[] hours = new String[24];
@@ -861,7 +984,10 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         if (messages) {
             String[] hours = new String[24];
             for (int h = 0; h < 24; h++) hours[h] = hour(h);
-            bars(context, "Time of day", "Messages by hour", hours, new int[][]{ms.byHourOthers, ms.byHourMine}, othersYou, othersYouColors);
+            bars(context, "Time of day", "Messages by hour  ·  tap for details", hours, new int[][]{ms.byHourOthers, ms.byHourMine}, othersYou, othersYouColors);
+            int[] dow = new int[7];
+            for (int d = 0; d < 7; d++) for (int h = 0; h < 24; h++) dow[d] += ms.heat[d][h];
+            bars(context, "Day of the week", "Messages by weekday", VeyraActionLogActivity.dayNames(false), new int[][]{dow}, new String[]{"Messages"}, new int[]{blue});
             VeyraStatsViews.HeatmapView heatmap = new VeyraStatsViews.HeatmapView(context);
             heatmap.set(ms.heat, blue, "messages");
             addChart(context, "Weekly pattern", "When the group writes: day of week × hour", heatmap, null, null);
