@@ -212,11 +212,119 @@ public class VeyraLogHeader {
         return stuck;
     }
 
-    // While the search field is open it takes the bar: the card's photo and name leave it.
+    // While the search field is open it takes the bar: the card's photo and name leave it, and the header stays
+    // collapsed. The pages then start right under the tabs (top padding = bar + tabs), so they can't scroll the
+    // card back in until the search is closed. Closing it keeps the header collapsed (the tabs stay stuck, so
+    // search and calendar show again) and puts the pages back under the full header at the same spot.
     public void setSearching(boolean value) {
-        if (searching != value) {
-            searching = value;
-            updatePositions();
+        if (searching == value) {
+            return;
+        }
+        searching = value;
+        if (card != null) {
+            collapse = maxCollapse();
+            for (int i = 0; i < paddedViews.size(); i++) {
+                applyPadding(paddedViews.get(i));
+            }
+            int visible = root.getMeasuredHeight() - barHeight() - AndroidUtilities.dp(TABS_HEIGHT);
+            for (int i = 0; i < pageViews.size(); i++) {
+                View page = pageViews.get(i);
+                if (!value && visible > 0 && page.getPaddingBottom() < visible) {
+                    // room to stay collapsed until updateBottomPadding knows the content's height
+                    page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), visible);
+                }
+                scrollPageTo(page, targetOffset());
+            }
+            syncTries = 3;
+        }
+        updatePositions();
+        root.invalidate();
+    }
+
+    public boolean isSearching() {
+        return searching;
+    }
+
+    // Where the shown page's top has to be: the header's state, or the top while searching.
+    private int targetOffset() {
+        return searching && card != null ? 0 : Math.min(collapse, maxCollapse());
+    }
+
+    private int topPadding() {
+        return searching && card != null ? barHeight() + AndroidUtilities.dp(TABS_HEIGHT) : headerHeight;
+    }
+
+    private static void scrollPageTo(View page, int offset) {
+        if (page instanceof RecyclerView && ((RecyclerView) page).getLayoutManager() instanceof LinearLayoutManager) {
+            ((RecyclerView) page).stopScroll();
+            ((LinearLayoutManager) ((RecyclerView) page).getLayoutManager()).scrollToPositionWithOffset(0, -offset);
+        } else if (page instanceof ScrollView) {
+            page.post(() -> ((ScrollView) page).scrollTo(0, offset));
+        }
+    }
+
+    // The search field of an Observation screen as a rounded, frosted pill in the action bar (over the card's
+    // colour it reads as glass: the field's own text colour at low alpha), with room for the text and the X.
+    public static void styleSearchField(org.telegram.ui.ActionBar.ActionBarMenuItem item) {
+        if (item == null || item.getSearchField() == null) {
+            return;
+        }
+        FrameLayout container = item.getSearchContainer();
+        if (container == null) {
+            return;
+        }
+        android.widget.EditText field = item.getSearchField();
+        container.setBackground(new android.graphics.drawable.Drawable() {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final RectF rect = new RectF();
+
+            @Override
+            public void draw(@NonNull Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                float h = Math.min(b.height(), AndroidUtilities.dp(40));
+                float top = b.centerY() - h / 2f;
+                rect.set(b.left, top, b.right, top + h);
+                int color = field.getCurrentTextColor();
+                paint.setColor(ColorUtils.setAlphaComponent(color, 0x26));
+                canvas.drawRoundRect(rect, h / 2f, h / 2f, paint);
+            }
+
+            @Override
+            public void setAlpha(int alpha) {
+            }
+
+            @Override
+            public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+            }
+
+            @Override
+            public int getOpacity() {
+                return android.graphics.PixelFormat.TRANSLUCENT;
+            }
+        });
+        container.setPadding(AndroidUtilities.dp(14), 0, AndroidUtilities.dp(2), 0);
+        if (container.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams) {
+            android.view.ViewGroup.MarginLayoutParams lp = (android.view.ViewGroup.MarginLayoutParams) container.getLayoutParams();
+            lp.rightMargin = AndroidUtilities.dp(8);
+            container.setLayoutParams(lp);
+        }
+    }
+
+    // While searching, the field takes the whole bar: the other items (calendar, ⋮) are gone, not just invisible.
+    // When it closes they come back (the calendar only while the tabs are stuck, see showMenuItem).
+    public static void showWhileNotSearching(View item, boolean searching) {
+        if (item == null) {
+            return;
+        }
+        if (searching) {
+            item.animate().setListener(null).cancel();
+            item.setVisibility(View.GONE);
+            item.setTag(null);
+        } else if (item.getVisibility() == View.GONE) {
+            item.setVisibility(View.VISIBLE);
+            item.setAlpha(1f);
+            item.setScaleX(1f);
+            item.setScaleY(1f);
         }
     }
 
@@ -282,19 +390,15 @@ public class VeyraLogHeader {
         }
         activePage = page;
         syncTries = 3;
-        int c = Math.min(collapse, maxCollapse());
+        int c = targetOffset();
         // Room to scroll that far before the page's own bottom padding is known (see updateBottomPadding):
         // without it a short list can't reach the header's position, and the list's layout pushes its items
         // down to the middle of the screen until the user scrolls.
         int visible = root.getMeasuredHeight() - barHeight() - AndroidUtilities.dp(TABS_HEIGHT);
-        if (card != null && visible > 0 && page.getPaddingBottom() < visible) {
+        if (card != null && !searching && visible > 0 && page.getPaddingBottom() < visible) {
             page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), visible);
         }
-        if (page instanceof RecyclerView && ((RecyclerView) page).getLayoutManager() instanceof LinearLayoutManager) {
-            ((LinearLayoutManager) ((RecyclerView) page).getLayoutManager()).scrollToPositionWithOffset(0, -c);
-        } else if (page instanceof ScrollView) {
-            page.post(() -> ((ScrollView) page).scrollTo(0, c));
-        }
+        scrollPageTo(page, c);
     }
 
     // The page's content changed completely (other tab, other period): the header follows its top.
@@ -310,8 +414,8 @@ public class VeyraLogHeader {
         if (blur != null) {
             blur.onScrolled(dx, dy);
         }
-        if (page != activePage || page.getVisibility() != View.VISIBLE) {
-            return;
+        if (page != activePage || page.getVisibility() != View.VISIBLE || searching && card != null) {
+            return; // while searching the header stays collapsed
         }
         syncTries = 0;
         collapse = Math.max(0, offsetOf(page));
@@ -364,12 +468,13 @@ public class VeyraLogHeader {
         if (headerHeight < 0) {
             return;
         }
+        int top = topPadding();
         if (view instanceof RecyclerView || view instanceof ScrollView) {
-            view.setPadding(view.getPaddingLeft(), headerHeight, view.getPaddingRight(), view.getPaddingBottom());
+            view.setPadding(view.getPaddingLeft(), top, view.getPaddingRight(), view.getPaddingBottom());
         } else {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) view.getLayoutParams();
-            if (lp != null && lp.topMargin != headerHeight) {
-                lp.topMargin = headerHeight;
+            if (lp != null && lp.topMargin != top) {
+                lp.topMargin = top;
                 view.setLayoutParams(lp);
             }
         }
@@ -432,7 +537,8 @@ public class VeyraLogHeader {
             } else {
                 continue;
             }
-            int padding = Math.max(basePadding.get(i), visible - content);
+            // While searching the pages don't scroll the header, so they need no extra room.
+            int padding = searching ? basePadding.get(i) : Math.max(basePadding.get(i), visible - content);
             if (Math.abs(page.getPaddingBottom() - padding) > 1) {
                 page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), padding);
                 if (page == activePage) {
@@ -451,7 +557,7 @@ public class VeyraLogHeader {
             return;
         }
         int max = maxCollapse();
-        int c = Math.min(collapse, max);
+        int c = targetOffset();
         int offset = Math.min(offsetOf(page), max);
         if (Math.abs(offset - c) <= 1) {
             syncTries = 0;
@@ -463,10 +569,10 @@ public class VeyraLogHeader {
                 return;
             }
             syncTries--;
-            ((LinearLayoutManager) rv.getLayoutManager()).scrollToPositionWithOffset(0, -c);
+            scrollPageTo(page, c);
         } else if (page instanceof ScrollView) {
             syncTries--;
-            page.post(() -> ((ScrollView) page).scrollTo(0, c));
+            scrollPageTo(page, c);
         }
     }
 

@@ -620,12 +620,20 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     // Search and calendar: only once the tabs reach the action bar, never on Settings.
     private void updateMenuItems(boolean animated) {
         boolean stuck = header == null || header.isStuck();
-        boolean searching = searchItem != null && searchItem.isSearchFieldVisible();
+        // header.isSearching(), not isSearchFieldVisible(): the field still counts as visible while it fades out
+        // after the X, which kept the calendar hidden.
+        boolean searching = header != null ? header.isSearching() : searchItem != null && searchItem.isSearchFieldVisible();
         boolean settings = currentTab == TAB_SETTINGS;
         if (!searching) {
             VeyraLogHeader.showMenuItem(searchItem, stuck && !settings, animated);
         }
-        VeyraLogHeader.showMenuItem(rangeItem, stuck && !settings && !searching, animated);
+        // While searching the field takes the whole bar: calendar and ⋮ are gone, not just invisible.
+        if (searching) {
+            VeyraLogHeader.showWhileNotSearching(rangeItem, true);
+        } else {
+            VeyraLogHeader.showMenuItem(rangeItem, stuck && !settings, animated);
+        }
+        VeyraLogHeader.showWhileNotSearching(otherItem, searching);
         if (otherItem != null) {
             otherItem.setSubItemShown(MENU_JUMP, !isGeneralPage() && !settings);
         }
@@ -1323,6 +1331,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     header.setSearching(false);
                 }
                 rebuild();
+                updateMenuItems(true);
             }
 
             @Override
@@ -1333,6 +1342,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             }
         });
         searchItem.setSearchFieldHint("Search"); // on General: every category
+        VeyraLogHeader.styleSearchField(searchItem);
         rangeItem = menu.addItem(MENU_RANGE, R.drawable.msg_calendar2);
         rangeItem.setContentDescription("Period");
         ActionBarMenuItem other = menu.addItem(MENU_OTHER, R.drawable.ic_ab_other);
