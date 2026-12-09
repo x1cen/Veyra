@@ -749,10 +749,12 @@ public class SharedConfig {
     }
 
     public static boolean isAutoplayVideo() {
+        if (org.veyra.client.VeyraLightMode.blockAutoplay()) return false; // Veyra: Light Mode, no autoplay
         return LiteMode.isEnabled(LiteMode.FLAG_AUTOPLAY_VIDEOS);
     }
 
     public static boolean isAutoplayGifs() {
+        if (org.veyra.client.VeyraLightMode.blockAutoplay()) return false; // Veyra: Light Mode, no autoplay
         return LiteMode.isEnabled(LiteMode.FLAG_AUTOPLAY_GIFS);
     }
 

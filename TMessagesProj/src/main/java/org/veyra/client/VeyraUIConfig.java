@@ -23,6 +23,12 @@ public class VeyraUIConfig {
     public static boolean ignoreBlocked = false;
     public static boolean askBeforeCall = true;
     public static int downloadSpeedBoost = 1; // 0 = off, 1 = average, 2 = extreme
+    // Light Mode (VeyraLightMode): 0 = off, 1 = on, 2 = auto on slow connections; what it changes while active.
+    public static int lightMode = 0;
+    public static boolean lightNoAutoDownload = true;
+    public static boolean lightNoAutoplay = true;
+    public static boolean lightSmallPhotos = true;
+    public static boolean lightCallSaving = true;
 
     // Media send confirmation
     public static boolean confirmBeforeSending = true;
@@ -100,6 +106,11 @@ public class VeyraUIConfig {
             confirmSendDocument = prefs.getBoolean("confirmSendDocument", true);
             confirmSendAudio = prefs.getBoolean("confirmSendAudio", true);
             downloadSpeedBoost = prefs.getInt("downloadSpeedBoost", 1);
+            lightMode = prefs.getInt("lightMode", 0);
+            lightNoAutoDownload = prefs.getBoolean("lightNoAutoDownload", true);
+            lightNoAutoplay = prefs.getBoolean("lightNoAutoplay", true);
+            lightSmallPhotos = prefs.getBoolean("lightSmallPhotos", true);
+            lightCallSaving = prefs.getBoolean("lightCallSaving", true);
             editHistoryEnabled = prefs.getBoolean("editHistoryEnabled", true);
             antiDeleteEnabled = prefs.getBoolean("antiDeleteEnabled", true);
             editHistoryLimit = prefs.getInt("editHistoryLimit", 20);
@@ -379,6 +390,32 @@ public class VeyraUIConfig {
     public static void setDownloadSpeedBoost(int val) {
         downloadSpeedBoost = val;
         save("downloadSpeedBoost", val);
+    }
+
+    public static void setLightMode(int val) {
+        lightMode = val;
+        save("lightMode", val);
+        VeyraLightMode.invalidate();
+    }
+
+    public static void setLightNoAutoDownload(boolean val) {
+        lightNoAutoDownload = val;
+        save("lightNoAutoDownload", val);
+    }
+
+    public static void setLightNoAutoplay(boolean val) {
+        lightNoAutoplay = val;
+        save("lightNoAutoplay", val);
+    }
+
+    public static void setLightSmallPhotos(boolean val) {
+        lightSmallPhotos = val;
+        save("lightSmallPhotos", val);
+    }
+
+    public static void setLightCallSaving(boolean val) {
+        lightCallSaving = val;
+        save("lightCallSaving", val);
     }
 
     public static int getApiId(int account) {

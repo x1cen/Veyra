@@ -625,6 +625,7 @@ public class DownloadController extends BaseController implements NotificationCe
     }
 
     public boolean canDownloadMedia(int type, long size) {
+        if (org.veyra.client.VeyraLightMode.blockAutoDownloadType()) return false; // Veyra: Light Mode, tap to load
         Preset preset;
         int networkType = ApplicationLoader.getAutodownloadNetworkType();
         if (networkType == StatsController.TYPE_WIFI) {
@@ -688,6 +689,7 @@ public class DownloadController extends BaseController implements NotificationCe
     private int canDownloadMediaInternal(MessageObject message) {
         if (message == null || message.messageOwner == null) return 0;
         if (org.veyra.client.VeyraMediaFailures.skipAutoDownload(currentAccount, message.messageOwner)) return 0; // Veyra: Telegram no longer serves it, don't retry
+        if (org.veyra.client.VeyraLightMode.blockAutoDownload(message.messageOwner)) return 0; // Veyra: Light Mode, tap to load
         if (message.messageOwner.media instanceof TLRPC.TL_messageMediaStory) {
             return canPreloadStories() ? 2 : 0;
         }
@@ -779,6 +781,7 @@ public class DownloadController extends BaseController implements NotificationCe
     private int canDownloadMediaInternal(MessageObject message, long overrideSize) {
         if (message == null || message.messageOwner == null) return 0;
         if (org.veyra.client.VeyraMediaFailures.skipAutoDownload(currentAccount, message.messageOwner)) return 0; // Veyra: Telegram no longer serves it, don't retry
+        if (org.veyra.client.VeyraLightMode.blockAutoDownload(message.messageOwner)) return 0; // Veyra: Light Mode, tap to load
         if (message.messageOwner.media instanceof TLRPC.TL_messageMediaStory) {
             return canPreloadStories() ? 2 : 0;
         }
@@ -865,6 +868,7 @@ public class DownloadController extends BaseController implements NotificationCe
             return canPreloadStories() ? 2 : 0;
         }
         if (org.veyra.client.VeyraMediaFailures.skipAutoDownload(currentAccount, message)) return 0; // Veyra: Telegram no longer serves it, don't retry
+        if (org.veyra.client.VeyraLightMode.blockAutoDownload(message)) return 0; // Veyra: Light Mode, tap to load
         if (org.veyra.client.VeyraUIConfig.ignoreBlocked) {
             long fromId = MessageObject.getFromChatId(message);
             if (fromId != 0 && getMessagesController().blockePeers.indexOfKey(fromId) >= 0) {
@@ -952,6 +956,7 @@ public class DownloadController extends BaseController implements NotificationCe
         if (message == null || media instanceof TLRPC.TL_messageMediaStory) {
             return canPreloadStories() ? 2 : 0;
         }
+        if (org.veyra.client.VeyraLightMode.blockAutoDownload(message)) return 0; // Veyra: Light Mode, tap to load
         int type;
         boolean isVideo = false;
         if (MessageObject.isVideoDocument(media.document)) {
@@ -1759,6 +1764,7 @@ public class DownloadController extends BaseController implements NotificationCe
     }
 
     public boolean canPreloadStories() {
+        if (org.veyra.client.VeyraLightMode.blockStoryPreload()) return false; // Veyra: Light Mode, no story preloading
         Preset preset;
         int networkType = ApplicationLoader.getAutodownloadNetworkType();
         if (networkType == StatsController.TYPE_WIFI) {

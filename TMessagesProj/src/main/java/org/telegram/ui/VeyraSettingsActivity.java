@@ -635,10 +635,74 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     }
 
     private void buildNetwork(List<VeyraSettingsRow> r) {
+        r.add(VeyraSettingsRow.header("Light Mode"));
+        boolean lightOn = VeyraUIConfig.lightMode != org.veyra.client.VeyraLightMode.MODE_OFF;
+        r.add(VeyraSettingsRow.detail(
+                "Light Mode",
+                () -> {
+                    switch (VeyraUIConfig.lightMode) {
+                        case org.veyra.client.VeyraLightMode.MODE_ON:
+                            return "On";
+                        case org.veyra.client.VeyraLightMode.MODE_AUTO: {
+                            boolean active = org.veyra.client.VeyraLightMode.isActive();
+                            String reason = org.veyra.client.VeyraLightMode.autoReason();
+                            return active ? "Auto · active" + (reason != null ? " (" + reason + ")" : "") : "Auto · not needed now";
+                        }
+                        default:
+                            return "Off";
+                    }
+                },
+                lightOn,
+                () -> {
+                    Context context = getParentActivity();
+                    if (context == null) return;
+                    AlertDialog.Builder b = new AlertDialog.Builder(context);
+                    b.setTitle("Light Mode");
+                    CharSequence[] options = new CharSequence[]{"Off", "On", "Auto (on slow connections)"};
+                    b.setItems(options, (d, which) -> {
+                        VeyraUIConfig.setLightMode(which);
+                        reloadRows();
+                    });
+                    showDialog(b.create());
+                }
+        ));
+        if (lightOn) {
+            r.add(VeyraSettingsRow.toggle(
+                    "No Automatic Downloads",
+                    "Tap media to load it. Stickers still load",
+                    () -> VeyraUIConfig.lightNoAutoDownload,
+                    VeyraUIConfig::setLightNoAutoDownload,
+                    true
+            ));
+            r.add(VeyraSettingsRow.toggle(
+                    "No Autoplay",
+                    "Videos and GIFs don't play by themselves",
+                    () -> VeyraUIConfig.lightNoAutoplay,
+                    VeyraUIConfig::setLightNoAutoplay,
+                    true
+            ));
+            r.add(VeyraSettingsRow.toggle(
+                    "Smaller Photos",
+                    "Load and send photos at " + org.veyra.client.VeyraLightMode.PHOTO_SIZE + " px instead of 1280 px",
+                    () -> VeyraUIConfig.lightSmallPhotos,
+                    VeyraUIConfig::setLightSmallPhotos,
+                    true
+            ));
+            r.add(VeyraSettingsRow.toggle(
+                    "Data Saving in Calls",
+                    "Calls use less data",
+                    () -> VeyraUIConfig.lightCallSaving,
+                    VeyraUIConfig::setLightCallSaving,
+                    false
+            ));
+        }
+        r.add(VeyraSettingsRow.info("For very slow connections. While it's active, files also download in small parts with few requests at a time, Download Speed Boost is paused and stories aren't preloaded. Auto turns it on on 2G, while Android's Data Saver is on, or when Android estimates the connection below " + org.veyra.client.VeyraLightMode.AUTO_KBPS + " kbps."));
+
         r.add(VeyraSettingsRow.header("Downloads"));
         r.add(VeyraSettingsRow.detail(
                 "Download Speed Boost",
                 () -> {
+                    if (org.veyra.client.VeyraLightMode.isActive()) return "Paused by Light Mode";
                     switch (VeyraUIConfig.downloadSpeedBoost) {
                         case 2: return "Extreme (12 threads / 1MB)";
                         case 1: return "Fast (8 threads / 512KB)";
