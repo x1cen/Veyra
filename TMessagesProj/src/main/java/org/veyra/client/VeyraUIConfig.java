@@ -23,8 +23,12 @@ public class VeyraUIConfig {
     public static boolean ignoreBlocked = false;
     public static boolean askBeforeCall = true;
     public static int downloadSpeedBoost = 1; // 0 = off, 1 = average, 2 = extreme
-    // Light Mode (VeyraLightMode): 0 = off, 1 = on, 2 = auto on slow connections; what it changes while active.
-    public static int lightMode = 0;
+    // Light Mode (VeyraLightMode): on/off, auto (only on slow connections), and what it changes while active.
+    public static boolean lightEnabled = false;
+    public static boolean lightAuto = false;
+    public static boolean lightPauseUpdates = false;
+    public static int lightRefreshMinutes = 5;
+    public static boolean lightSkipMutedChannels = true;
     public static boolean lightNoAutoDownload = true;
     public static boolean lightNoAutoplay = true;
     public static boolean lightSmallPhotos = true;
@@ -110,7 +114,12 @@ public class VeyraUIConfig {
             confirmSendDocument = prefs.getBoolean("confirmSendDocument", true);
             confirmSendAudio = prefs.getBoolean("confirmSendAudio", true);
             downloadSpeedBoost = prefs.getInt("downloadSpeedBoost", 1);
-            lightMode = prefs.getInt("lightMode", 0);
+            int oldLightMode = prefs.getInt("lightMode", 0); // before the on/off + auto switches: 0 off, 1 on, 2 auto
+            lightEnabled = prefs.getBoolean("lightEnabled", oldLightMode != 0);
+            lightAuto = prefs.getBoolean("lightAuto", oldLightMode == 2);
+            lightPauseUpdates = prefs.getBoolean("lightPauseUpdates", false);
+            lightRefreshMinutes = prefs.getInt("lightRefreshMinutes", 5);
+            lightSkipMutedChannels = prefs.getBoolean("lightSkipMutedChannels", true);
             lightNoAutoDownload = prefs.getBoolean("lightNoAutoDownload", true);
             lightNoAutoplay = prefs.getBoolean("lightNoAutoplay", true);
             lightSmallPhotos = prefs.getBoolean("lightSmallPhotos", true);
@@ -400,10 +409,33 @@ public class VeyraUIConfig {
         save("downloadSpeedBoost", val);
     }
 
-    public static void setLightMode(int val) {
-        lightMode = val;
-        save("lightMode", val);
-        VeyraLightMode.invalidate();
+    public static void setLightEnabled(boolean val) {
+        lightEnabled = val;
+        save("lightEnabled", val);
+        VeyraLightMode.onSettingsChanged();
+    }
+
+    public static void setLightAuto(boolean val) {
+        lightAuto = val;
+        save("lightAuto", val);
+        VeyraLightMode.onSettingsChanged();
+    }
+
+    public static void setLightPauseUpdates(boolean val) {
+        lightPauseUpdates = val;
+        save("lightPauseUpdates", val);
+        VeyraLightMode.onSettingsChanged();
+    }
+
+    public static void setLightRefreshMinutes(int val) {
+        lightRefreshMinutes = val;
+        save("lightRefreshMinutes", val);
+        VeyraLightMode.onSettingsChanged();
+    }
+
+    public static void setLightSkipMutedChannels(boolean val) {
+        lightSkipMutedChannels = val;
+        save("lightSkipMutedChannels", val);
     }
 
     public static void setLightNoAutoDownload(boolean val) {

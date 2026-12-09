@@ -15015,6 +15015,7 @@ public class MessagesController extends BaseController implements NotificationCe
         if (gettingDifferenceChannel) {
             return;
         }
+        if (newDialogType == 0 && org.veyra.client.VeyraLightMode.skipChannelDifference(this, channelId, needShortPollChannels.indexOfKey(channelId) >= 0)) return; // Veyra: Light Mode, a muted channel catches up when opened
         int limit = 100;
         int channelPts;
         if (newDialogType == 1) {

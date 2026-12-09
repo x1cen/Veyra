@@ -551,6 +551,7 @@ public class ConnectionsManager extends BaseController {
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("send request " + object + " with token = " + requestToken);
         }
+        org.veyra.client.VeyraLightMode.onRequest(currentAccount); // Veyra: Light Mode's paused live updates, a request wakes the network
         try {
             NativeByteBuffer buffer = new NativeByteBuffer(object.getObjectSize());
             object.serializeToStream(buffer);
@@ -959,6 +960,7 @@ public class ConnectionsManager extends BaseController {
             }
             lastPauseTime = 0;
             native_resumeNetwork(currentAccount, false);
+            org.veyra.client.VeyraLightMode.onNetworkResumed(currentAccount); // Veyra: Light Mode keeps live updates paused, catches up once
         }
     }
 
@@ -997,7 +999,7 @@ public class ConnectionsManager extends BaseController {
 
     public static void onConnectionStateChanged(final int state, final int currentAccount) {
         AndroidUtilities.runOnUIThread(() -> {
-            getInstance(currentAccount).connectionState = state;
+            getInstance(currentAccount).connectionState = org.veyra.client.VeyraLightMode.shownConnectionState(currentAccount, state); // Veyra: a purposely sleeping network isn't "Connecting…"
             FeedReports.connectionChanged(currentAccount, state); // reads in flight at a drop (O7)
             AccountInstance.getInstance(currentAccount).getNotificationCenter().postNotificationName(NotificationCenter.didUpdateConnectionState);
         });
