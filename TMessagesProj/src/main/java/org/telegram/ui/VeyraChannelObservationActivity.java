@@ -75,6 +75,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
     private LinearLayout messagesLayout;
     private VeyraObservationSettings settingsPage;
     private ActionBarMenuItem searchItem;
+    private ActionBarMenuItem otherItem;
     private ActionBarMenuItem periodItem;
 
     private int currentTab = TAB_GENERAL;
@@ -150,6 +151,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                 query = null;
                 header.setSearching(false);
                 rebuild();
+                updateMenuItems(true);
             }
 
             @Override
@@ -160,9 +162,10 @@ public class VeyraChannelObservationActivity extends BaseFragment {
             }
         });
         searchItem.setSearchFieldHint("Search posts");
+        VeyraLogHeader.styleSearchField(searchItem);
         periodItem = menu.addItem(MENU_PERIOD, R.drawable.msg_calendar2);
         periodItem.setContentDescription("Period");
-        ActionBarMenuItem other = menu.addItem(MENU_OTHER, R.drawable.ic_ab_other);
+        ActionBarMenuItem other = otherItem = menu.addItem(MENU_OTHER, R.drawable.ic_ab_other);
         if (antiDelete()) {
             other.addSubItem(MENU_DELETED, R.drawable.msg_delete, "Deleted Messages");
         }
@@ -284,12 +287,20 @@ public class VeyraChannelObservationActivity extends BaseFragment {
 
     private void updateMenuItems(boolean animated) {
         boolean stuck = header == null || header.isStuck();
-        boolean searching = searchItem != null && searchItem.isSearchFieldVisible();
+        // header.isSearching(), not isSearchFieldVisible(): the field still counts as visible while it fades out
+        // after the X, which kept the calendar hidden.
+        boolean searching = header != null ? header.isSearching() : searchItem != null && searchItem.isSearchFieldVisible();
         boolean settings = currentTab == TAB_SETTINGS;
         if (!searching) {
             VeyraLogHeader.showMenuItem(searchItem, stuck && !settings, animated);
         }
-        VeyraLogHeader.showMenuItem(periodItem, stuck && !settings && !searching, animated);
+        // While searching the field takes the whole bar: calendar and ⋮ are gone, not just invisible.
+        if (searching) {
+            VeyraLogHeader.showWhileNotSearching(periodItem, true);
+        } else {
+            VeyraLogHeader.showMenuItem(periodItem, stuck && !settings, animated);
+        }
+        VeyraLogHeader.showWhileNotSearching(otherItem, searching);
     }
 
     private void rebuild() {
