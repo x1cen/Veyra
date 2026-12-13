@@ -986,6 +986,11 @@ public class FileLoader extends BaseController {
         } else if (cacheType == ImageLoader.CACHE_TYPE_ENCRYPTED) {
             operation.setEncryptFile(true);
         }
+        File veyraSaved = org.veyra.client.VeyraDownloads.savedCopy(this, document, cacheType, isStory, type, documentId, dcId, fileName, operation.totalBytesCount); // Veyra: the player asks for a video already downloaded, use that copy instead of loading it again into the cache
+        if (veyraSaved != null) {
+            storeDir = veyraSaved.getParentFile();
+            storeFileName = veyraSaved.getName();
+        }
         operation.setPaths(currentAccount, fileName, loaderQueue, storeDir, tempDir, storeFileName);
         if (cacheType == 10) {
             operation.setIsPreloadVideoOperation(true);
