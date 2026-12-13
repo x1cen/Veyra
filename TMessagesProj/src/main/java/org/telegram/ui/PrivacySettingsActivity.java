@@ -515,7 +515,7 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
                 } else {
                     getMessagesController().secretWebpagePreview = 1;
                 }
-                MessagesController.getGlobalMainSettings().edit().putInt("secretWebpage2", getMessagesController().secretWebpagePreview).commit();
+                org.veyra.client.VeyraLinkPreview.saveSecretWebpagePreview(currentAccount, getMessagesController().secretWebpagePreview); // Veyra: persist for all accounts
                 if (view instanceof TextCheckCell) {
                     ((TextCheckCell) view).setChecked(getMessagesController().secretWebpagePreview == 1);
                 }
