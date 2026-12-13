@@ -5671,9 +5671,9 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                         if (isMusic) {
                             dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
                         } else {
-                            dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                            dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS); // Veyra: Documents/Veyra instead of Download/Telegram
                         }
-                        dir = new File(dir, "Telegram");
+                        dir = new File(dir, org.veyra.client.VeyraSaveDirs.FOLDER); // Veyra: Veyra folder instead of Telegram
                         dir.mkdirs();
                         for (int b = 0, N = messageObjects.size(); b < N; b++) {
                             MessageObject message = messageObjects.get(b);
@@ -5833,11 +5833,10 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             if (Build.VERSION.SDK_INT >= 29) {
                 final ContentValues cv = new ContentValues();
                 final Uri uriToInsert = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                final File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "Telegram");
-                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                 cv.put(MediaStore.Downloads.DISPLAY_NAME, filename);
                 cv.put(MediaStore.MediaColumns.MIME_TYPE, outputMime);
-                final Uri dst = ApplicationLoader.applicationContext.getContentResolver().insert(uriToInsert, cv);
+                // Veyra: Save to Downloads goes to Documents/Veyra (relative path set there)
+                final Uri dst = org.veyra.client.VeyraSaveDirs.insertFile(ApplicationLoader.applicationContext.getContentResolver(), cv);
                 if (dst != null) {
                     boolean ok = false;
                     try (OutputStream os = ApplicationLoader.applicationContext.getContentResolver().openOutputStream(dst)) {
@@ -5855,7 +5854,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     }
                 }
             } else {
-                final File destDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Telegram");
+                final File destDir = org.veyra.client.VeyraSaveDirs.legacyFiles(); // Veyra: Documents/Veyra instead of Download/Telegram
                 destDir.mkdirs();
                 File destFile = new File(destDir, filename);
                 if (!destFile.exists()) {
@@ -6163,21 +6162,21 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     } else {
                         File destFile;
                         if (type == 0) {
-                            destFile = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Telegram");
+                            destFile = org.veyra.client.VeyraSaveDirs.legacy(Environment.DIRECTORY_PICTURES); // Veyra: Veyra folder instead of Telegram
                             destFile.mkdirs();
                             destFile = new File(destFile, AndroidUtilities.generateFileName(0, FileLoader.getFileExtension(sourceFile)));
                         } else if (type == 1) {
-                            destFile = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Telegram");
+                            destFile = org.veyra.client.VeyraSaveDirs.legacy(Environment.DIRECTORY_MOVIES); // Veyra: Veyra folder instead of Telegram
                             destFile.mkdirs();
                             destFile = new File(destFile, AndroidUtilities.generateFileName(1, FileLoader.getFileExtension(sourceFile)));
                         } else {
                             File dir;
                             if (type == 2) {
-                                dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                                dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS); // Veyra: Documents/Veyra instead of Download/Telegram
                             } else {
                                 dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
                             }
-                            dir = new File(dir, "Telegram");
+                            dir = new File(dir, org.veyra.client.VeyraSaveDirs.FOLDER); // Veyra: Veyra folder instead of Telegram
                             dir.mkdirs();
                             String targetName = !TextUtils.isEmpty(name) ? name : sourceFile.getName();
                             destFile = new File(dir, targetName);
@@ -6337,7 +6336,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     final String filename = AndroidUtilities.generateFileName(0, "jpg");
                     final ContentValues cv = new ContentValues();
                     final Uri uriToInsert = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                    final File dirDest = new File(Environment.DIRECTORY_PICTURES, "Telegram");
+                    final File dirDest = org.veyra.client.VeyraSaveDirs.relative(Environment.DIRECTORY_PICTURES); // Veyra: Veyra folder instead of Telegram
                     cv.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                     cv.put(MediaStore.Images.Media.DISPLAY_NAME, filename);
                     cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
@@ -6359,7 +6358,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                         }
                     }
                 } else {
-                    final File destDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Telegram");
+                    final File destDir = org.veyra.client.VeyraSaveDirs.legacy(Environment.DIRECTORY_PICTURES); // Veyra: Veyra folder instead of Telegram
                     destDir.mkdirs();
                     File destFile = new File(destDir, AndroidUtilities.generateFileName(0, "jpg"));
                     if (!destFile.exists()) {
@@ -6591,7 +6590,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     filename = AndroidUtilities.generateFileName(0, TextUtils.isEmpty(extension) ? "jpg" : extension);
                 }
                 uriToInsert = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                File dirDest = new File(Environment.DIRECTORY_PICTURES, "Telegram");
+                File dirDest = org.veyra.client.VeyraSaveDirs.relative(Environment.DIRECTORY_PICTURES); // Veyra: Veyra folder instead of Telegram
                 contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                 contentValues.put(MediaStore.Images.Media.DISPLAY_NAME, filename);
                 contentValues.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
@@ -6599,7 +6598,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 if (TextUtils.isEmpty(filename)) {
                     filename = AndroidUtilities.generateFileName(1, TextUtils.isEmpty(extension) ? "mp4" : extension);
                 }
-                File dirDest = new File(Environment.DIRECTORY_MOVIES, "Telegram");
+                File dirDest = org.veyra.client.VeyraSaveDirs.relative(Environment.DIRECTORY_MOVIES); // Veyra: Veyra folder instead of Telegram
                 contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                 uriToInsert = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
                 contentValues.put(MediaStore.Video.Media.DISPLAY_NAME, filename);
@@ -6607,15 +6606,14 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 if (TextUtils.isEmpty(filename)) {
                     filename = sourceFile.getName();
                 }
-                File dirDest = new File(Environment.DIRECTORY_DOWNLOADS, "Telegram");
-                contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
+                // Veyra: the folder (Documents/Veyra) is set by VeyraSaveDirs.insertFile below
                 uriToInsert = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
                 contentValues.put(MediaStore.Downloads.DISPLAY_NAME, filename);
             } else {
                 if (TextUtils.isEmpty(filename)) {
                     filename = sourceFile.getName();
                 }
-                File dirDest = new File(Environment.DIRECTORY_MUSIC, "Telegram");
+                File dirDest = org.veyra.client.VeyraSaveDirs.relative(Environment.DIRECTORY_MUSIC); // Veyra: Veyra folder instead of Telegram
                 contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, dirDest + File.separator);
                 uriToInsert = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
                 contentValues.put(MediaStore.Audio.Media.DISPLAY_NAME, filename);
@@ -6635,7 +6633,8 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             }
 
             ContentResolver resolver = ApplicationLoader.applicationContext.getContentResolver();
-            Uri dstUri = resolver.insert(uriToInsert, contentValues);
+            // Veyra: Save to Downloads goes to Documents/Veyra
+            Uri dstUri = selectedType == 2 ? org.veyra.client.VeyraSaveDirs.insertFile(resolver, contentValues) : resolver.insert(uriToInsert, contentValues);
             if (dstUri != null) {
                 boolean copied = false;
                 try (FileInputStream fileInputStream = new FileInputStream(sourceFile);
