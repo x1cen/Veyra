@@ -4750,6 +4750,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             webPage = null;
                         }
                     }
+                    if (encryptedChat != null && webPage == null && searchLinks) {
+                        webPage = org.veyra.client.VeyraLinkPreview.pendingSecretWebPage(currentAccount, message, entities); // Veyra: keep link preview when sent before preview resolves
+                    }
                     if (canSendStickers && message.length() < 30 && webPage == null && (entities == null || entities.isEmpty()) && getMessagesController().diceEmojies.contains(message.replace("\ufe0f", "")) && encryptedChat == null && scheduleDate == 0) {
                         final TLRPC.TL_messageMediaDice mediaDice = new TLRPC.TL_messageMediaDice();
                         mediaDice.emoticon = message;

@@ -1609,7 +1609,7 @@ public class MessagesController extends BaseController implements NotificationCe
 
         remoteConfigLoaded = mainPreferences.getBoolean("remoteConfigLoaded", false);
         fpnvAllowed = mainPreferences.getBoolean("fpnvAllowed", false);
-        secretWebpagePreview = mainPreferences.getInt("secretWebpage2", 2);
+        secretWebpagePreview = org.veyra.client.VeyraLinkPreview.loadSecretWebpagePreview(mainPreferences); // Veyra: fall back to global pref for secondary accounts
         maxGroupCount = mainPreferences.getInt("maxGroupCount", 200);
         maxMegagroupCount = mainPreferences.getInt("maxMegagroupCount", 10000);
         maxRecentGifsCount = mainPreferences.getInt("maxRecentGifsCount", 200);
@@ -10010,9 +10010,11 @@ public class MessagesController extends BaseController implements NotificationCe
                     }
                 }
                 if (media == null) {
-                    for (int a = 0; a < arrayList1.size(); a++) {
-                        arrayList1.get(a).messageOwner.media.webpage = new TLRPC.TL_webPageEmpty();
-                        messagesRes.messages.add(arrayList1.get(a).messageOwner);
+                    if (error == null) { // Veyra: keep TL_webPageUrlPending on transient network errors so it retries
+                        for (int a = 0; a < arrayList1.size(); a++) {
+                            arrayList1.get(a).messageOwner.media.webpage = new TLRPC.TL_webPageEmpty();
+                            messagesRes.messages.add(arrayList1.get(a).messageOwner);
+                        }
                     }
                 } else {
                     if (media.webpage instanceof TLRPC.TL_webPage || media.webpage instanceof TLRPC.TL_webPageEmpty) {

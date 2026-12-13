@@ -12406,6 +12406,7 @@ public class ChatActivityEnterView extends FrameLayout implements
                 if (parentFragment != null) {
                     parentFragment.editingMessageObject = null;
                     parentFragment.foundWebPage = null;
+                    parentFragment.resetLinkSearch(); // Veyra: allow re-detecting the same link on the next message
                     if (parentFragment.messagePreviewParams != null) {
                         parentFragment.messagePreviewParams.updateLink(currentAccount, null, "", null, null, null);
                     }
@@ -15201,6 +15202,9 @@ public class ChatActivityEnterView extends FrameLayout implements
         messageEditText.setSelection(messageEditText.getText().length());
         ignoreTextChange = false;
         if (ignoreChange && delegate != null) {
+            if (!fromDraft) {
+                messageWebPageSearch = true; // Veyra: newly set text (e.g. share/paste) should search for link previews
+            }
             delegate.onTextChanged(messageEditText.getText(), true, fromDraft);
         }
     }
