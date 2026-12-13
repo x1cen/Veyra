@@ -2599,6 +2599,25 @@ public class FileLoadOperation {
                         }
                     }
                 }
+                if (response == null && error == null) {
+                    // Veyra: a cancelled request whose answer was dropped comes back with nothing.
+                    // Handled as an empty chunk it read as the end of the file and finished a cancelled
+                    // load with a partial file, which then played broken and was downloaded again from 0.
+                    if (requestInfo.whenCancelled != null) {
+                        requestInfo.whenCancelled.run();
+                    }
+                    requestInfos.remove(requestInfo);
+                    requestedBytesCount -= requestInfo.chunkSize;
+                    if (isPreloadVideoOperation) {
+                        requestedPreloadedBytesRanges.remove(requestInfo.offset);
+                    } else {
+                        removePart(notRequestedBytesRanges, requestInfo.offset, requestInfo.offset + requestInfo.chunkSize);
+                    }
+                    if (state == stateDownloading && !requestInfo.cancelling) {
+                        startDownloadRequest(connectionType);
+                    }
+                    return;
+                }
                 if (response instanceof TLRPC.TL_upload_fileCdnRedirect) {
                     TLRPC.TL_upload_fileCdnRedirect res = (TLRPC.TL_upload_fileCdnRedirect) response;
                     if (!res.file_hashes.isEmpty()) {
