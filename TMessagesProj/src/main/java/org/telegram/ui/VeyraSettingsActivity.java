@@ -6,6 +6,10 @@ import android.content.ContentResolver;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.net.Uri;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -21,10 +25,13 @@ import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.VeyraUpdateAlertDialog;
 import org.veyra.client.VeyraDatabase;
 import org.veyra.client.VeyraGhost;
+import org.veyra.client.VeyraLinkPreview;
 import org.veyra.client.VeyraLocalRead;
 import org.veyra.client.VeyraScope;
 import org.veyra.client.VeyraSettingsBackup;
@@ -58,6 +65,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     public static final int SECTION_CONFIRM_SEND = 8;
     public static final int SECTION_HISTORY = 9;
     public static final int SECTION_LIGHT = 10;
+    public static final int SECTION_LINK_FIXER = 11;
 
     private static final int REQUEST_EXPORT_SETTINGS = 0x5645;
     private static final int REQUEST_IMPORT_SETTINGS = 0x5646;
@@ -123,6 +131,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
             case SECTION_CONFIRM_SEND: return "Confirm Before Sending";
             case SECTION_HISTORY: return "Message History";
             case SECTION_LIGHT: return "Light Mode";
+            case SECTION_LINK_FIXER: return "Link Preview Fixer";
             default: return "Veyra Settings";
         }
     }
@@ -140,6 +149,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
             case SECTION_CONFIRM_SEND: buildConfirmSend(r); break;
             case SECTION_HISTORY: buildHistory(r); break;
             case SECTION_LIGHT: buildLight(r); break;
+            case SECTION_LINK_FIXER: buildLinkFixer(r); break;
             default: buildMain(r); break;
         }
         return r;
@@ -548,6 +558,173 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 false
         ));
         r.add(VeyraSettingsRow.shadow());
+
+        r.add(VeyraSettingsRow.header("Link Previews"));
+        r.add(VeyraSettingsRow.toggleWithAction(
+                "Link Preview Fixer",
+                VeyraUIConfig.linkPreviewFixer
+                        ? VeyraLinkPreview.fixerSummary() + ". Tap to configure"
+                        : "Off. Tap to turn on",
+                () -> VeyraUIConfig.linkPreviewFixer,
+                val -> {
+                    VeyraUIConfig.setLinkPreviewFixer(val);
+                    reloadRows();
+                },
+                false,
+                () -> {
+                    if (VeyraUIConfig.linkPreviewFixer) {
+                        presentFragment(new VeyraSettingsActivity(SECTION_LINK_FIXER));
+                    } else {
+                        VeyraUIConfig.setLinkPreviewFixer(true);
+                        reloadRows();
+                    }
+                }
+        ));
+        r.add(VeyraSettingsRow.info("Generates rich previews for Instagram, X, TikTok and Reddit via an embed proxy without changing the link text."));
+    }
+
+    private void buildLinkFixer(List<VeyraSettingsRow> r) {
+        r.add(VeyraSettingsRow.header("General"));
+        r.add(VeyraSettingsRow.toggle(
+                "Enable Link Preview Fixer",
+                "Use an embed proxy only for the preview; the sent link text stays original",
+                () -> VeyraUIConfig.linkPreviewFixer,
+                val -> {
+                    VeyraUIConfig.setLinkPreviewFixer(val);
+                    reloadRows();
+                },
+                false
+        ));
+        r.add(VeyraSettingsRow.info("Turn individual sites on or off, or tap a site to pick another proxy domain or enter your own."));
+
+        r.add(VeyraSettingsRow.header("Sites"));
+        r.add(linkFixerSiteRow(
+                "Instagram",
+                () -> VeyraUIConfig.linkFixInstagram,
+                () -> VeyraUIConfig.linkFixInstagramHost,
+                VeyraUIConfig::setLinkFixInstagram,
+                VeyraUIConfig::setLinkFixInstagramHost,
+                new String[]{"kkclip.com", "kkinstagram.com", "vxinstagram.com", "ddinstagram.com", "instagramez.com"},
+                true
+        ));
+        r.add(linkFixerSiteRow(
+                "X / Twitter",
+                () -> VeyraUIConfig.linkFixTwitter,
+                () -> VeyraUIConfig.linkFixTwitterHost,
+                VeyraUIConfig::setLinkFixTwitter,
+                VeyraUIConfig::setLinkFixTwitterHost,
+                new String[]{"fixupx.com", "fxtwitter.com", "vxtwitter.com", "fixvx.com"},
+                true
+        ));
+        r.add(linkFixerSiteRow(
+                "TikTok",
+                () -> VeyraUIConfig.linkFixTikTok,
+                () -> VeyraUIConfig.linkFixTikTokHost,
+                VeyraUIConfig::setLinkFixTikTok,
+                VeyraUIConfig::setLinkFixTikTokHost,
+                new String[]{"vxtiktok.com", "tnktok.com", "tfxktok.com"},
+                true
+        ));
+        r.add(linkFixerSiteRow(
+                "Reddit",
+                () -> VeyraUIConfig.linkFixReddit,
+                () -> VeyraUIConfig.linkFixRedditHost,
+                VeyraUIConfig::setLinkFixReddit,
+                VeyraUIConfig::setLinkFixRedditHost,
+                new String[]{"rxddit.com", "vxreddit.com"},
+                false
+        ));
+        r.add(VeyraSettingsRow.shadow());
+
+        r.add(VeyraSettingsRow.button("Reset to Defaults", true, false, () -> {
+            VeyraUIConfig.resetLinkPreviewFixer();
+            reloadRows();
+        }));
+        r.add(VeyraSettingsRow.shadow());
+    }
+
+    private VeyraSettingsRow linkFixerSiteRow(String siteName, java.util.function.BooleanSupplier enabled,
+                                              java.util.function.Supplier<String> hostGetter,
+                                              java.util.function.Consumer<Boolean> enabledSetter,
+                                              java.util.function.Consumer<String> hostSetter,
+                                              String[] presets, boolean divider) {
+        return VeyraSettingsRow.toggleWithAction(
+                siteName,
+                enabled.getAsBoolean() ? "Using " + hostGetter.get() + " · Tap to change" : "Off",
+                enabled,
+                val -> {
+                    enabledSetter.accept(val);
+                    reloadRows();
+                },
+                divider,
+                () -> showProxyHostPicker(siteName, hostGetter.get(), presets, host -> {
+                    enabledSetter.accept(true);
+                    hostSetter.accept(host);
+                    reloadRows();
+                })
+        ).enabledWhen(() -> VeyraUIConfig.linkPreviewFixer);
+    }
+
+    private void showProxyHostPicker(String siteName, String currentHost, String[] presets,
+                                     java.util.function.Consumer<String> onPicked) {
+        Context context = getParentActivity();
+        if (context == null) {
+            return;
+        }
+        String[] options = new String[presets.length + 1];
+        for (int i = 0; i < presets.length; i++) {
+            options[i] = presets[i].equalsIgnoreCase(currentHost) ? presets[i] + " (active)" : presets[i];
+        }
+        options[presets.length] = "Custom domain…";
+        AlertDialog.Builder b = new AlertDialog.Builder(context);
+        b.setTitle(siteName + " Proxy Domain");
+        b.setItems(options, (d, which) -> {
+            if (which < presets.length) {
+                onPicked.accept(presets[which]);
+            } else {
+                showCustomProxyHostDialog(siteName, currentHost, onPicked);
+            }
+        });
+        showDialog(b.create());
+    }
+
+    private void showCustomProxyHostDialog(String siteName, String currentHost,
+                                           java.util.function.Consumer<String> onPicked) {
+        Context context = getParentActivity();
+        if (context == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(context);
+        builder.setTitle(siteName + " Custom Domain");
+        builder.setMessage("Enter the proxy domain (for example, kkclip.com).");
+        EditTextBoldCursor field = new EditTextBoldCursor(context);
+        field.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+        field.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
+        field.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint));
+        field.setHint("example.com");
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setSingleLine(true);
+        field.setBackground(null);
+        field.setLineColors(Theme.getColor(Theme.key_dialogInputField), Theme.getColor(Theme.key_dialogInputFieldActivated), Theme.getColor(Theme.key_text_RedBold));
+        field.setCursorColor(Theme.getColor(Theme.key_dialogTextBlack));
+        field.setCursorSize(AndroidUtilities.dp(20));
+        field.setCursorWidth(1.5f);
+        field.setPadding(0, AndroidUtilities.dp(6), 0, AndroidUtilities.dp(6));
+        if (currentHost != null) {
+            field.setText(currentHost);
+            field.setSelection(currentHost.length());
+        }
+        FrameLayout box = new FrameLayout(context);
+        box.addView(field, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 0, 24, 6));
+        builder.setView(box);
+        builder.setPositiveButton("Save", (d, w) -> {
+            String sanitized = VeyraUIConfig.sanitizeHost(field.getText().toString(), null);
+            if (sanitized != null) {
+                onPicked.accept(sanitized);
+            }
+        });
+        builder.setNegativeButton("Cancel", null);
+        showDialog(builder.create());
     }
 
     private void buildMedia(List<VeyraSettingsRow> r) {

@@ -83,6 +83,21 @@ public class VeyraUIConfig {
     // Groups and channels you were removed or banned from, or that were deleted, stay read-only (VeyraRemovedChats).
     public static volatile boolean keepRemovedChats = true;
 
+    // Link Preview Fixer (VeyraLinkPreview): rewrite only the preview URL (via TL_inputMediaWebPage) while keeping message text unchanged.
+    public static final String DEFAULT_LINK_FIX_INSTAGRAM_HOST = "kkclip.com";
+    public static final String DEFAULT_LINK_FIX_TWITTER_HOST = "fixupx.com";
+    public static final String DEFAULT_LINK_FIX_TIKTOK_HOST = "vxtiktok.com";
+    public static final String DEFAULT_LINK_FIX_REDDIT_HOST = "rxddit.com";
+    public static volatile boolean linkPreviewFixer = true;
+    public static volatile boolean linkFixInstagram = true;
+    public static volatile String linkFixInstagramHost = DEFAULT_LINK_FIX_INSTAGRAM_HOST;
+    public static volatile boolean linkFixTwitter = true;
+    public static volatile String linkFixTwitterHost = DEFAULT_LINK_FIX_TWITTER_HOST;
+    public static volatile boolean linkFixTikTok = true;
+    public static volatile String linkFixTikTokHost = DEFAULT_LINK_FIX_TIKTOK_HOST;
+    public static volatile boolean linkFixReddit = true;
+    public static volatile String linkFixRedditHost = DEFAULT_LINK_FIX_REDDIT_HOST;
+
     static {
         load();
     }
@@ -150,6 +165,15 @@ public class VeyraUIConfig {
             groupLogRetentionDays = prefs.getInt("groupLogRetentionDays", 0);
             groupLogEnabled = prefs.getBoolean("groupLogEnabled", false);
             keepRemovedChats = prefs.getBoolean("keepRemovedChats", true);
+            linkPreviewFixer = prefs.getBoolean("linkPreviewFixer", true);
+            linkFixInstagram = prefs.getBoolean("linkFixInstagram", true);
+            linkFixInstagramHost = sanitizeHost(prefs.getString("linkFixInstagramHost", DEFAULT_LINK_FIX_INSTAGRAM_HOST), DEFAULT_LINK_FIX_INSTAGRAM_HOST);
+            linkFixTwitter = prefs.getBoolean("linkFixTwitter", true);
+            linkFixTwitterHost = sanitizeHost(prefs.getString("linkFixTwitterHost", DEFAULT_LINK_FIX_TWITTER_HOST), DEFAULT_LINK_FIX_TWITTER_HOST);
+            linkFixTikTok = prefs.getBoolean("linkFixTikTok", true);
+            linkFixTikTokHost = sanitizeHost(prefs.getString("linkFixTikTokHost", DEFAULT_LINK_FIX_TIKTOK_HOST), DEFAULT_LINK_FIX_TIKTOK_HOST);
+            linkFixReddit = prefs.getBoolean("linkFixReddit", true);
+            linkFixRedditHost = sanitizeHost(prefs.getString("linkFixRedditHost", DEFAULT_LINK_FIX_REDDIT_HOST), DEFAULT_LINK_FIX_REDDIT_HOST);
         }
     }
 
@@ -478,6 +502,92 @@ public class VeyraUIConfig {
         save("lightNoEffects", val);
     }
 
+    public static void setLinkPreviewFixer(boolean val) {
+        linkPreviewFixer = val;
+        save("linkPreviewFixer", val);
+    }
+
+    public static void setLinkFixInstagram(boolean val) {
+        linkFixInstagram = val;
+        save("linkFixInstagram", val);
+    }
+
+    public static void setLinkFixInstagramHost(String host) {
+        linkFixInstagramHost = sanitizeHost(host, DEFAULT_LINK_FIX_INSTAGRAM_HOST);
+        save("linkFixInstagramHost", linkFixInstagramHost);
+    }
+
+    public static void setLinkFixTwitter(boolean val) {
+        linkFixTwitter = val;
+        save("linkFixTwitter", val);
+    }
+
+    public static void setLinkFixTwitterHost(String host) {
+        linkFixTwitterHost = sanitizeHost(host, DEFAULT_LINK_FIX_TWITTER_HOST);
+        save("linkFixTwitterHost", linkFixTwitterHost);
+    }
+
+    public static void setLinkFixTikTok(boolean val) {
+        linkFixTikTok = val;
+        save("linkFixTikTok", val);
+    }
+
+    public static void setLinkFixTikTokHost(String host) {
+        linkFixTikTokHost = sanitizeHost(host, DEFAULT_LINK_FIX_TIKTOK_HOST);
+        save("linkFixTikTokHost", linkFixTikTokHost);
+    }
+
+    public static void setLinkFixReddit(boolean val) {
+        linkFixReddit = val;
+        save("linkFixReddit", val);
+    }
+
+    public static void setLinkFixRedditHost(String host) {
+        linkFixRedditHost = sanitizeHost(host, DEFAULT_LINK_FIX_REDDIT_HOST);
+        save("linkFixRedditHost", linkFixRedditHost);
+    }
+
+    public static void resetLinkPreviewFixer() {
+        setLinkPreviewFixer(true);
+        setLinkFixInstagram(true);
+        setLinkFixInstagramHost(DEFAULT_LINK_FIX_INSTAGRAM_HOST);
+        setLinkFixTwitter(true);
+        setLinkFixTwitterHost(DEFAULT_LINK_FIX_TWITTER_HOST);
+        setLinkFixTikTok(true);
+        setLinkFixTikTokHost(DEFAULT_LINK_FIX_TIKTOK_HOST);
+        setLinkFixReddit(true);
+        setLinkFixRedditHost(DEFAULT_LINK_FIX_REDDIT_HOST);
+    }
+
+    public static String sanitizeHost(String raw, String fallback) {
+        if (raw == null) {
+            return fallback;
+        }
+        String s = raw.trim().toLowerCase(java.util.Locale.US);
+        if (s.startsWith("https://")) {
+            s = s.substring(8);
+        } else if (s.startsWith("http://")) {
+            s = s.substring(7);
+        }
+        int slash = s.indexOf('/');
+        if (slash >= 0) {
+            s = s.substring(0, slash);
+        }
+        while (s.endsWith(".")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        if (s.isEmpty() || !s.contains(".")) {
+            return fallback;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
+                return fallback;
+            }
+        }
+        return s;
+    }
+
     public static int getApiId(int account) {
         if (ApplicationLoader.applicationContext == null) return org.telegram.messenger.BuildVars.APP_ID;
         SharedPreferences p = ApplicationLoader.applicationContext.getSharedPreferences("veyra_credentials_" + account, 0);
@@ -518,5 +628,10 @@ public class VeyraUIConfig {
     private static void save(String key, int val) {
         ensurePrefs();
         if (prefs != null) prefs.edit().putInt(key, val).apply();
+    }
+
+    private static void save(String key, String val) {
+        ensurePrefs();
+        if (prefs != null) prefs.edit().putString(key, val).apply();
     }
 }

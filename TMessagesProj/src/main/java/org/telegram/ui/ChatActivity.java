@@ -15051,11 +15051,9 @@ public class ChatActivity extends BaseFragment implements
             }
 
             final TL_account.getWebPagePreview req = new TL_account.getWebPagePreview();
-            if (textToCheck instanceof String) {
-                req.message = (String) textToCheck;
-            } else {
-                req.message = textToCheck.toString();
-            }
+            final String rawTextToCheck = textToCheck instanceof String ? (String) textToCheck : textToCheck.toString();
+            // Veyra: apply Link Preview Fixer proxy URL for preview lookup while keeping raw URL in the composer
+            req.message = urls != null ? org.veyra.client.VeyraLinkPreview.rewriteUrlsForPreview(urls) : org.veyra.client.VeyraLinkPreview.rewriteUrl(rawTextToCheck);
             if (foundWebPage != null && req.message.equals(foundWebPage.displayedText)) {
                 return;
             }
@@ -15066,13 +15064,13 @@ public class ChatActivity extends BaseFragment implements
                 }
                 if (success) {
                     foundWebPage = webpage;
-                    foundWebPage.display_url = req.message;
+                    foundWebPage.display_url = rawTextToCheck; // Veyra: keep original URL for composer matching and display
                     if (foundWebPage instanceof TLRPC.TL_webPage || foundWebPage instanceof TLRPC.TL_webPagePending) {
                         if (foundWebPage instanceof TLRPC.TL_webPagePending) {
-                            pendingLinkSearchString = req.message;
+                            pendingLinkSearchString = rawTextToCheck;
                         }
                         if (currentEncryptedChat != null && foundWebPage instanceof TLRPC.TL_webPagePending) {
-                            foundWebPage.url = firstUrl != null ? firstUrl : req.message; // Veyra: use single URL when multiple links are present
+                            foundWebPage.url = org.veyra.client.VeyraLinkPreview.rewriteUrl(firstUrl != null ? firstUrl : rawTextToCheck); // Veyra: single (fixed) URL for secret chats
                         }
                         if (messagePreviewParams != null) {
                             messagePreviewParams.updateLink(currentAccount, null, chatActivityEnterView.getFieldText(), replyingMessageObject == threadMessageObject ? null : replyingMessageObject, replyingQuote, editingMessageObject);
