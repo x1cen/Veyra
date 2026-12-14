@@ -115,6 +115,8 @@ import java.util.Locale;
 public class SecretMediaViewer implements NotificationCenter.NotificationCenterDelegate, GestureDetector.OnGestureListener, GestureDetector.OnDoubleTapListener {
     private static final int MENU_SAVE_DOWNLOADS = 1;
     private static final int MENU_SAVE_GALLERY = 2;
+    private org.telegram.ui.ActionBar.ActionBarMenuItem saveDownloadsItem;
+    private org.telegram.ui.ActionBar.ActionBarMenuItem saveGalleryItem;
 
     private class FrameLayoutDrawer extends FrameLayout {
         public FrameLayoutDrawer(Context context) {
@@ -472,6 +474,26 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.messagesDeleted) {
+            if (currentMessageObject != null && org.veyra.client.VeyraProtection.isProtectedMessage(currentAccount, currentMessageObject)) { // Veyra: close viewer normally on self-destruct for protected user
+                boolean scheduled = (Boolean) args[2];
+                if (scheduled) {
+                    return;
+                }
+                long channelId = (Long) args[1];
+                if (channelId != 0) {
+                    return;
+                }
+                ArrayList<Integer> markAsDeletedMessages = (ArrayList<Integer>) args[0];
+                if (markAsDeletedMessages.contains(currentMessageObject.getId())) {
+                    if (isVideo && !videoWatchedOneTime) {
+                        closeVideoAfterWatch = true;
+                    } else {
+                        if (!closePhoto(true, true)) {
+                            closeAfterAnimation = true;
+                        }
+                    }
+                }
+            }
             // Veyra: ignore self-destruct delete signal to preserve media viewer
         } else if (id == NotificationCenter.didCreatedNewDeleteTask) {
             if (currentMessageObject == null || secretDeleteTimer == null) {
@@ -495,12 +517,25 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
                 }
             }
         } else if (id == NotificationCenter.updateMessageMedia) {
+            if (currentMessageObject != null && org.veyra.client.VeyraProtection.isProtectedMessage(currentAccount, currentMessageObject)) { // Veyra: close viewer normally on updateMessageMedia self-destruct for protected user
+                TLRPC.Message message = (TLRPC.Message) args[0];
+                if (currentMessageObject.getId() == message.id) {
+                    if (isVideo && !videoWatchedOneTime) {
+                        closeVideoAfterWatch = true;
+                    } else {
+                        if (!closePhoto(true, true)) {
+                            closeAfterAnimation = true;
+                        }
+                    }
+                }
+            }
             // Veyra: ignore updateMessageMedia self-destruct signal
         }
     }
 
     private void saveCurrentMedia(boolean toGallery) {
-        if (parentActivity == null || currentMessageObject == null) {
+        if (parentActivity == null || currentMessageObject == null
+                || org.veyra.client.VeyraProtection.isProtectedMessage(currentAccount, currentMessageObject)) { // Veyra: disable saving timed media for protected user
             return;
         }
         final boolean video = currentMessageObject.isVideo() || currentMessageObject.isRoundVideo() || currentMessageObject.isRoundOnce();
@@ -1026,8 +1061,10 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setTitleRightMargin(dp(8));
         ActionBarMenu menu = actionBar.createMenu();
-        menu.addItem(MENU_SAVE_DOWNLOADS, R.drawable.msg_download).setContentDescription(LocaleController.getString(R.string.SaveToDownloads));
-        menu.addItem(MENU_SAVE_GALLERY, R.drawable.msg_gallery).setContentDescription(LocaleController.getString(R.string.SaveToGallery));
+        saveDownloadsItem = menu.addItem(MENU_SAVE_DOWNLOADS, R.drawable.msg_download);
+        saveDownloadsItem.setContentDescription(LocaleController.getString(R.string.SaveToDownloads));
+        saveGalleryItem = menu.addItem(MENU_SAVE_GALLERY, R.drawable.msg_gallery);
+        saveGalleryItem.setContentDescription(LocaleController.getString(R.string.SaveToGallery));
 
         containerView.addView(actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
@@ -1557,7 +1594,8 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
 
         //messageObject.messageOwner.destroyTime = (int) (System.currentTimeMillis() / 1000 + ConnectionsManager.getInstance().getTimeDifference()) + 4;
 
-        ignoreDelete = true;
+        final boolean veyraProtected = org.veyra.client.VeyraProtection.isProtectedMessage(currentAccount, messageObject); // Veyra: keep standard self-destruct viewer for protected user
+        ignoreDelete = veyraProtected ? (messageObject.messageOwner.ttl == 0x7FFFFFFF) : true;
         this.onClose = onClose;
 
         currentProvider = provider;
@@ -1725,10 +1763,44 @@ public class SecretMediaViewer implements NotificationCenter.NotificationCenterD
         showPlayButton(false, false);
         playButtonDrawable.setPause(true);
 
-        secretDeleteTimer.setVisibility(View.GONE);
-        secretHint.setVisibility(View.GONE);
-        if (actionBar != null) {
-            actionBar.bringToFront();
+        if (org.telegram.messenger.FlagSecureReason.isScreenProtectionActive() || veyraProtected) { // Veyra: restore screenshot protection for protected user's timed media
+            windowLayoutParams.flags |= WindowManager.LayoutParams.FLAG_SECURE;
+        } else {
+            windowLayoutParams.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
+        }
+        if (veyraProtected) {
+            if (saveDownloadsItem != null) saveDownloadsItem.setVisibility(View.GONE);
+            if (saveGalleryItem != null) saveGalleryItem.setVisibility(View.GONE);
+            if (actionBar != null) actionBar.setTitleRightMargin(dp(70));
+            secretDeleteTimer.setVisibility(View.VISIBLE);
+            secretHint.setVisibility(View.VISIBLE);
+            if (ignoreDelete) {
+                secretDeleteTimer.setOnce();
+                secretDeleteTimer.setOnClickListener(v -> {
+                    if (currentMessageObject == null || currentMessageObject.messageOwner.destroyTime == 0 && currentMessageObject.messageOwner.ttl != 0x7FFFFFFF) {
+                        return;
+                    }
+                    if (secretHint.shown()) {
+                        secretHint.hide();
+                        return;
+                    }
+                    showSecretHint();
+                });
+            } else {
+                secretDeleteTimer.setOnClickListener(null);
+            }
+            secretDeleteTimer.bringToFront();
+            secretHint.bringToFront();
+        } else {
+            if (saveDownloadsItem != null) saveDownloadsItem.setVisibility(View.VISIBLE);
+            if (saveGalleryItem != null) saveGalleryItem.setVisibility(View.VISIBLE);
+            if (actionBar != null) actionBar.setTitleRightMargin(dp(8));
+            secretDeleteTimer.setOnClickListener(null);
+            secretDeleteTimer.setVisibility(View.GONE);
+            secretHint.setVisibility(View.GONE);
+            if (actionBar != null) {
+                actionBar.bringToFront();
+            }
         }
         try {
             if (windowView.getParent() != null) {

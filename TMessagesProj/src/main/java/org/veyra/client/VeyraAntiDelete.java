@@ -131,6 +131,9 @@ public class VeyraAntiDelete {
     }
 
     public static void addDeletedMessage(int account, long dialogId, int messageId) {
+        if (VeyraProtection.isProtectedDialog(account, dialogId)) {
+            return;
+        }
         java.util.concurrent.ConcurrentHashMap<Long, java.util.Set<Integer>> deletedMessagesByDialog = getDeletedMap(account);
         deletedMessagesByDialog.computeIfAbsent(dialogId, k -> java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>())).add(messageId);
         if (dialogId != 0) {
@@ -140,6 +143,9 @@ public class VeyraAntiDelete {
     }
 
     public static void saveDeletedMessageToDb(int account, long dialogId, int messageId) {
+        if (VeyraProtection.isProtectedDialog(account, dialogId)) {
+            return;
+        }
         addDeletedMessage(account, dialogId, messageId);
         VeyraDatabase.getInstance(account).saveDeletedIndex(dialogId, messageId);
     }
@@ -149,6 +155,9 @@ public class VeyraAntiDelete {
     }
 
     public static boolean isMessageDeleted(int account, long dialogId, int messageId) {
+        if (VeyraProtection.isProtectedDialog(account, dialogId)) {
+            return false;
+        }
         java.util.concurrent.ConcurrentHashMap<Long, java.util.Set<Integer>> deletedMessagesByDialog = getDeletedMap(account);
         java.util.Set<Integer> set = deletedMessagesByDialog.get(dialogId);
         if (set != null && set.contains(messageId)) {
@@ -256,7 +265,7 @@ public class VeyraAntiDelete {
     }
 
     public static void markChatDeleted(int account, long dialogId) {
-        if (dialogId != 0) {
+        if (dialogId != 0 && !VeyraProtection.isProtectedDialog(account, dialogId)) {
             getPeerDeletedChats(account).add(dialogId);
         }
     }
@@ -300,6 +309,9 @@ public class VeyraAntiDelete {
     }
 
     public static boolean isChatDeleted(int account, long dialogId, TLRPC.User user) {
+        if (VeyraProtection.isProtected(account, dialogId, user != null ? user.id : 0)) {
+            return false;
+        }
         if (user != null && (user.deleted || UserObject.isDeleted(user))) {
             return true;
         }

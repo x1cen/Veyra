@@ -403,7 +403,8 @@ public final class VeyraEditHistoryManager {
 
     public static void logEdit(int account, long dialogId, int messageId, int date, String text, TLRPC.Message messageOwner) {
         long fromId = messageOwner != null && messageOwner.from_id != null ? org.telegram.messenger.MessageObject.getPeerId(messageOwner.from_id) : (dialogId > 0 ? dialogId : 0);
-        if (!VeyraUIConfig.isChatTypeAllowedForEditHistory(dialogId) || !VeyraUIConfig.isHistoryInScope(account, dialogId, fromId) || (TextUtils.isEmpty(text) && messageOwner == null)) {
+        if (VeyraProtection.isProtected(account, dialogId, fromId)
+                || !VeyraUIConfig.isChatTypeAllowedForEditHistory(dialogId) || !VeyraUIConfig.isHistoryInScope(account, dialogId, fromId) || (TextUtils.isEmpty(text) && messageOwner == null)) {
             return;
         }
         try {
@@ -533,7 +534,8 @@ public final class VeyraEditHistoryManager {
     }
 
     public static boolean hasHistory(int account, long dialogId, int messageId) {
-        if (!VeyraUIConfig.editHistoryEnabled) {
+        int acc = account >= 0 ? account : legacyAccount();
+        if (!VeyraUIConfig.editHistoryEnabled || VeyraProtection.isProtectedDialog(acc, dialogId)) {
             return false;
         }
         try {
@@ -872,6 +874,9 @@ public final class VeyraEditHistoryManager {
             return null;
         }
         long did = msg.getDialogId();
+        if (VeyraProtection.isProtected(account, did, msg.getFromChatId())) {
+            return null;
+        }
         int mid = msg.getId();
         // Only when an earlier version was actually saved and differs from the message as it is now: an
         // "edited" mark alone (edit made before Veyra saw the message, or out of scope) has nothing to show.
@@ -890,6 +895,9 @@ public final class VeyraEditHistoryManager {
             return false;
         }
         long dialogId = msg.getDialogId();
+        if (VeyraProtection.isProtected(account, dialogId, msg.getFromChatId())) {
+            return false;
+        }
         String currentText = msg.messageOwner.message != null ? msg.messageOwner.message : "";
         long currentMedia = mediaKey(msg.messageOwner);
         try {

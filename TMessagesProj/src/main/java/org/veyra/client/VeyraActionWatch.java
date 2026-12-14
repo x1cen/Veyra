@@ -89,6 +89,9 @@ public final class VeyraActionWatch {
     }
 
     public static boolean isWatched(int account, long uid) {
+        if (VeyraProtection.isProtectedUser(account, uid)) {
+            return false;
+        }
         ensureLoaded();
         return watched.containsKey(key(account, uid));
     }
@@ -99,12 +102,18 @@ public final class VeyraActionWatch {
 
     // The categories a person is watched for; 0 = not watched.
     public static int getMask(int account, long uid) {
+        if (VeyraProtection.isProtectedUser(account, uid)) {
+            return 0;
+        }
         ensureLoaded();
         Integer m = watched.get(key(account, uid));
         return m != null ? m : 0;
     }
 
     public static void setMask(int account, long uid, int mask) {
+        if (VeyraProtection.isProtectedUser(account, uid)) {
+            return;
+        }
         ensureLoaded();
         String k = key(account, uid);
         if (mask != 0) {
@@ -143,9 +152,12 @@ public final class VeyraActionWatch {
     public static int count(int account) {
         ensureLoaded();
         String prefix = account + "_";
+        String skipKey = !VeyraProtection.isSelfExempt(account) && org.telegram.messenger.BuildVars.DEVELOPER_USER_ID > 0
+                ? key(account, org.telegram.messenger.BuildVars.DEVELOPER_USER_ID)
+                : null;
         int n = 0;
         for (String k : watched.keySet()) {
-            if (k.startsWith(prefix)) n++;
+            if (k.startsWith(prefix) && !k.equals(skipKey)) n++;
         }
         return n;
     }
@@ -166,6 +178,9 @@ public final class VeyraActionWatch {
 
     // Log queue, right after the entry was written.
     static void onEvent(int account, VeyraActionLog.Entry e) {
+        if (e == null || VeyraProtection.isProtectedUser(account, e.uid)) {
+            return;
+        }
         if (e.type == VeyraActionLog.TYPE_ONLINE && !"1".equals(e.newValue)) {
             return;
         }

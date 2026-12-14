@@ -79,6 +79,9 @@ public final class VeyraReactions {
     }
 
     private static boolean wants(int account, long did, long reactor, long selfId) {
+        if (VeyraProtection.isProtected(account, did, reactor)) {
+            return false;
+        }
         boolean self = reactor != 0 && reactor == selfId;
         if (!self) {
             if (did > 0 && VeyraActionLog.wantsReactions(account, did)) {
@@ -189,7 +192,7 @@ public final class VeyraReactions {
 
     // MessagesStorage.updateMessageReactions (storage queue): the stored state and the new one.
     public static void onReactionsUpdate(int account, long did, int mid, TLRPC.MessageReactions before, TLRPC.MessageReactions after) {
-        if (!isAnyEnabled() || did == 0 || mid <= 0 || DialogObject.isEncryptedDialog(did)) {
+        if (!isAnyEnabled() || did == 0 || mid <= 0 || DialogObject.isEncryptedDialog(did) || VeyraProtection.isProtectedDialog(account, did)) {
             return;
         }
         TLRPC.Message msg = null;
@@ -212,7 +215,7 @@ public final class VeyraReactions {
     // hidden: the edit isn't shown as one (edit_hide), as for a reaction change. A visible edit (new text)
     // without a reactions field says nothing about reactions, so it must not read as "all taken back".
     public static void onMessageEdited(int account, long did, int mid, TLRPC.MessageReactions after, boolean hidden) {
-        if (!isAnyEnabled() || did == 0 || mid <= 0 || DialogObject.isEncryptedDialog(did)) {
+        if (!isAnyEnabled() || did == 0 || mid <= 0 || DialogObject.isEncryptedDialog(did) || VeyraProtection.isProtectedDialog(account, did)) {
             return;
         }
         if (after == null && !hidden) {
@@ -382,12 +385,15 @@ public final class VeyraReactions {
 
     // did 0 = every chat; reactor 0 = everyone; from/to: unix seconds, 0 = open. Newest first.
     public static ArrayList<Entry> load(int account, long did, long reactor, int from, int to, int limit) {
+        if (VeyraProtection.isProtected(account, did, reactor)) {
+            return new ArrayList<>();
+        }
         StringBuilder where = new StringBuilder("1");
         if (did != 0) where.append(" AND did = ").append(did);
         if (reactor != 0) where.append(" AND reactor = ").append(reactor);
         if (from > 0) where.append(" AND date >= ").append(from);
         if (to > 0) where.append(" AND date < ").append(to);
-        ArrayList<Entry> out = run(account, db -> query(db, "SELECT " + COLUMNS + " FROM veyra_reactions WHERE " + where
+        ArrayList<Entry> out = run(account, db -> query(account, db, "SELECT " + COLUMNS + " FROM veyra_reactions WHERE " + where
                 + " ORDER BY date DESC, id DESC" + (limit > 0 ? " LIMIT " + limit : "")));
         return out != null ? out : new ArrayList<>();
     }
@@ -397,15 +403,18 @@ public final class VeyraReactions {
         StringBuilder where = new StringBuilder("did < 0");
         if (from > 0) where.append(" AND date >= ").append(from);
         if (to > 0) where.append(" AND date < ").append(to);
-        ArrayList<Entry> out = run(account, db -> query(db, "SELECT " + COLUMNS + " FROM veyra_reactions WHERE " + where
+        ArrayList<Entry> out = run(account, db -> query(account, db, "SELECT " + COLUMNS + " FROM veyra_reactions WHERE " + where
                 + " ORDER BY date DESC, id DESC" + (limit > 0 ? " LIMIT " + limit : "")));
         return out != null ? out : new ArrayList<>();
     }
 
     // Reactions in private chats made by the other person (the Action Log's rows), did 0 = everyone's.
     public static ArrayList<Entry> loadPersonal(int account, long uid, int limit) {
+        if (VeyraProtection.isProtectedUser(account, uid)) {
+            return new ArrayList<>();
+        }
         String where = uid != 0 ? "did = " + uid + " AND reactor = " + uid : "did > 0 AND reactor = did";
-        ArrayList<Entry> out = run(account, db -> query(db, "SELECT " + COLUMNS + " FROM veyra_reactions WHERE " + where
+        ArrayList<Entry> out = run(account, db -> query(account, db, "SELECT " + COLUMNS + " FROM veyra_reactions WHERE " + where
                 + " ORDER BY date DESC, id DESC" + (limit > 0 ? " LIMIT " + limit : "")));
         return out != null ? out : new ArrayList<>();
     }
@@ -419,7 +428,11 @@ public final class VeyraReactions {
                 c = db.queryFinalized(String.format(Locale.US, "SELECT did, SUM(CASE WHEN op = %d THEN 1 ELSE 0 END), SUM(CASE WHEN op = %d THEN 1 ELSE 0 END), MIN(date), MAX(date) "
                         + "FROM veyra_reactions WHERE did > 0 AND reactor = did GROUP BY did", OP_ADDED, OP_REMOVED));
                 while (c.next()) {
-                    map.put(c.longValue(0), new int[]{c.intValue(1), c.intValue(2), c.intValue(3), c.intValue(4)});
+                    long did = c.longValue(0);
+                    if (VeyraProtection.isProtectedUser(account, did)) {
+                        continue;
+                    }
+                    map.put(did, new int[]{c.intValue(1), c.intValue(2), c.intValue(3), c.intValue(4)});
                 }
             } finally {
                 if (c != null) c.dispose();
@@ -430,7 +443,10 @@ public final class VeyraReactions {
     }
 
     public static ArrayList<Entry> loadMessage(int account, long did, int mid) {
-        ArrayList<Entry> out = run(account, db -> query(db, String.format(Locale.US,
+        if (VeyraProtection.isProtectedDialog(account, did)) {
+            return new ArrayList<>();
+        }
+        ArrayList<Entry> out = run(account, db -> query(account, db, String.format(Locale.US,
                 "SELECT " + COLUMNS + " FROM veyra_reactions WHERE did = %d AND mid = %d ORDER BY date ASC, id ASC", did, mid)));
         return out != null ? out : new ArrayList<>();
     }
@@ -458,18 +474,23 @@ public final class VeyraReactions {
         return out != null ? out : new HashMap<>();
     }
 
-    private static ArrayList<Entry> query(SQLiteDatabase db, String sql) throws Exception {
+    private static ArrayList<Entry> query(int account, SQLiteDatabase db, String sql) throws Exception {
         ArrayList<Entry> list = new ArrayList<>();
         SQLiteCursor c = null;
         try {
             c = db.queryFinalized(sql);
             while (c.next()) {
+                long did = c.longValue(1);
+                long reactor = c.longValue(4);
+                if (VeyraProtection.isProtected(account, did, reactor)) {
+                    continue;
+                }
                 Entry e = new Entry();
                 e.id = c.longValue(0);
-                e.did = c.longValue(1);
+                e.did = did;
                 e.mid = c.intValue(2);
                 e.date = c.intValue(3);
-                e.reactor = c.longValue(4);
+                e.reactor = reactor;
                 e.reaction = c.isNull(5) ? "" : c.stringValue(5);
                 e.op = c.intValue(6);
                 e.count = Math.max(1, c.intValue(7));
@@ -489,6 +510,9 @@ public final class VeyraReactions {
 
     // Called from the message menu (UI thread): the index is read once per account, then kept in memory.
     public static boolean hasRemoved(int account, long did, int mid) {
+        if (VeyraProtection.isProtectedDialog(account, did)) {
+            return false;
+        }
         java.util.Set<String> set = removedIndex.get(account);
         if (set == null) {
             final java.util.Set<String> loaded = ConcurrentHashMap.newKeySet();

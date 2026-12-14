@@ -653,6 +653,9 @@ public class VeyraScope {
 
     // true = always (kept in every chat), false = never, null = no rule.
     public Boolean getSenderRule(int account, long userId) {
+        if (id != SCOPE_GHOST_READ && VeyraProtection.isProtectedUser(account, userId)) {
+            return null;
+        }
         return supportsSenderRules() ? state(account).senders.get(userId) : null;
     }
 
@@ -685,6 +688,9 @@ public class VeyraScope {
             for (int i = 0; i < ids.size(); i++) {
                 Long uid = ids.get(i);
                 if (uid != null && uid > 0) {
+                    if (id != SCOPE_GHOST_READ && always && VeyraProtection.isProtectedUser(account, uid)) {
+                        continue;
+                    }
                     s.senders.put(uid, always);
                 }
             }
@@ -844,6 +850,9 @@ public class VeyraScope {
 
     // True when the chat is of a type this feature never covers (bots / channels when locked).
     public boolean isLockedType(int account, long dialogId) {
+        if (id != SCOPE_GHOST_READ && VeyraProtection.isProtectedDialog(account, dialogId)) {
+            return true;
+        }
         if (locked.isEmpty()) {
             return false;
         }
@@ -1114,6 +1123,9 @@ public class VeyraScope {
     }
 
     public boolean isMessageInScope(int account, long dialogId, long fromId, boolean unknownDefault) {
+        if (id != SCOPE_GHOST_READ && VeyraProtection.isProtected(account, dialogId, fromId)) {
+            return false;
+        }
         if (isLockedType(account, dialogId)) {
             return false;
         }

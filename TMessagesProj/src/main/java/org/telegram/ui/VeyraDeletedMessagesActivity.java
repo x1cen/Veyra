@@ -315,6 +315,9 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             item.kind = chat != null && org.telegram.messenger.ChatObject.isChannelAndNotMegaGroup(chat) ? TAB_CHANNELS : TAB_GROUPS;
             if (item.senderId == 0) item.senderId = item.out ? self : did;
         }
+        if (org.veyra.client.VeyraProtection.isProtected(account, did, item.senderId)) {
+            return null;
+        }
         if (item.senderId > 0) {
             TLRPC.User u = peerUser(account, item.senderId, peers);
             item.senderPeer = u;

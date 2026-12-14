@@ -203,6 +203,9 @@ public final class VeyraDeletedAccounts {
     // Called from VeyraActionLog.onUserObject (MessagesController.putUser) when a user arrives deleted.
     // `previous` is the object Telegram still holds, i.e. the account as it was before deletion.
     static void onUserDeleted(int account, TLRPC.User deleted, TLRPC.User previous, String fallbackName, String fallbackUsername) {
+        if (deleted == null || VeyraProtection.isProtectedUser(account, deleted.id)) {
+            return;
+        }
         ensureLoaded();
         final long uid = deleted.id;
         if (byKey.containsKey(key(account, uid))) {

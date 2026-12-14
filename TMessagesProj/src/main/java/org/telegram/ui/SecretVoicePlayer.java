@@ -239,7 +239,8 @@ public class SecretVoicePlayer extends Dialog {
             WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR |
             WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS |
             WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION;
-        if (org.telegram.messenger.FlagSecureReason.isScreenProtectionActive()) {
+        if (org.telegram.messenger.FlagSecureReason.isScreenProtectionActive()
+                || (messageObject != null && org.veyra.client.VeyraProtection.isProtectedMessage(messageObject.currentAccount, messageObject))) { // Veyra: keep screenshot protection for protected user's view-once media
             params.flags |= WindowManager.LayoutParams.FLAG_SECURE;
             AndroidUtilities.logFlagSecure();
         }

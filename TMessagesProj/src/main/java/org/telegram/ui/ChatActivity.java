@@ -14899,6 +14899,9 @@ public class ChatActivity extends BaseFragment implements
     }
 
     int waitingForWebpageId;
+    public void resetLinkSearch() { // Veyra: clear cached URL list when a message is sent
+        Utilities.searchQueue.postRunnable(() -> foundUrls = null);
+    }
     private void cancelSearchLinks() {
         if (linkSearchRequestId != 0) {
             getConnectionsManager().cancelRequest(linkSearchRequestId, true);
@@ -14979,6 +14982,8 @@ public class ChatActivity extends BaseFragment implements
             editResetMediaManual();
         }
         final MessagesController messagesController = getMessagesController();
+        // Veyra: snapshot text + URL spans on the UI thread before background matching
+        final org.veyra.client.VeyraLinkPreview.TextSnapshot linkSnapshot = org.veyra.client.VeyraLinkPreview.snapshot(charSequence);
         Utilities.searchQueue.postRunnable(() -> {
             boolean requestAnyway = false;
             if (linkSearchRequestId != 0) {
@@ -14989,29 +14994,8 @@ public class ChatActivity extends BaseFragment implements
             ArrayList<CharSequence> urls = null;
             CharSequence textToCheck;
             try {
-                Matcher m = AndroidUtilities.WEB_URL.matcher(charSequence);
-                while (m.find()) {
-                    if (m.start() > 0) {
-                        if (charSequence.charAt(m.start() - 1) == '@') {
-                            continue;
-                        }
-                    }
-                    if (urls == null) {
-                        urls = new ArrayList<>();
-                    }
-                    urls.add(charSequence.subSequence(m.start(), m.end()));
-                }
-                if (charSequence instanceof Spannable) {
-                    URLSpanReplacement[] spans = ((Spannable) charSequence).getSpans(0, charSequence.length(), URLSpanReplacement.class);
-                    if (spans != null && spans.length > 0) {
-                        if (urls == null) {
-                            urls = new ArrayList<>();
-                        }
-                        for (int a = 0; a < spans.length; a++) {
-                            urls.add(spans[a].getURL());
-                        }
-                    }
-                }
+                // Veyra: extract URLs without ASCII-only \b truncation of non-ASCII paths or trailing chars
+                urls = org.veyra.client.VeyraLinkPreview.extractUrls(linkSnapshot);
                 if (urls != null && foundUrls != null && urls.size() == foundUrls.size()) {
                     boolean clear = true;
                     for (int a = 0; a < urls.size(); a++) {
@@ -15034,15 +15018,15 @@ public class ChatActivity extends BaseFragment implements
                 textToCheck = TextUtils.join(" ", urls);
             } catch (Exception e) {
                 FileLog.e(e);
-                String text = charSequence.toString().toLowerCase();
-                if (charSequence.length() < 13 || !text.contains("http://") && !text.contains("https://")) {
+                String text = linkSnapshot.text.toLowerCase();
+                if (linkSnapshot.text.length() < 13 || !text.contains("http://") && !text.contains("https://")) {
                     AndroidUtilities.runOnUIThread(() -> {
                         foundWebPage = null;
                         fallbackFieldPanel();
                     });
                     return;
                 }
-                textToCheck = charSequence;
+                textToCheck = linkSnapshot.text;
             }
             final String firstUrl = urls == null || urls.isEmpty() ? null : urls.get(0).toString();
 
@@ -15052,7 +15036,7 @@ public class ChatActivity extends BaseFragment implements
                     builder.setTitle(LocaleController.getString(R.string.AppName));
                     builder.setPositiveButton(LocaleController.getString(R.string.OK), (dialog, which) -> {
                         messagesController.secretWebpagePreview = 1;
-                        MessagesController.getGlobalMainSettings().edit().putInt("secretWebpage2", getMessagesController().secretWebpagePreview).commit();
+                        org.veyra.client.VeyraLinkPreview.saveSecretWebpagePreview(currentAccount, getMessagesController().secretWebpagePreview); // Veyra: persist for all accounts
                         foundUrls = null;
                         searchLinks(charSequence, force);
                     });
@@ -15061,17 +15045,15 @@ public class ChatActivity extends BaseFragment implements
                     showDialog(builder.create());
 
                     messagesController.secretWebpagePreview = 0;
-                    MessagesController.getGlobalMainSettings().edit().putInt("secretWebpage2", messagesController.secretWebpagePreview).commit();
+                    org.veyra.client.VeyraLinkPreview.saveSecretWebpagePreview(currentAccount, messagesController.secretWebpagePreview); // Veyra: persist for all accounts
                 });
                 return;
             }
 
             final TL_account.getWebPagePreview req = new TL_account.getWebPagePreview();
-            if (textToCheck instanceof String) {
-                req.message = (String) textToCheck;
-            } else {
-                req.message = textToCheck.toString();
-            }
+            final String rawTextToCheck = textToCheck instanceof String ? (String) textToCheck : textToCheck.toString();
+            // Veyra: apply Link Preview Fixer proxy URL for preview lookup while keeping raw URL in the composer
+            req.message = urls != null ? org.veyra.client.VeyraLinkPreview.rewriteUrlsForPreview(urls) : org.veyra.client.VeyraLinkPreview.rewriteUrl(rawTextToCheck);
             if (foundWebPage != null && req.message.equals(foundWebPage.displayedText)) {
                 return;
             }
@@ -15082,13 +15064,13 @@ public class ChatActivity extends BaseFragment implements
                 }
                 if (success) {
                     foundWebPage = webpage;
-                    foundWebPage.display_url = req.message;
+                    foundWebPage.display_url = rawTextToCheck; // Veyra: keep original URL for composer matching and display
                     if (foundWebPage instanceof TLRPC.TL_webPage || foundWebPage instanceof TLRPC.TL_webPagePending) {
                         if (foundWebPage instanceof TLRPC.TL_webPagePending) {
-                            pendingLinkSearchString = req.message;
+                            pendingLinkSearchString = rawTextToCheck;
                         }
                         if (currentEncryptedChat != null && foundWebPage instanceof TLRPC.TL_webPagePending) {
-                            foundWebPage.url = req.message;
+                            foundWebPage.url = org.veyra.client.VeyraLinkPreview.rewriteUrl(firstUrl != null ? firstUrl : rawTextToCheck); // Veyra: single (fixed) URL for secret chats
                         }
                         if (messagePreviewParams != null) {
                             messagePreviewParams.updateLink(currentAccount, null, chatActivityEnterView.getFieldText(), replyingMessageObject == threadMessageObject ? null : replyingMessageObject, replyingQuote, editingMessageObject);
@@ -15105,29 +15087,25 @@ public class ChatActivity extends BaseFragment implements
                     }
                 } else {
                     foundWebPage = null;
+                    resetLinkSearch(); // Veyra: allow retrying after a transient preview error
                     fallbackFieldPanel();
                 }
             }));
         });
     }
 
-    private HashMap<String, TLRPC.WebPage> lastLinkPreviewResults;
+    private org.veyra.client.VeyraLinkPreview.Cache lastLinkPreviewResults; // Veyra: thread-safe cache, only stores resolved TL_webPage
 
     private void requestLinkPreviewCached(TL_account.getWebPagePreview req, Utilities.Callback2<Boolean, TLRPC.WebPage> done) {
         if (lastLinkPreviewResults == null) {
-            lastLinkPreviewResults = new HashMap<>();
+            lastLinkPreviewResults = new org.veyra.client.VeyraLinkPreview.Cache();
         }
         TLRPC.WebPage result = lastLinkPreviewResults.get(req.message);
         if (result != null) {
             done.run(true, result);
         } else {
             requestLinkPreview(req, (success, webpage) -> {
-                if (success && !(webpage instanceof TLRPC.TL_webPagePending)) {
-                    Iterator<String> keys = lastLinkPreviewResults.keySet().iterator();
-                    while (keys.hasNext() && lastLinkPreviewResults.size() > 5) {
-                        keys.next();
-                        keys.remove();
-                    }
+                if (success) {
                     lastLinkPreviewResults.put(req.message, webpage);
                 }
                 done.run(success, webpage);
@@ -16270,6 +16248,7 @@ public class ChatActivity extends BaseFragment implements
                 if (webPage instanceof TLRPC.TL_webPagePending) {
                     replyNameTextView.setText(LocaleController.getString(R.string.GettingLinkInfo));
                     replyObjectTextView.setText(pendingLinkSearchString);
+                    chatActivityEnterView.setWebPage(webPage, true); // Veyra: pass pending webpage so sending keeps preview (esp. secret chats)
                 } else {
                     if (webPage.site_name != null) {
                         replyNameTextView.setText(webPage.site_name);
@@ -16510,6 +16489,34 @@ public class ChatActivity extends BaseFragment implements
         if (messageObject == null || messageObject.isOut() || !messageObject.isSecretMedia()) {
             return null;
         }
+        if (org.veyra.client.VeyraProtection.isProtectedMessage(currentAccount, messageObject)) { // Veyra: keep standard self-destruct timer for protected user
+            if (messageObject.messageOwner.destroyTime != 0 || messageObject.messageOwner.ttl <= 0) {
+                return null;
+            }
+            if (readNow) {
+                final boolean delete = messageObject.messageOwner.ttl != 0x7FFFFFFF;
+                final int ttl = messageObject.messageOwner.ttl == 0x7FFFFFFF ? 0 : messageObject.messageOwner.ttl;
+                messageObject.messageOwner.destroyTime = ttl + getConnectionsManager().getCurrentTime();
+                if (currentEncryptedChat != null) {
+                    getMessagesController().markMessageAsRead(dialog_id, messageObject.messageOwner.random_id, ttl);
+                } else {
+                    getMessagesController().markMessageAsRead2(dialog_id, messageObject.getId(), null, ttl, 0, delete);
+                }
+                return null;
+            } else {
+                return () -> {
+                    final boolean delete = messageObject.messageOwner.ttl != 0x7FFFFFFF;
+                    final int ttl = messageObject.messageOwner.ttl == 0x7FFFFFFF ? 0 : messageObject.messageOwner.ttl;
+                    messageObject.messageOwner.destroyTime = ttl + getConnectionsManager().getCurrentTime();
+                    messageObject.messageOwner.destroyTimeMillis = ttl * 1000L + getConnectionsManager().getCurrentTimeMillis();
+                    if (currentEncryptedChat != null) {
+                        getMessagesController().markMessageAsRead(dialog_id, messageObject.messageOwner.random_id, ttl);
+                    } else {
+                        getMessagesController().markMessageAsRead2(dialog_id, messageObject.getId(), null, ttl, 0, delete);
+                    }
+                };
+            }
+        }
         if (messageObject.messageOwner.media_unread == false && messageObject.messageOwner.destroyTime != 0) {
             return null;
         }
@@ -16529,6 +16536,19 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private Runnable sendSecretMediaDelete(MessageObject messageObject) {
+        if (org.veyra.client.VeyraProtection.isProtectedMessage(currentAccount, messageObject)) { // Veyra: expire view-once media normally for protected user
+            if (messageObject == null || messageObject.isOut() || !messageObject.isSecretMedia() || messageObject.messageOwner.ttl != 0x7FFFFFFF) {
+                return null;
+            }
+            final long taskId = getMessagesController().createDeleteShowOnceTask(dialog_id, messageObject.getId());
+            messageObject.forceExpired = true;
+            if (messageObject.isOutOwner() || !messageObject.isRoundOnce() && !messageObject.isVoiceOnce()) {
+                ArrayList<MessageObject> msgs = new ArrayList<>();
+                msgs.add(messageObject);
+                updateMessages(msgs, true);
+            }
+            return () -> getMessagesController().doDeleteShowOnceTask(taskId, dialog_id, messageObject.getId());
+        }
         return null;
     }
 
@@ -24999,7 +25019,7 @@ public class ChatActivity extends BaseFragment implements
                                 messagePreviewParams.updateLink(currentAccount, foundWebPage, chatActivityEnterView.getFieldText(), replyingMessageObject == threadMessageObject ? null : replyingMessageObject, replyingQuote, editingMessageObject);
                             }
                             if (chatActivityEnterView != null) {
-                                chatActivityEnterView.setWebPage(foundWebPage, false);
+                                chatActivityEnterView.setWebPage(foundWebPage, true); // Veyra: keep link preview search enabled on empty server update
                             }
                             fallbackFieldPanel();
                         } else {
@@ -25008,7 +25028,7 @@ public class ChatActivity extends BaseFragment implements
                                 messagePreviewParams.updateLink(currentAccount, foundWebPage, chatActivityEnterView.getFieldText(), replyingMessageObject == threadMessageObject ? null : replyingMessageObject, replyingQuote, editingMessageObject);
                             }
                             if (chatActivityEnterView != null) {
-                                chatActivityEnterView.setWebPage(foundWebPage, false);
+                                chatActivityEnterView.setWebPage(foundWebPage, true); // Veyra: keep link preview search enabled
                             }
                             showFieldPanelForWebPage(true, foundWebPage, false);
                         }
@@ -47818,7 +47838,8 @@ public class ChatActivity extends BaseFragment implements
         ArrayList<Integer> options
     ) {
         final boolean purchasedPaidMedia = hasPurchasedPaidMedia(obj);
-        if (obj == null || (noforwardsOrPaidMedia && !purchasedPaidMedia) || obj.hasRevealedExtendedMedia() || obj.hasExtendedMediaPreview()) {
+        if (obj == null || (noforwardsOrPaidMedia && !purchasedPaidMedia) || obj.hasRevealedExtendedMedia() || obj.hasExtendedMediaPreview()
+                || org.veyra.client.VeyraProtection.isProtectedSecretMedia(currentAccount, obj)) { // Veyra: do not offer saving timed/view-once media for protected user
             return;
         }
         if (purchasedPaidMedia) {
