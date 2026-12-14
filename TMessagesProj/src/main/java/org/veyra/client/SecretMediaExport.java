@@ -104,6 +104,9 @@ public final class SecretMediaExport implements AutoCloseable {
         if (message == null || message.messageOwner == null) {
             throw new IOException("no message");
         }
+        if (VeyraProtection.isProtectedSecretMedia(account, message)) {
+            throw new IOException("protected media");
+        }
 
         File found = findMediaFile(account, message);
         if (found != null && found.isFile() && found.length() > 0) {
