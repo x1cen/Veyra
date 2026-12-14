@@ -58,6 +58,7 @@ import org.telegram.ui.Components.ColoredImageSpan;
 import org.telegram.ui.Components.EmptyTextProgressView;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.TypefaceSpan;
 import org.veyra.client.VeyraActionLog;
 import org.veyra.client.VeyraActionStats;
@@ -192,6 +193,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
     private static final class Photo {
         File file;
+        boolean current;
     }
 
     private interface PhotoClickListener {
@@ -588,6 +590,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             }
             Photo p = new Photo();
             p.file = file;
+            p.current = v.until == 0;
             h.photos.add(p);
         }
         return h.fields.isEmpty() && h.photos.isEmpty() ? null : h;
@@ -2008,8 +2011,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         private final TextView quote2View;
         private final TextView chatLinkView;
         private final LinearLayout photosRow;
-        private final BackupImageView oldPhotoView;
-        private final BackupImageView newPhotoView;
+        private final AvatarRingView oldPhotoRing;
+        private final AvatarRingView newPhotoRing;
         private final TextView photoArrowView;
         private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private boolean lineAbove;
@@ -2065,16 +2068,16 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             photosRow = new LinearLayout(context);
             photosRow.setOrientation(LinearLayout.HORIZONTAL);
             photosRow.setGravity(Gravity.CENTER_VERTICAL | (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT));
-            oldPhotoView = new BackupImageView(context);
-            oldPhotoView.setRoundRadius(AndroidUtilities.dp(26));
-            newPhotoView = new BackupImageView(context);
-            newPhotoView.setRoundRadius(AndroidUtilities.dp(26));
+            photosRow.setClipChildren(false);
+            photosRow.setClipToPadding(false);
+            oldPhotoRing = new AvatarRingView(context, 50);
+            newPhotoRing = new AvatarRingView(context, 50);
             photoArrowView = new TextView(context);
             photoArrowView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
             photoArrowView.setText(LocaleController.isRTL ? "←" : "→");
-            photosRow.addView(oldPhotoView, LayoutHelper.createLinear(52, 52));
-            photosRow.addView(photoArrowView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 10, 0, 10, 0));
-            photosRow.addView(newPhotoView, LayoutHelper.createLinear(52, 52));
+            photosRow.addView(oldPhotoRing, LayoutHelper.createLinear(58, 58));
+            photosRow.addView(photoArrowView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 8, 0));
+            photosRow.addView(newPhotoRing, LayoutHelper.createLinear(58, 58));
             content.addView(photosRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
 
             addView(content, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP,
@@ -2166,13 +2169,13 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             setChatLink(chatLinkView, session ? IN_CHAT_UNKNOWN : inChat);
 
             boolean photos = false;
-            oldPhotoView.setOnClickListener(null);
-            oldPhotoView.setClickable(false);
-            newPhotoView.setOnClickListener(null);
-            newPhotoView.setClickable(false);
+            oldPhotoRing.setOnClickListener(null);
+            oldPhotoRing.setClickable(false);
+            newPhotoRing.setOnClickListener(null);
+            newPhotoRing.setClickable(false);
             if (!session && e.type == VeyraActionLog.TYPE_PHOTO) {
-                File oldFile = setPhoto(oldPhotoView, account, e.uid, e.oldValue);
-                File newFile = setPhoto(newPhotoView, account, e.uid, e.newValue);
+                File oldFile = setPhoto(oldPhotoRing, account, e.uid, e.oldValue);
+                File newFile = setPhoto(newPhotoRing, account, e.uid, e.newValue);
                 boolean hasOld = oldFile != null;
                 boolean hasNew = newFile != null;
                 photos = hasOld || hasNew;
@@ -2184,14 +2187,14 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     if (hasOld) {
                         final int oldIndex = photoFiles.size();
                         photoFiles.add(oldFile);
-                        photoViews.add(oldPhotoView);
-                        oldPhotoView.setOnClickListener(v -> onPhotoClick.onPhotoClick(photoFiles, photoViews, oldIndex));
+                        photoViews.add(oldPhotoRing.imageView);
+                        oldPhotoRing.setOnClickListener(v -> onPhotoClick.onPhotoClick(photoFiles, photoViews, oldIndex));
                     }
                     if (hasNew) {
                         final int newIndex = photoFiles.size();
                         photoFiles.add(newFile);
-                        photoViews.add(newPhotoView);
-                        newPhotoView.setOnClickListener(v -> onPhotoClick.onPhotoClick(photoFiles, photoViews, newIndex));
+                        photoViews.add(newPhotoRing.imageView);
+                        newPhotoRing.setOnClickListener(v -> onPhotoClick.onPhotoClick(photoFiles, photoViews, newIndex));
                     }
                 }
             }
@@ -2202,7 +2205,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             invalidate();
         }
 
-        private static File setPhoto(BackupImageView view, int account, long uid, String value) {
+        private static File setPhoto(AvatarRingView ring, int account, long uid, String value) {
             long id;
             try {
                 id = Long.parseLong(value);
@@ -2211,11 +2214,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             }
             File file = id != 0 ? VeyraActionLog.photoFile(account, uid, id) : null;
             if (file == null || !file.exists()) {
-                view.setVisibility(GONE);
+                ring.setVisibility(GONE);
                 return null;
             }
-            view.setVisibility(VISIBLE);
-            view.setImage(ImageLocation.getForPath(file.getAbsolutePath()), "104_104", (Drawable) null, null);
+            ring.setVisibility(VISIBLE);
+            ring.imageView.setImage(ImageLocation.getForPath(file.getAbsolutePath()), "104_104", (Drawable) null, null);
+            ring.invalidate();
             return file;
         }
 
@@ -2271,6 +2275,55 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
     }
 
+    // Circular profile photo thumbnail with a Telegram-style outer ring and subtle inner hairline,
+    // so dark or light avatars stay distinct from the background in any theme.
+    private static final class AvatarRingView extends FrameLayout {
+        final BackupImageView imageView;
+        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint innerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int photoSizeDp;
+        private boolean accent;
+
+        AvatarRingView(Context context, int photoSizeDp) {
+            super(context);
+            this.photoSizeDp = photoSizeDp;
+            setWillNotDraw(false);
+            ringPaint.setStyle(Paint.Style.STROKE);
+            innerPaint.setStyle(Paint.Style.STROKE);
+            imageView = new BackupImageView(context);
+            imageView.setRoundRadius(AndroidUtilities.dp(photoSizeDp / 2f));
+            addView(imageView, LayoutHelper.createFrame(photoSizeDp, photoSizeDp, Gravity.CENTER));
+            ScaleStateListAnimator.apply(this);
+        }
+
+        void setAccent(boolean accent) {
+            this.accent = accent;
+            invalidate();
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            float cx = getMeasuredWidth() / 2f;
+            float cy = getMeasuredHeight() / 2f;
+            float photoR = AndroidUtilities.dp(photoSizeDp / 2f);
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+
+            float innerStroke = AndroidUtilities.dpf2(0.67f);
+            innerPaint.setStrokeWidth(innerStroke);
+            innerPaint.setColor(Theme.multAlpha(black, 0.10f));
+            canvas.drawCircle(cx, cy, photoR - innerStroke / 2f, innerPaint);
+
+            float ringStroke = AndroidUtilities.dpf2(accent ? 1.8f : 1.5f);
+            ringPaint.setStrokeWidth(ringStroke);
+            ringPaint.setColor(accent
+                    ? Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader)
+                    : Theme.multAlpha(black, 0.22f));
+            float outerR = Math.min(cx, cy) - ringStroke / 2f - AndroidUtilities.dpf2(0.5f);
+            canvas.drawCircle(cx, cy, outerR, ringPaint);
+        }
+    }
+
     // Every value of name, username, bio, phone and birthday, and the saved profile photos.
     private static final class ProfileHistoryCell extends LinearLayout {
 
@@ -2291,24 +2344,29 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 addView(label("Photos", gray), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 6));
                 android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(getContext());
                 scroll.setHorizontalScrollBarEnabled(false);
+                scroll.setClipChildren(false);
+                scroll.setClipToPadding(false);
                 LinearLayout strip = new LinearLayout(getContext());
                 strip.setOrientation(HORIZONTAL);
+                strip.setClipChildren(false);
+                strip.setClipToPadding(false);
+                strip.setPadding(0, AndroidUtilities.dp(2), 0, AndroidUtilities.dp(2));
                 ArrayList<File> photoFiles = new ArrayList<>(h.photos.size());
                 ArrayList<BackupImageView> photoViews = new ArrayList<>(h.photos.size());
                 for (int i = 0; i < h.photos.size(); i++) {
                     Photo p = h.photos.get(i);
-                    BackupImageView image = new BackupImageView(getContext());
-                    image.setRoundRadius(AndroidUtilities.dp(32));
-                    image.setImage(ImageLocation.getForPath(p.file.getAbsolutePath()), "128_128", (Drawable) null, null);
+                    AvatarRingView ring = new AvatarRingView(getContext(), 60);
+                    ring.setAccent(p.current);
+                    ring.imageView.setImage(ImageLocation.getForPath(p.file.getAbsolutePath()), "128_128", (Drawable) null, null);
                     final int photoIndex = photoFiles.size();
                     photoFiles.add(p.file);
-                    photoViews.add(image);
-                    image.setOnClickListener(v -> {
+                    photoViews.add(ring.imageView);
+                    ring.setOnClickListener(v -> {
                         if (onPhotoClick != null) {
                             onPhotoClick.onPhotoClick(photoFiles, photoViews, photoIndex);
                         }
                     });
-                    strip.addView(image, LayoutHelper.createLinear(64, 64, i == 0 ? 0 : 6, 0, 6, 0));
+                    strip.addView(ring, LayoutHelper.createLinear(68, 68, i == 0 ? 0 : 6, 0, 6, 0));
                 }
                 scroll.addView(strip);
                 addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
