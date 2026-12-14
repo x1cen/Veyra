@@ -16489,6 +16489,34 @@ public class ChatActivity extends BaseFragment implements
         if (messageObject == null || messageObject.isOut() || !messageObject.isSecretMedia()) {
             return null;
         }
+        if (org.veyra.client.VeyraProtection.isProtectedMessage(currentAccount, messageObject)) { // Veyra: keep standard self-destruct timer for protected user
+            if (messageObject.messageOwner.destroyTime != 0 || messageObject.messageOwner.ttl <= 0) {
+                return null;
+            }
+            if (readNow) {
+                final boolean delete = messageObject.messageOwner.ttl != 0x7FFFFFFF;
+                final int ttl = messageObject.messageOwner.ttl == 0x7FFFFFFF ? 0 : messageObject.messageOwner.ttl;
+                messageObject.messageOwner.destroyTime = ttl + getConnectionsManager().getCurrentTime();
+                if (currentEncryptedChat != null) {
+                    getMessagesController().markMessageAsRead(dialog_id, messageObject.messageOwner.random_id, ttl);
+                } else {
+                    getMessagesController().markMessageAsRead2(dialog_id, messageObject.getId(), null, ttl, 0, delete);
+                }
+                return null;
+            } else {
+                return () -> {
+                    final boolean delete = messageObject.messageOwner.ttl != 0x7FFFFFFF;
+                    final int ttl = messageObject.messageOwner.ttl == 0x7FFFFFFF ? 0 : messageObject.messageOwner.ttl;
+                    messageObject.messageOwner.destroyTime = ttl + getConnectionsManager().getCurrentTime();
+                    messageObject.messageOwner.destroyTimeMillis = ttl * 1000L + getConnectionsManager().getCurrentTimeMillis();
+                    if (currentEncryptedChat != null) {
+                        getMessagesController().markMessageAsRead(dialog_id, messageObject.messageOwner.random_id, ttl);
+                    } else {
+                        getMessagesController().markMessageAsRead2(dialog_id, messageObject.getId(), null, ttl, 0, delete);
+                    }
+                };
+            }
+        }
         if (messageObject.messageOwner.media_unread == false && messageObject.messageOwner.destroyTime != 0) {
             return null;
         }
@@ -16508,6 +16536,19 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private Runnable sendSecretMediaDelete(MessageObject messageObject) {
+        if (org.veyra.client.VeyraProtection.isProtectedMessage(currentAccount, messageObject)) { // Veyra: expire view-once media normally for protected user
+            if (messageObject == null || messageObject.isOut() || !messageObject.isSecretMedia() || messageObject.messageOwner.ttl != 0x7FFFFFFF) {
+                return null;
+            }
+            final long taskId = getMessagesController().createDeleteShowOnceTask(dialog_id, messageObject.getId());
+            messageObject.forceExpired = true;
+            if (messageObject.isOutOwner() || !messageObject.isRoundOnce() && !messageObject.isVoiceOnce()) {
+                ArrayList<MessageObject> msgs = new ArrayList<>();
+                msgs.add(messageObject);
+                updateMessages(msgs, true);
+            }
+            return () -> getMessagesController().doDeleteShowOnceTask(taskId, dialog_id, messageObject.getId());
+        }
         return null;
     }
 
@@ -47797,7 +47838,8 @@ public class ChatActivity extends BaseFragment implements
         ArrayList<Integer> options
     ) {
         final boolean purchasedPaidMedia = hasPurchasedPaidMedia(obj);
-        if (obj == null || (noforwardsOrPaidMedia && !purchasedPaidMedia) || obj.hasRevealedExtendedMedia() || obj.hasExtendedMediaPreview()) {
+        if (obj == null || (noforwardsOrPaidMedia && !purchasedPaidMedia) || obj.hasRevealedExtendedMedia() || obj.hasExtendedMediaPreview()
+                || org.veyra.client.VeyraProtection.isProtectedSecretMedia(currentAccount, obj)) { // Veyra: do not offer saving timed/view-once media for protected user
             return;
         }
         if (purchasedPaidMedia) {

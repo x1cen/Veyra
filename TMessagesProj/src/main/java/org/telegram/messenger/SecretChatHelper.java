@@ -1265,6 +1265,10 @@ public class SecretChatHelper extends BaseController {
                     }
                     return null;
                 } else if (serviceMessage.action instanceof TLRPC.TL_decryptedMessageActionReadMessages) {
+                    if (org.veyra.client.VeyraProtection.isProtectedUser(currentAccount, chat.user_id) && !serviceMessage.action.random_ids.isEmpty()) { // Veyra: keep standard self-destruct timer for protected user
+                        int time = getConnectionsManager().getCurrentTime();
+                        getMessagesStorage().createTaskForSecretChat(chat.id, time, time, 1, serviceMessage.action.random_ids);
+                    }
                     // Veyra: ignore self-destruct trigger on read to prevent deletion
                 } else if (serviceMessage.action instanceof TLRPC.TL_decryptedMessageActionNotifyLayer) {
                     applyPeerLayer(chat, serviceMessage.action.layer);

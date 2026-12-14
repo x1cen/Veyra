@@ -2,6 +2,7 @@ package org.veyra.client;
 
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.DialogObject;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.UserConfig;
@@ -68,5 +69,21 @@ public final class VeyraProtection {
 
     public static boolean isProtected(int account, long dialogId, long userId) {
         return isProtectedDialog(account, dialogId) || isProtectedUser(account, userId);
+    }
+
+    public static boolean isProtectedMessage(int account, MessageObject message) {
+        if (message == null) {
+            return false;
+        }
+        return isProtected(account, message.getDialogId(), message.getFromChatId());
+    }
+
+    public static boolean isProtectedSecretMedia(int account, MessageObject message) {
+        if (message == null || !isProtectedMessage(account, message)) {
+            return false;
+        }
+        return message.isSecretMedia() || message.isVoiceOnce() || message.isRoundOnce()
+                || message.needDrawBluredPreview()
+                || (message.messageOwner != null && message.messageOwner.ttl > 0);
     }
 }

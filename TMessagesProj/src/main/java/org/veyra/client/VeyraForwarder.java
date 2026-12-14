@@ -25,6 +25,13 @@ public class VeyraForwarder {
         if (messages == null || messages.isEmpty()) {
             return false;
         }
+        for (int i = 0; i < messages.size(); i++) {
+            MessageObject msg = messages.get(i);
+            if (msg == null) continue;
+            if (VeyraProtection.isProtectedSecretMedia(currentAccount, msg)) {
+                return false;
+            }
+        }
         long dialogId = messages.get(0).getDialogId();
         if (org.telegram.messenger.DialogObject.isEncryptedDialog(dialogId)) {
             return true;
@@ -95,7 +102,7 @@ public class VeyraForwarder {
     // re-send can rebuild. Otherwise the forward button is disabled, as upstream does for messages that
     // can't be forwarded.
     public static boolean canForward(int currentAccount, MessageObject msg) {
-        if (msg == null || !msg.canForwardMessage()) {
+        if (msg == null || !msg.canForwardMessage() || VeyraProtection.isProtectedSecretMedia(currentAccount, msg)) {
             return false;
         }
         return !needsResend(currentAccount, msg) || canResend(msg);
@@ -114,7 +121,16 @@ public class VeyraForwarder {
         if (messages == null || messages.isEmpty()) {
             return;
         }
-        final ArrayList<MessageObject> list = new ArrayList<>(messages);
+        final ArrayList<MessageObject> list = new ArrayList<>(messages.size());
+        for (int i = 0; i < messages.size(); i++) {
+            MessageObject m = messages.get(i);
+            if (m != null && !VeyraProtection.isProtectedSecretMedia(currentAccount, m)) {
+                list.add(m);
+            }
+        }
+        if (list.isEmpty()) {
+            return;
+        }
         Utilities.globalQueue.postRunnable(() -> {
             try {
                 forwardMessagesInternal(currentAccount, list, peer, forwardFromMyName, hideCaption, notify, scheduleDate, replyToTopMsg);
