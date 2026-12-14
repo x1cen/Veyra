@@ -69,8 +69,9 @@ public final class VeyraChatFeaturesSheet {
     }
 
     public static boolean isAvailable(int account, long dialogId) {
-        if (dialogId == 0 || dialogId == org.telegram.messenger.UserConfig.getInstance(account).getClientUserId()) {
-            return false; // Saved Messages
+        if (dialogId == 0 || dialogId == org.telegram.messenger.UserConfig.getInstance(account).getClientUserId()
+                || org.veyra.client.VeyraProtection.isProtectedDialog(account, dialogId)) {
+            return false; // Saved Messages or protected chat
         }
         return screen(account, dialogId, null) != null || !items(account, dialogId).isEmpty();
     }
@@ -127,7 +128,8 @@ public final class VeyraChatFeaturesSheet {
             return;
         }
         final int account = fragment.getCurrentAccount();
-        if (dialogId == org.telegram.messenger.UserConfig.getInstance(account).getClientUserId()) {
+        if (dialogId == org.telegram.messenger.UserConfig.getInstance(account).getClientUserId()
+                || org.veyra.client.VeyraProtection.isProtectedDialog(account, dialogId)) {
             return;
         }
         BaseFragment screen = screen(account, dialogId, onChanged);

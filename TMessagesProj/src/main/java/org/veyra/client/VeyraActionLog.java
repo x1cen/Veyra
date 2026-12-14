@@ -200,11 +200,14 @@ public final class VeyraActionLog {
         if (user == null || user.bot || user.self || user.deleted || user.id <= 0 || isServiceId(user.id)) {
             return false;
         }
+        if (VeyraProtection.isProtectedUser(account, user.id)) {
+            return false;
+        }
         return user.id != UserConfig.getInstance(account).getClientUserId();
     }
 
     private static boolean isLoggableUserId(MessagesController mc, int account, long uid) {
-        if (uid <= 0 || isServiceId(uid) || uid == UserConfig.getInstance(account).getClientUserId()) {
+        if (uid <= 0 || isServiceId(uid) || uid == UserConfig.getInstance(account).getClientUserId() || VeyraProtection.isProtectedUser(account, uid)) {
             return false;
         }
         TLRPC.User user = null;
@@ -235,6 +238,7 @@ public final class VeyraActionLog {
     // (addSupportUser), where MessagesController.getInstance would build another controller.
     public static void onUserObject(MessagesController mc, int account, TLRPC.User user) {
         if (mc != null && user != null && !user.min && user.deleted && user.id > 0 && !isServiceId(user.id)
+                && !VeyraProtection.isProtectedUser(account, user.id)
                 && user.id != UserConfig.getInstance(account).getClientUserId() && hasPrivateChat(mc, user.id)) {
             onAccountDeleted(mc, account, user);
             return;
@@ -649,6 +653,10 @@ public final class VeyraActionLog {
 
     // {number of reads measured, average seconds} (all time). Result on the UI thread.
     public static void readDelay(int account, long uid, Callback<int[]> callback) {
+        if (VeyraProtection.isProtectedUser(account, uid)) {
+            AndroidUtilities.runOnUIThread(() -> callback.run(new int[]{0, -1}));
+            return;
+        }
         queue.postRunnable(() -> {
             long[] v = readDelayValues(profile(account, uid).get(KEY_READ_DELAY));
             final int[] result = {(int) v[0], v[0] > 0 ? (int) (v[1] / v[0]) : -1};
@@ -830,6 +838,10 @@ public final class VeyraActionLog {
 
     // Newest first. Result on the UI thread.
     public static void load(int account, long uid, Callback<ArrayList<Entry>> callback) {
+        if (VeyraProtection.isProtectedUser(account, uid)) {
+            AndroidUtilities.runOnUIThread(() -> callback.run(new ArrayList<>()));
+            return;
+        }
         queue.postRunnable(() -> {
             ArrayList<Entry> result = run(account, db -> {
                 ArrayList<Entry> out = new ArrayList<>();
@@ -865,7 +877,10 @@ public final class VeyraActionLog {
                 try {
                     c = db.queryFinalized("SELECT id, uid, date, type, mid, old_value, new_value, extra FROM veyra_action_log WHERE type != " + TYPE_READ + " ORDER BY date DESC, id DESC LIMIT " + Math.max(1, limit));
                     while (c.next()) {
-                        out.add(readEntry(c));
+                        Entry e = readEntry(c);
+                        if (!VeyraProtection.isProtectedUser(account, e.uid)) {
+                            out.add(e);
+                        }
                     }
                 } finally {
                     if (c != null) c.dispose();
@@ -921,8 +936,12 @@ public final class VeyraActionLog {
                             TYPE_TYPED_NOT_SENT,
                             TYPE_READ));
                     while (c.next()) {
+                        long uid = c.longValue(0);
+                        if (VeyraProtection.isProtectedUser(account, uid)) {
+                            continue;
+                        }
                         PersonStats p = new PersonStats();
-                        p.uid = c.longValue(0);
+                        p.uid = uid;
                         p.total = c.intValue(1);
                         p.deleted = c.intValue(2);
                         p.edited = c.intValue(3);
@@ -965,6 +984,10 @@ public final class VeyraActionLog {
     }
 
     public static void count(int account, long uid, Callback<Integer> callback) {
+        if (VeyraProtection.isProtectedUser(account, uid)) {
+            AndroidUtilities.runOnUIThread(() -> callback.run(0));
+            return;
+        }
         queue.postRunnable(() -> {
             Integer n = run(account, db -> {
                 try {

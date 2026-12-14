@@ -40,7 +40,7 @@ public final class VeyraChatBadges {
 
     // The other person deleted this private or secret chat for both sides and anti-delete kept it.
     public static boolean isDeletedByPeer(int account, long dialogId) {
-        if (!VeyraUIConfig.markPeerDeletedChats || dialogId == 0) {
+        if (!VeyraUIConfig.markPeerDeletedChats || dialogId == 0 || VeyraProtection.isProtectedDialog(account, dialogId)) {
             return false;
         }
         if (dialogId < 0 && !DialogObject.isEncryptedDialog(dialogId)) {
