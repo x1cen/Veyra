@@ -12353,6 +12353,7 @@ public class MessagesStorage extends BaseController {
                     for (int b = 0, N2 = dialogs.size(); b < N2; b++) {
                         long dialogId = dialogs.keyAt(b);
                         ArrayList<Integer> mids = dialogs.valueAt(b);
+                        HashSet<Integer> foundMids = new HashSet<>(); // Veyra: track rows found in messages_v2 so topic-only rows can be loaded too
                         cursor = database.queryFinalized(String.format(Locale.US, "SELECT mid, data FROM messages_v2 WHERE mid IN (%s) AND uid = %d", TextUtils.join(",", mids), dialogId));
                         while (cursor.next()) {
                             int mid = cursor.intValue(0);
@@ -12363,13 +12364,16 @@ public class MessagesStorage extends BaseController {
                                 data.reuse();
                                 if (message.media instanceof TLRPC.TL_messageMediaWebPage) {
                                     message.id = mid;
+                                    message.dialog_id = dialogId; // Veyra: keep encrypted dialogId for secret chats (TL_message_secret omits dialog_id)
                                     message.media.webpage = webPages.valueAt(a);
                                     messages.add(message);
+                                    foundMids.add(mid);
                                 }
                             }
                         }
                         cursor.dispose();
                         cursor = null;
+                        org.veyra.client.VeyraLinkPreview.loadMissingTopicWebPageMessages(database, getUserConfig().clientUserId, dialogId, mids, foundMids, webPages.valueAt(a), messages); // Veyra: also resolve topic-only messages
                     }
                 }
 
@@ -12405,6 +12409,8 @@ public class MessagesStorage extends BaseController {
                 state = null;
                 state2.dispose();
                 state2 = null;
+
+                org.veyra.client.VeyraLinkPreview.updateTopicWebPages(database, messages); // Veyra: persist resolved webpages in messages_topics/media_topics too
 
                 database.commitTransaction();
 
@@ -15126,6 +15132,8 @@ public class MessagesStorage extends BaseController {
                         checkSQLException(e2);
                     }
                 }
+
+                org.veyra.client.VeyraLinkPreview.updatePendingWebPageId(database, oldMessageId, newId, did); // Veyra: keep webpage_pending_v2 in sync with final server message id
 
                 try {
                     state = database.executeFast("UPDATE dialogs SET last_mid = ? WHERE last_mid = ?");

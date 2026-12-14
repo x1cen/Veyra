@@ -4,13 +4,21 @@ import android.content.SharedPreferences;
 import android.text.Spannable;
 import android.text.TextUtils;
 
+import org.telegram.SQLite.SQLiteCursor;
+import org.telegram.SQLite.SQLiteDatabase;
+import org.telegram.SQLite.SQLitePreparedStatement;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LinkifyPort;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
+import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.Components.URLSpanReplacement;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -302,5 +310,130 @@ public final class VeyraLinkPreview {
     public static void saveSecretWebpagePreview(int account, int value) {
         MessagesController.getMainSettings(account).edit().putInt(PREF_SECRET_WEBPAGE, value).apply();
         MessagesController.getGlobalMainSettings().edit().putInt(PREF_SECRET_WEBPAGE, value).apply();
+    }
+
+    /**
+     * Loads topic-only messages (e.g. forum topics / saved dialogs where threadMessageId != 0)
+     * that were not present in messages_v2 when putWebPages resolves a pending webpage.
+     */
+    public static void loadMissingTopicWebPageMessages(SQLiteDatabase database, long selfUserId, long dialogId,
+                                                       ArrayList<Integer> allMids, HashSet<Integer> foundMids,
+                                                       TLRPC.WebPage webPage, ArrayList<TLRPC.Message> outMessages) {
+        if (database == null || allMids == null || allMids.isEmpty() || webPage == null || outMessages == null) {
+            return;
+        }
+        ArrayList<Integer> missing = null;
+        for (int i = 0; i < allMids.size(); i++) {
+            Integer mid = allMids.get(i);
+            if (foundMids == null || !foundMids.contains(mid)) {
+                if (missing == null) {
+                    missing = new ArrayList<>();
+                }
+                missing.add(mid);
+            }
+        }
+        if (missing == null || missing.isEmpty()) {
+            return;
+        }
+        SQLiteCursor cursor = null;
+        try {
+            cursor = database.queryFinalized(String.format(Locale.US,
+                    "SELECT mid, data FROM messages_topics WHERE mid IN (%s) AND uid = %d",
+                    TextUtils.join(",", missing), dialogId));
+            while (cursor.next()) {
+                int mid = cursor.intValue(0);
+                NativeByteBuffer data = cursor.byteBufferValue(1);
+                if (data != null) {
+                    TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                    message.readAttachPath(data, selfUserId);
+                    data.reuse();
+                    if (message.media instanceof TLRPC.TL_messageMediaWebPage) {
+                        message.id = mid;
+                        message.dialog_id = dialogId;
+                        message.media.webpage = webPage;
+                        outMessages.add(message);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        } finally {
+            if (cursor != null) {
+                cursor.dispose();
+            }
+        }
+    }
+
+    /**
+     * Persists resolved webpages into messages_topics and media_topics too (upstream putWebPages
+     * only updated messages_v2 and media_v4, so previews disappeared after reopening a topic or saved dialog).
+     */
+    public static void updateTopicWebPages(SQLiteDatabase database, ArrayList<TLRPC.Message> messages) {
+        if (database == null || messages == null || messages.isEmpty()) {
+            return;
+        }
+        SQLitePreparedStatement stateTopics = null;
+        SQLitePreparedStatement stateMediaTopics = null;
+        try {
+            stateTopics = database.executeFast("UPDATE messages_topics SET data = ? WHERE mid = ? AND uid = ?");
+            stateMediaTopics = database.executeFast("UPDATE media_topics SET data = ? WHERE mid = ? AND uid = ?");
+            for (int a = 0; a < messages.size(); a++) {
+                TLRPC.Message message = messages.get(a);
+                MessageObject.normalizeFlags(message);
+                NativeByteBuffer data = new NativeByteBuffer(message.getObjectSize());
+                message.serializeToStream(data);
+                long did = MessageObject.getDialogId(message);
+
+                stateTopics.requery();
+                stateTopics.bindByteBuffer(1, data);
+                stateTopics.bindInteger(2, message.id);
+                stateTopics.bindLong(3, did);
+                stateTopics.step();
+
+                stateMediaTopics.requery();
+                stateMediaTopics.bindByteBuffer(1, data);
+                stateMediaTopics.bindInteger(2, message.id);
+                stateMediaTopics.bindLong(3, did);
+                stateMediaTopics.step();
+
+                data.reuse();
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        } finally {
+            if (stateTopics != null) {
+                stateTopics.dispose();
+            }
+            if (stateMediaTopics != null) {
+                stateMediaTopics.dispose();
+            }
+        }
+    }
+
+    /** Keeps webpage_pending_v2 in sync when a local negative message id is replaced with its server id. */
+    public static void updatePendingWebPageId(SQLiteDatabase database, int oldMessageId, int newId, long dialogId) {
+        if (database == null || oldMessageId == newId) {
+            return;
+        }
+        SQLitePreparedStatement state = null;
+        try {
+            state = database.executeFast("UPDATE webpage_pending_v2 SET mid = ? WHERE mid = ? AND uid = ?");
+            state.bindInteger(1, newId);
+            state.bindInteger(2, oldMessageId);
+            state.bindLong(3, dialogId);
+            state.step();
+        } catch (Exception e) {
+            try {
+                database.executeFast(String.format(Locale.US,
+                        "DELETE FROM webpage_pending_v2 WHERE mid = %d AND uid = %d",
+                        oldMessageId, dialogId)).stepThis().dispose();
+            } catch (Exception e2) {
+                FileLog.e(e2);
+            }
+        } finally {
+            if (state != null) {
+                state.dispose();
+            }
+        }
     }
 }
