@@ -8392,6 +8392,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         final String attachPath = newMsgObj.attachPath;
                         final int existFlags;
                         boolean scheduledOnline = newMsgObj.date == 0x7FFFFFFE;
+                        TLRPC.Updates pendingUpdates = null; // Veyra: process remaining updates after sentMessages is written to storage
                         if (response instanceof TLRPC.TL_updateShortSentMessage) {
                             final TLRPC.TL_updateShortSentMessage res = (TLRPC.TL_updateShortSentMessage) response;
                             updateMediaPaths(msgObj, null, res.id, null, false, params);
@@ -8569,7 +8570,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     FileLog.d("can't find message in updates " + builder);
                                 }
                             }
-                            Utilities.stageQueue.postRunnable(() -> getMessagesController().processUpdates(updates, false));
+                            pendingUpdates = updates;
                         } else {
                             existFlags = 0;
                         }
@@ -8578,6 +8579,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             getLocationController().addSharingLocation(newMsgObj);
                         }
 
+                        final TLRPC.Updates finalPendingUpdates = pendingUpdates;
                         if (!isSentError) {
                             getStatsController().incrementSentItemsCount(ApplicationLoader.getCurrentNetworkType(), StatsController.TYPE_MESSAGES, 1);
                             newMsgObj.send_state = MessageObject.MESSAGE_SEND_STATE_SENT;
@@ -8591,6 +8593,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 messageObjects.add(new MessageObject(msgObj.currentAccount, msgObj.messageOwner, true, true));
                                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
                                     getMessagesStorage().putMessages(sentMessages, true, false, false, 0, false, !scheduled ? ChatActivity.MODE_SCHEDULED : ChatActivity.MODE_DEFAULT, 0);
+                                    if (finalPendingUpdates != null) { // Veyra: run TL_updateWebPage after webpage_pending_v2 has the sent message
+                                        Utilities.stageQueue.postRunnable(() -> getMessagesController().processUpdates(finalPendingUpdates, false));
+                                    }
                                     AndroidUtilities.runOnUIThread(() -> {
                                         final int scheduledMessageId = finalCurrentSchedule && newMsgObj != null ? newMsgObj.id : 0;
                                         getMessagesController().deleteMessages(messageIds, null, null, newMsgObj.dialog_id, false, scheduled ? ChatActivity.MODE_SCHEDULED : ChatActivity.MODE_DEFAULT, false, 0, null, 0, !scheduled && finalCurrentSchedule, scheduledMessageId);
@@ -8612,6 +8617,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     }
                                     getMessagesStorage().updateMessageStateAndId(newMsgObj.random_id, MessageObject.getPeerId(newMsgObj.peer_id), oldId, newMsgObj.id, 0, false, scheduled ? 1 : 0, newMsgObj.quick_reply_shortcut_id);
                                     getMessagesStorage().putMessages(sentMessages, true, false, false, 0, mode, newMsgObj.quick_reply_shortcut_id);
+                                    if (finalPendingUpdates != null) { // Veyra: run TL_updateWebPage after webpage_pending_v2 has the sent message
+                                        Utilities.stageQueue.postRunnable(() -> getMessagesController().processUpdates(finalPendingUpdates, false));
+                                    }
                                     if (MessageObject.isEphemeralAndNotWelcome(newMsgObj)) {
                                         final long dialogId = MessageObject.getPeerId(newMsgObj.peer_id);
                                         final ArrayList<Integer> messagesToDelete = new ArrayList<>(1);
@@ -8630,6 +8638,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     });
                                 });
                             }
+                        } else if (finalPendingUpdates != null) {
+                            Utilities.stageQueue.postRunnable(() -> getMessagesController().processUpdates(finalPendingUpdates, false));
                         }
                     } else {
                         AlertsCreator.processError(currentAccount, error, null, req);
