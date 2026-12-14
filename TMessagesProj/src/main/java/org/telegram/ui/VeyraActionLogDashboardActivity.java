@@ -290,7 +290,7 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
             Object o = rows.get(position);
             long uid = o instanceof VeyraActionLog.Entry ? ((VeyraActionLog.Entry) o).uid
                     : o instanceof VeyraActionLog.PersonStats ? ((VeyraActionLog.PersonStats) o).uid : 0;
-            if (uid > 0) {
+            if (uid > 0 && VeyraActionLogActivity.isAvailable(currentAccount, uid, false)) {
                 presentFragment(new VeyraActionLogActivity(uid));
             }
         });

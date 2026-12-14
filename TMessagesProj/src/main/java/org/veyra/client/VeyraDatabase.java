@@ -159,6 +159,7 @@ public final class VeyraDatabase {
                 while (cursor.next()) {
                     int mid = cursor.intValue(0);
                     long uid = cursor.longValue(1);
+                    if (VeyraProtection.isProtectedDialog(currentAccount, uid)) continue;
                     VeyraAntiDelete.addDeletedMessage(currentAccount, uid, mid);
                 }
                 cursor.dispose();
@@ -168,7 +169,9 @@ public final class VeyraDatabase {
             try {
                 SQLiteCursor chatCursor = database.queryFinalized("SELECT uid FROM veyra_deleted_chats");
                 while (chatCursor.next()) {
-                    VeyraAntiDelete.markChatDeleted(currentAccount, chatCursor.longValue(0));
+                    long chatUid = chatCursor.longValue(0);
+                    if (VeyraProtection.isProtectedDialog(currentAccount, chatUid)) continue;
+                    VeyraAntiDelete.markChatDeleted(currentAccount, chatUid);
                 }
                 chatCursor.dispose();
             } catch (Throwable t) {
@@ -178,7 +181,7 @@ public final class VeyraDatabase {
     }
 
     public void saveDeletedChat(long uid) {
-        if (uid == 0) return;
+        if (uid == 0 || VeyraProtection.isProtectedDialog(currentAccount, uid)) return;
         synchronized (lock) {
             if (database == null) {
                 try {
@@ -212,7 +215,7 @@ public final class VeyraDatabase {
     }
 
     public boolean isPeerDeletedChatInDb(long uid) {
-        if (uid == 0) return false;
+        if (uid == 0 || VeyraProtection.isProtectedDialog(currentAccount, uid)) return false;
         synchronized (lock) {
             if (database == null) {
                 File dbFile = getDbFile(currentAccount);
@@ -240,7 +243,7 @@ public final class VeyraDatabase {
      */
     public ArrayList<Integer> markAllDialogMessagesAsDeleted(int account, SQLiteDatabase mainDb, long did) {
         ArrayList<Integer> markedMids = new ArrayList<>();
-        if (mainDb == null || did == 0) return markedMids;
+        if (mainDb == null || did == 0 || VeyraProtection.isProtectedDialog(account, did)) return markedMids;
         saveDeletedChat(did);
         SQLiteCursor cursor = null;
         try {
@@ -280,7 +283,7 @@ public final class VeyraDatabase {
      * by anti-delete) and none remain live, persist the chat as peer-deleted so dialog resets keep it.
      */
     public void markChatAsPeerDeletedIfAllDeleted(int account, SQLiteDatabase mainDb, long did) {
-        if (mainDb == null || did == 0) return;
+        if (mainDb == null || did == 0 || VeyraProtection.isProtectedDialog(account, did)) return;
         if (!org.telegram.messenger.DialogObject.isUserDialog(did) && !org.telegram.messenger.DialogObject.isEncryptedDialog(did)) {
             return;
         }
@@ -314,6 +317,7 @@ public final class VeyraDatabase {
     }
 
     public void saveDeletedIndex(long uid, int mid) {
+        if (VeyraProtection.isProtectedDialog(currentAccount, uid)) return;
         synchronized (lock) {
             if (database == null) return;
             try {
@@ -328,6 +332,7 @@ public final class VeyraDatabase {
     }
 
     public void saveDeletedMessage(long uid, int mid, int date, byte[] dataBytes) {
+        if (VeyraProtection.isProtectedDialog(currentAccount, uid)) return;
         saveDeletedIndex(uid, mid);
         if (dataBytes == null || dataBytes.length == 0) return;
         synchronized (lock) {
@@ -367,6 +372,7 @@ public final class VeyraDatabase {
                 while (cursor.next()) {
                     int mid = cursor.intValue(0);
                     long uid = cursor.longValue(1);
+                    if (VeyraProtection.isProtectedDialog(account, uid)) continue;
                     try {
                         telegramDb.executeFast(String.format(Locale.US, "INSERT OR REPLACE INTO veyra_message_deletions (mid, uid, isdel) VALUES (%d, %d, 1);", mid, uid)).stepThis().dispose();
                     } catch (Throwable ignored) {}
@@ -384,20 +390,30 @@ public final class VeyraDatabase {
                         NativeByteBuffer data = msgCursor.byteBufferValue(3);
                         if (data != null) {
                             try {
+                                if (VeyraProtection.isProtectedDialog(account, uid)) {
+                                    continue;
+                                }
                                 if (insertState == null) {
                                     insertState = telegramDb.executeFast("INSERT OR IGNORE INTO messages_v2 (mid, uid, read_state, send_state, date, data, out, ttl, media, replydata, imp, mention, forwards, replies_data, thread_reply_id, is_channel, reply_to_message_id, custom_params, group_id, reply_to_story_id) VALUES (?, ?, 0, 0, ?, ?, ?, 0, 0, NULL, 0, 0, 0, NULL, 0, ?, 0, NULL, NULL, 0)");
                                 }
                                 int outFlag = 0;
                                 long channelId = 0;
+                                boolean skipProtectedSender = false;
                                 try {
                                     org.telegram.tgnet.TLRPC.Message parsed = org.telegram.tgnet.TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
                                     if (parsed != null) {
+                                        if (VeyraProtection.isProtectedUser(account, org.telegram.messenger.MessageObject.getFromChatId(parsed))) {
+                                            skipProtectedSender = true;
+                                        }
                                         outFlag = (org.telegram.messenger.MessageObject.isOut(parsed) || parsed.from_scheduled) ? 1 : 0;
                                         channelId = org.telegram.messenger.MessageObject.getChannelId(parsed);
                                     }
                                 } catch (Throwable ignored) {
                                 } finally {
                                     data.position(0);
+                                }
+                                if (skipProtectedSender) {
+                                    continue;
                                 }
                                 insertState.requery();
                                 insertState.bindInteger(1, mid);

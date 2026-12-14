@@ -220,7 +220,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
     // Private chats with people only: not your own profile, bots or Telegram's service accounts.
     public static boolean isAvailable(int account, long userId, boolean myProfile) {
-        if (myProfile || userId <= 0 || userId == 777000 || userId == 42777 || userId == UserConfig.getInstance(account).getClientUserId()) {
+        if (myProfile || userId <= 0 || userId == 777000 || userId == 42777 || userId == UserConfig.getInstance(account).getClientUserId()
+                || org.veyra.client.VeyraProtection.isProtectedUser(account, userId)) {
             return false;
         }
         TLRPC.User user = org.telegram.messenger.MessagesController.getInstance(account).getUser(userId);
@@ -229,6 +230,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
     @Override
     public boolean onFragmentCreate() {
+        if (org.veyra.client.VeyraProtection.isProtectedUser(currentAccount, userId)) {
+            return false;
+        }
         VeyraActionLog.addListener(this);
         reload();
         return super.onFragmentCreate();

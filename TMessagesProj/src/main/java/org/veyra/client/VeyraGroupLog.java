@@ -185,6 +185,9 @@ public final class VeyraGroupLog {
         queue.postRunnable(() -> {
             for (int i = 0; i < list.size(); i++) {
                 Entry e = list.get(i);
+                if (VeyraProtection.isProtectedUser(account, e.actor) || VeyraProtection.isProtectedUser(account, e.target)) {
+                    continue;
+                }
                 if (isInScope(account, e.gid, e.actor)) {
                     insertUnique(account, e);
                 }
@@ -237,7 +240,7 @@ public final class VeyraGroupLog {
             java.util.LinkedHashMap<Long, ArrayList<Entry>> byGroup = new java.util.LinkedHashMap<>();
             for (int i = 0; i < found.size(); i++) {
                 Entry e = found.get(i);
-                if (!isInScope(account, e.gid, e.actor)) continue;
+                if (VeyraProtection.isProtectedUser(account, e.actor) || !isInScope(account, e.gid, e.actor)) continue;
                 ArrayList<Entry> arr = byGroup.get(e.gid);
                 if (arr == null) {
                     arr = new ArrayList<>();
@@ -274,6 +277,9 @@ public final class VeyraGroupLog {
             return;
         }
         final long actor = MessageObject.getFromChatId(old);
+        if (VeyraProtection.isProtectedUser(account, actor)) {
+            return;
+        }
         final int mid = old.id;
         final String o = trim(old.message);
         final String n = trim(newText);
@@ -382,14 +388,19 @@ public final class VeyraGroupLog {
                 c = db.queryFinalized("SELECT id, gid, date, type, actor, actor_name, target, target_name, mid, old_value, new_value, extra FROM veyra_group_log WHERE "
                         + where + " ORDER BY date DESC, id DESC LIMIT " + Math.max(1, limit));
                 while (c.next()) {
+                    long actor = c.longValue(4);
+                    long target = c.longValue(6);
+                    if (VeyraProtection.isProtectedUser(account, actor) || VeyraProtection.isProtectedUser(account, target)) {
+                        continue;
+                    }
                     Entry e = new Entry();
                     e.id = c.longValue(0);
                     e.gid = c.longValue(1);
                     e.date = c.intValue(2);
                     e.type = c.intValue(3);
-                    e.actor = c.longValue(4);
+                    e.actor = actor;
                     e.actorName = c.isNull(5) ? null : c.stringValue(5);
-                    e.target = c.longValue(6);
+                    e.target = target;
                     e.targetName = c.isNull(7) ? null : c.stringValue(7);
                     e.mid = c.intValue(8);
                     e.oldValue = c.isNull(9) ? null : c.stringValue(9);
