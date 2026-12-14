@@ -38,6 +38,8 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MediaController;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
@@ -63,10 +65,12 @@ import org.veyra.client.VeyraActionWatch;
 import org.veyra.client.VeyraEditHistoryManager;
 import org.veyra.client.VeyraUIConfig;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 
 // Veyra: Observation of a person (private or secret chat), opened from the chat's ⋮ > Observation.
 // The person's profile card on top (VeyraLogHeader), then tabs: General (period chips, numbers, Highlights
@@ -187,9 +191,11 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     }
 
     private static final class Photo {
-        java.io.File file;
-        int since;
-        int until;
+        File file;
+    }
+
+    private interface PhotoClickListener {
+        void onPhotoClick(List<File> files, List<BackupImageView> views, int index);
     }
 
     // Event count, first event and profile changes in the period (General's grid).
@@ -300,6 +306,62 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         args.putLong("user_id", userId);
         args.putInt("message_id", item.entry.mid);
         presentFragment(new ChatActivity(args));
+    }
+
+    private void openLoggedPhotos(List<File> files, List<BackupImageView> views, int index) {
+        if (getParentActivity() == null || files == null || files.isEmpty() || index < 0 || index >= files.size()) {
+            return;
+        }
+        ArrayList<Object> entries = new ArrayList<>(files.size());
+        ArrayList<BackupImageView> activeViews = new ArrayList<>(files.size());
+        int startIndex = 0;
+        for (int i = 0; i < files.size(); i++) {
+            File file = files.get(i);
+            if (file == null || !file.exists()) {
+                continue;
+            }
+            if (i == index) {
+                startIndex = entries.size();
+            }
+            entries.add(new MediaController.PhotoEntry(0, entries.size(), 0, file.getAbsolutePath(), 0, false, 0, 0, 0));
+            activeViews.add(views != null && i < views.size() ? views.get(i) : null);
+        }
+        if (entries.isEmpty()) {
+            return;
+        }
+        PhotoViewer.getInstance().setParentActivity(this);
+        PhotoViewer.getInstance().openPhotoForSelect(entries, startIndex, PhotoViewer.SELECT_TYPE_NO_SELECT, false, new PhotoViewer.EmptyPhotoViewerProvider() {
+            @Override
+            public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int idx, boolean needPreview, boolean closing) {
+                if (idx < 0 || idx >= activeViews.size()) {
+                    return null;
+                }
+                BackupImageView view = activeViews.get(idx);
+                if (view == null || !view.isAttachedToWindow()) {
+                    return null;
+                }
+                int[] coords = new int[2];
+                view.getLocationInWindow(coords);
+                if (coords[0] + view.getWidth() <= 0 || coords[0] >= AndroidUtilities.displaySize.x
+                        || coords[1] + view.getHeight() <= 0 || coords[1] >= AndroidUtilities.displaySize.y) {
+                    return null;
+                }
+                PhotoViewer.PlaceProviderObject object = new PhotoViewer.PlaceProviderObject();
+                object.viewX = coords[0];
+                object.viewY = coords[1];
+                object.parentView = view;
+                object.imageReceiver = view.getImageReceiver();
+                object.thumb = object.imageReceiver.getBitmapSafe();
+                object.radius = object.imageReceiver.getRoundRadius(true);
+                object.scale = view.getScaleX();
+                return object;
+            }
+
+            @Override
+            public boolean allowCaption() {
+                return false;
+            }
+        }, null);
     }
 
     private TLRPC.User user() {
@@ -520,14 +582,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             if (id == 0) {
                 continue;
             }
-            java.io.File file = VeyraActionLog.photoFile(currentAccount, userId, id);
+            File file = VeyraActionLog.photoFile(currentAccount, userId, id);
             if (!file.exists()) {
                 continue;
             }
             Photo p = new Photo();
             p.file = file;
-            p.since = v.since;
-            p.until = v.until;
             h.photos.add(p);
         }
         return h.fields.isEmpty() && h.photos.isEmpty() ? null : h;
@@ -2021,7 +2081,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     LocaleController.isRTL ? 18 : LINE_X + ICON_SIZE / 2 + 14, 15, LocaleController.isRTL ? LINE_X + ICON_SIZE / 2 + 14 : 18, 12));
         }
 
-        void set(Item item, int account, int inChat) {
+        void set(Item item, int account, int inChat, PhotoClickListener onPhotoClick) {
             VeyraActionLog.Entry e = item.entry;
             boolean session = item.sessionStart > 0;
             int color = color(e.type);
@@ -2106,12 +2166,34 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             setChatLink(chatLinkView, session ? IN_CHAT_UNKNOWN : inChat);
 
             boolean photos = false;
+            oldPhotoView.setOnClickListener(null);
+            oldPhotoView.setClickable(false);
+            newPhotoView.setOnClickListener(null);
+            newPhotoView.setClickable(false);
             if (!session && e.type == VeyraActionLog.TYPE_PHOTO) {
-                boolean hasOld = setPhoto(oldPhotoView, account, e.uid, e.oldValue);
-                boolean hasNew = setPhoto(newPhotoView, account, e.uid, e.newValue);
+                File oldFile = setPhoto(oldPhotoView, account, e.uid, e.oldValue);
+                File newFile = setPhoto(newPhotoView, account, e.uid, e.newValue);
+                boolean hasOld = oldFile != null;
+                boolean hasNew = newFile != null;
                 photos = hasOld || hasNew;
                 photoArrowView.setVisibility(hasOld && hasNew ? VISIBLE : GONE);
                 photoArrowView.setTextColor(gray);
+                if (photos && onPhotoClick != null) {
+                    ArrayList<File> photoFiles = new ArrayList<>(2);
+                    ArrayList<BackupImageView> photoViews = new ArrayList<>(2);
+                    if (hasOld) {
+                        final int oldIndex = photoFiles.size();
+                        photoFiles.add(oldFile);
+                        photoViews.add(oldPhotoView);
+                        oldPhotoView.setOnClickListener(v -> onPhotoClick.onPhotoClick(photoFiles, photoViews, oldIndex));
+                    }
+                    if (hasNew) {
+                        final int newIndex = photoFiles.size();
+                        photoFiles.add(newFile);
+                        photoViews.add(newPhotoView);
+                        newPhotoView.setOnClickListener(v -> onPhotoClick.onPhotoClick(photoFiles, photoViews, newIndex));
+                    }
+                }
             }
             photosRow.setVisibility(photos ? VISIBLE : GONE);
 
@@ -2120,21 +2202,21 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             invalidate();
         }
 
-        private static boolean setPhoto(BackupImageView view, int account, long uid, String value) {
+        private static File setPhoto(BackupImageView view, int account, long uid, String value) {
             long id;
             try {
                 id = Long.parseLong(value);
             } catch (Exception ignore) {
                 id = 0;
             }
-            java.io.File file = id != 0 ? VeyraActionLog.photoFile(account, uid, id) : null;
+            File file = id != 0 ? VeyraActionLog.photoFile(account, uid, id) : null;
             if (file == null || !file.exists()) {
                 view.setVisibility(GONE);
-                return false;
+                return null;
             }
             view.setVisibility(VISIBLE);
             view.setImage(ImageLocation.getForPath(file.getAbsolutePath()), "104_104", (Drawable) null, null);
-            return true;
+            return file;
         }
 
         private static void show(TextView view, CharSequence text) {
@@ -2199,7 +2281,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             setPadding(AndroidUtilities.dp(20), AndroidUtilities.dp(14), AndroidUtilities.dp(20), AndroidUtilities.dp(14));
         }
 
-        void set(ProfileHistory h) {
+        void set(ProfileHistory h, PhotoClickListener onPhotoClick) {
             removeAllViews();
             int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
             int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
@@ -2211,23 +2293,22 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 scroll.setHorizontalScrollBarEnabled(false);
                 LinearLayout strip = new LinearLayout(getContext());
                 strip.setOrientation(HORIZONTAL);
+                ArrayList<File> photoFiles = new ArrayList<>(h.photos.size());
+                ArrayList<BackupImageView> photoViews = new ArrayList<>(h.photos.size());
                 for (int i = 0; i < h.photos.size(); i++) {
                     Photo p = h.photos.get(i);
-                    LinearLayout item = new LinearLayout(getContext());
-                    item.setOrientation(VERTICAL);
-                    item.setGravity(Gravity.CENTER_HORIZONTAL);
                     BackupImageView image = new BackupImageView(getContext());
                     image.setRoundRadius(AndroidUtilities.dp(32));
                     image.setImage(ImageLocation.getForPath(p.file.getAbsolutePath()), "128_128", (Drawable) null, null);
-                    item.addView(image, LayoutHelper.createLinear(64, 64));
-                    TextView date = new TextView(getContext());
-                    date.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
-                    date.setTextColor(gray);
-                    date.setGravity(Gravity.CENTER);
-                    date.setText(p.until == 0 ? "Current" : (p.since > 0 ? LocaleController.getInstance().getFormatterYear().format(p.since * 1000L) + "\n– " : "until\n")
-                            + LocaleController.getInstance().getFormatterYear().format(p.until * 1000L));
-                    item.addView(date, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
-                    strip.addView(item, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, i == 0 ? 0 : 6, 0, 6, 0));
+                    final int photoIndex = photoFiles.size();
+                    photoFiles.add(p.file);
+                    photoViews.add(image);
+                    image.setOnClickListener(v -> {
+                        if (onPhotoClick != null) {
+                            onPhotoClick.onPhotoClick(photoFiles, photoViews, photoIndex);
+                        }
+                    });
+                    strip.addView(image, LayoutHelper.createLinear(64, 64, i == 0 ? 0 : 6, 0, 6, 0));
                 }
                 scroll.addView(strip);
                 addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
@@ -2344,11 +2425,11 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             int type = holder.getItemViewType();
             if (type == VIEW_ENTRY) {
                 Item item = (Item) o;
-                ((EntryCell) holder.itemView).set(item, currentAccount, inChatState(item));
+                ((EntryCell) holder.itemView).set(item, currentAccount, inChatState(item), VeyraActionLogActivity.this::openLoggedPhotos);
             } else if (type == VIEW_LINK) {
                 ((org.telegram.ui.Cells.TextCell) holder.itemView).setTextAndIcon("Deleted Messages in This Chat", R.drawable.msg_delete, true);
             } else if (type == VIEW_HISTORY) {
-                ((ProfileHistoryCell) holder.itemView).set((ProfileHistory) o);
+                ((ProfileHistoryCell) holder.itemView).set((ProfileHistory) o, VeyraActionLogActivity.this::openLoggedPhotos);
             } else {
                 ((DayCell) holder.itemView).set((String) o);
             }
