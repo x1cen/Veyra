@@ -5433,6 +5433,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
 
             if (type == 0 || type == 9 && message != null && encryptedChat != null) {
                 if (encryptedChat == null) {
+                    if (mediaWebPage == null && searchLinks) {
+                        String fixedUrl = org.veyra.client.VeyraLinkPreview.rewrittenUrlForSend(message, entities); // Veyra: attach Link Preview Fixer URL via TL_inputMediaWebPage even on fast send
+                        if (fixedUrl != null) {
+                            mediaWebPage = new TLRPC.TL_messageMediaWebPage();
+                            mediaWebPage.webpage = new TLRPC.TL_webPage();
+                            mediaWebPage.webpage.url = fixedUrl;
+                        }
+                    }
                     if (mediaWebPage != null) {
                         TLRPC.TL_messages_sendMedia reqSend = new TLRPC.TL_messages_sendMedia();
                         reqSend.ephemeralReceiverBotId = ephemeralReceiverBotId;

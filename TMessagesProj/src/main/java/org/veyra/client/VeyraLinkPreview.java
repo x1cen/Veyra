@@ -273,8 +273,160 @@ public final class VeyraLinkPreview {
             return null;
         }
         TLRPC.TL_webPageUrlPending pending = new TLRPC.TL_webPageUrlPending();
-        pending.url = url;
+        pending.url = rewriteUrl(url);
         return pending;
+    }
+
+    /**
+     * Rewrites supported social URLs (Instagram, X/Twitter, TikTok, Reddit) to their configured
+     * embed-fixer host for link preview generation only; returns {@code url} unchanged when
+     * disabled or not applicable.
+     */
+    public static String rewriteUrl(String url) {
+        if (!VeyraUIConfig.linkPreviewFixer || TextUtils.isEmpty(url)) {
+            return url;
+        }
+        int schemeEnd = url.indexOf("://");
+        int hostStart;
+        if (schemeEnd >= 0) {
+            String scheme = url.substring(0, schemeEnd).toLowerCase(Locale.US);
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                return url;
+            }
+            hostStart = schemeEnd + 3;
+        } else {
+            hostStart = 0;
+        }
+        int pathStart = url.length();
+        for (int i = hostStart; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                pathStart = i;
+                break;
+            }
+        }
+        if (pathStart >= url.length()) {
+            return url;
+        }
+        String rest = url.substring(pathStart);
+        if (rest.length() <= 1) {
+            return url;
+        }
+        int authorityStart = hostStart;
+        int at = url.indexOf('@', hostStart);
+        if (at >= 0 && at < pathStart) {
+            authorityStart = at + 1;
+        }
+        int colon = url.indexOf(':', authorityStart);
+        int hostEnd = (colon >= 0 && colon < pathStart) ? colon : pathStart;
+        String host = url.substring(authorityStart, hostEnd).toLowerCase(Locale.US);
+        String lowerPath = rest.toLowerCase(Locale.US);
+
+        String targetHost = null;
+        if (VeyraUIConfig.linkFixInstagram && isInstagramHost(host) && isInstagramContentPath(lowerPath)) {
+            targetHost = VeyraUIConfig.linkFixInstagramHost;
+        } else if (VeyraUIConfig.linkFixTwitter && isTwitterHost(host) && isTwitterContentPath(lowerPath)) {
+            targetHost = VeyraUIConfig.linkFixTwitterHost;
+        } else if (VeyraUIConfig.linkFixTikTok && isTikTokHost(host)) {
+            String base = VeyraUIConfig.linkFixTikTokHost;
+            if (!TextUtils.isEmpty(base)) {
+                if (host.startsWith("vm.") && !base.startsWith("vm.")) {
+                    targetHost = "vm." + base;
+                } else if (host.startsWith("vt.") && !base.startsWith("vt.")) {
+                    targetHost = "vt." + base;
+                } else {
+                    targetHost = base;
+                }
+            }
+        } else if (VeyraUIConfig.linkFixReddit && isRedditHost(host) && isRedditContentPath(host, lowerPath)) {
+            targetHost = VeyraUIConfig.linkFixRedditHost;
+        }
+        if (TextUtils.isEmpty(targetHost) || targetHost.equalsIgnoreCase(host)) {
+            return url;
+        }
+        return "https://" + targetHost + rest;
+    }
+
+    /** Joins extracted URLs for TL_account.getWebPagePreview, applying Link Preview Fixer to each URL. */
+    public static String rewriteUrlsForPreview(ArrayList<CharSequence> urls) {
+        if (urls == null || urls.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < urls.size(); i++) {
+            if (i > 0) {
+                sb.append(' ');
+            }
+            sb.append(rewriteUrl(urls.get(i).toString()));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Returns the rewritten preview URL for the first link in a message when Link Preview Fixer
+     * applies (so fast sends still use TL_inputMediaWebPage without altering message text), or
+     * {@code null} if no rewrite applies.
+     */
+    public static String rewrittenUrlForSend(String message, ArrayList<TLRPC.MessageEntity> entities) {
+        if (!VeyraUIConfig.linkPreviewFixer) {
+            return null;
+        }
+        String url = firstUrl(message, entities);
+        if (TextUtils.isEmpty(url)) {
+            return null;
+        }
+        String fixed = rewriteUrl(url);
+        return fixed != null && !fixed.equals(url) ? fixed : null;
+    }
+
+    /** Concise summary of enabled sites for Veyra Settings. */
+    public static String fixerSummary() {
+        ArrayList<String> enabled = new ArrayList<>(4);
+        if (VeyraUIConfig.linkFixInstagram) enabled.add("Instagram");
+        if (VeyraUIConfig.linkFixTwitter) enabled.add("X");
+        if (VeyraUIConfig.linkFixTikTok) enabled.add("TikTok");
+        if (VeyraUIConfig.linkFixReddit) enabled.add("Reddit");
+        return enabled.isEmpty() ? "No sites enabled" : TextUtils.join(", ", enabled);
+    }
+
+    private static boolean isInstagramHost(String host) {
+        return "instagram.com".equals(host) || "www.instagram.com".equals(host)
+                || "m.instagram.com".equals(host) || "instagr.am".equals(host) || "www.instagr.am".equals(host);
+    }
+
+    private static boolean isInstagramContentPath(String path) {
+        return path.startsWith("/p/") || path.startsWith("/reel/") || path.startsWith("/reels/")
+                || path.startsWith("/tv/") || path.startsWith("/stories/") || path.startsWith("/share/")
+                || path.contains("/reel/") || path.contains("/reels/") || path.contains("/p/");
+    }
+
+    private static boolean isTwitterHost(String host) {
+        return "x.com".equals(host) || "www.x.com".equals(host) || "mobile.x.com".equals(host)
+                || "twitter.com".equals(host) || "www.twitter.com".equals(host) || "mobile.twitter.com".equals(host);
+    }
+
+    private static boolean isTwitterContentPath(String path) {
+        return path.contains("/status/") || path.contains("/statuses/") || path.contains("/i/article/");
+    }
+
+    private static boolean isTikTokHost(String host) {
+        return "tiktok.com".equals(host) || "www.tiktok.com".equals(host)
+                || "m.tiktok.com".equals(host) || "vm.tiktok.com".equals(host) || "vt.tiktok.com".equals(host);
+    }
+
+    private static boolean isRedditHost(String host) {
+        return "reddit.com".equals(host) || "www.reddit.com".equals(host) || "old.reddit.com".equals(host)
+                || "m.reddit.com".equals(host) || "np.reddit.com".equals(host) || "new.reddit.com".equals(host)
+                || "redd.it".equals(host);
+    }
+
+    private static boolean isRedditContentPath(String host, String path) {
+        if ("redd.it".equals(host)) {
+            return path.length() > 1;
+        }
+        return path.startsWith("/r/") || path.startsWith("/u/") || path.startsWith("/user/")
+                || path.startsWith("/s/") || path.startsWith("/comments/") || path.startsWith("/gallery/")
+                || path.startsWith("/video/");
     }
 
     private static String firstUrl(String message, ArrayList<TLRPC.MessageEntity> entities) {
