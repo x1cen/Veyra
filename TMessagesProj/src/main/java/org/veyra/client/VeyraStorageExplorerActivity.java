@@ -1022,8 +1022,8 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
         AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
         builder.setTitle("Export to Device");
         CharSequence[] items = new CharSequence[]{
-                "Copy to Downloads (/Download/Telegram)",
-                "Move to Downloads (/Download/Telegram)",
+                "Copy to Downloads (/Download/Veyra)",
+                "Move to Downloads (/Download/Veyra)",
                 "Copy to Chosen Device Folder...",
                 "Move to Chosen Device Folder..."
         };
