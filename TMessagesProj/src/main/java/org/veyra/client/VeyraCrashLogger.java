@@ -208,8 +208,15 @@ public final class VeyraCrashLogger {
         }
     }
 
+    private static final long MAX_APP_LOG_ZIP_BYTES = 4L * 1024L * 1024L;
+    private static final long MAX_NET_LOG_ZIP_BYTES = 2L * 1024L * 1024L;
+
     /**
-     * Collects crash reports (always prioritized first) plus recent session logs for {@code logs.zip}.
+     * Collects files for {@code logs.zip} in strict priority order:
+     * 1) crash reports ({@code <logsDir>/crashes/}),
+     * 2) Java app logs ({@code *.txt}, excluding {@code _net/_mtproto/_tonlib}),
+     * 3) network/protocol logs ({@code *_net.txt}, {@code *_mtproto.txt}, {@code *_tonlib.txt}).
+     * This guarantees huge {@code _net.txt} files can never crowd out crash or app logs.
      */
     public static ArrayList<File> collectLogFilesForZip(File logsDir, boolean last) {
         ArrayList<File> result = new ArrayList<>();
@@ -217,55 +224,112 @@ public final class VeyraCrashLogger {
             return result;
         }
         long now = System.currentTimeMillis();
-        long totalBytes = 0L;
-        long maxBytes = 15L * 1024L * 1024L;
 
-        // 1. Always include the latest crash files first so crashes are never crowded out by a fresh session.
+        // 1. Always include the latest crash files first.
         File crashesDir = new File(logsDir, CRASHES_SUBDIR);
         if (crashesDir.isDirectory()) {
             File[] crashFiles = crashesDir.listFiles();
             if (crashFiles != null && crashFiles.length > 0) {
                 Arrays.sort(crashFiles, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-                int maxCrashes = last ? 4 : 10;
+                int maxCrashes = last ? 5 : 12;
                 int addedCrashes = 0;
                 for (File f : crashFiles) {
                     if (f == null || !f.isFile() || f.length() == 0) {
                         continue;
                     }
                     result.add(f);
-                    totalBytes += f.length();
                     addedCrashes++;
-                    if (addedCrashes >= maxCrashes || totalBytes > maxBytes) {
+                    if (addedCrashes >= maxCrashes) {
                         break;
                     }
                 }
             }
         }
 
-        // 2. Include recent regular session logs (keeping both current and prior session logs for "last").
+        // 2 & 3. Split top-level logs into Java app logs vs. bulky network/protocol logs.
         File[] logFiles = logsDir.listFiles();
         if (logFiles != null && logFiles.length > 0) {
             Arrays.sort(logFiles, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-            int maxRegular = last ? 3 : 6;
-            long maxAge = last ? 6L * 60L * 60L * 1000L : 24L * 60L * 60L * 1000L;
-            int addedRegular = 0;
+            ArrayList<File> appLogs = new ArrayList<>();
+            ArrayList<File> netLogs = new ArrayList<>();
             for (File f : logFiles) {
                 if (f == null || !f.isFile() || "logs.zip".equals(f.getName())) {
                     continue;
                 }
-                long age = now - f.lastModified();
-                if (age > maxAge && addedRegular > 0) {
+                if (isNetworkOrProtocolLog(f.getName())) {
+                    netLogs.add(f);
+                } else {
+                    appLogs.add(f);
+                }
+            }
+
+            long maxAge = last ? 6L * 60L * 60L * 1000L : 24L * 60L * 60L * 1000L;
+            int maxApp = last ? 3 : 6;
+            int addedApp = 0;
+            for (File f : appLogs) {
+                if (now - f.lastModified() > maxAge && addedApp > 0) {
                     continue;
                 }
-                if (addedRegular >= maxRegular || (totalBytes + f.length() > maxBytes && addedRegular > 0)) {
+                result.add(f);
+                addedApp++;
+                if (addedApp >= maxApp) {
                     break;
                 }
+            }
+
+            int maxNet = last ? 1 : 2;
+            int addedNet = 0;
+            for (File f : netLogs) {
+                if (now - f.lastModified() > maxAge && addedNet > 0) {
+                    continue;
+                }
                 result.add(f);
-                totalBytes += f.length();
-                addedRegular++;
+                addedNet++;
+                if (addedNet >= maxNet) {
+                    break;
+                }
             }
         }
         return result;
+    }
+
+    /**
+     * Writes {@code file} into {@code out}, tail-capping huge app/network logs so a 100+ MB
+     * {@code _net.txt} never stalls zip creation or bloats {@code logs.zip}. Crash files are
+     * always written in full.
+     */
+    public static void writeZipEntry(java.util.zip.ZipOutputStream out, File file, String entryName, byte[] buf) throws java.io.IOException {
+        boolean isCrash = file.getParentFile() != null && CRASHES_SUBDIR.equals(file.getParentFile().getName());
+        long maxBytes = isCrash ? Long.MAX_VALUE
+                : (isNetworkOrProtocolLog(entryName) ? MAX_NET_LOG_ZIP_BYTES : MAX_APP_LOG_ZIP_BYTES);
+        long length = file.length();
+        long skip = length > maxBytes ? (length - maxBytes) : 0L;
+
+        out.putNextEntry(new java.util.zip.ZipEntry(entryName));
+        if (skip > 0) {
+            byte[] header = ("--- truncated first " + (skip / 1024L) + " KB; showing last " + (maxBytes / 1024L) + " KB ---\n")
+                    .getBytes(StandardCharsets.UTF_8);
+            out.write(header);
+        }
+        try (FileInputStream fi = new FileInputStream(file)) {
+            if (skip > 0) {
+                fi.getChannel().position(skip);
+            }
+            try (BufferedInputStream origin = new BufferedInputStream(fi, buf.length)) {
+                int count;
+                while ((count = origin.read(buf, 0, buf.length)) != -1) {
+                    out.write(buf, 0, count);
+                }
+            }
+        }
+        out.closeEntry();
+    }
+
+    private static boolean isNetworkOrProtocolLog(String name) {
+        if (name == null) {
+            return false;
+        }
+        return name.endsWith("_net.txt") || name.endsWith("_mtproto.txt") || name.endsWith("_tonlib.txt");
     }
 
     private static void recordCrash(Thread thread, Throwable throwable, String kind, boolean tryImmediateExport) {

@@ -13974,17 +13974,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         if (!zipNames.add(entryName)) {
                             continue;
                         }
-                        FileInputStream fi = new FileInputStream(file);
-                        origin = new BufferedInputStream(fi, data.length);
-
-                        ZipEntry entry = new ZipEntry(entryName);
-                        out.putNextEntry(entry);
-                        int count;
-                        while ((count = origin.read(data, 0, data.length)) != -1) {
-                            out.write(data, 0, count);
-                        }
-                        origin.close();
-                        origin = null;
+                        org.veyra.client.VeyraCrashLogger.writeZipEntry(out, file, entryName, data); // Veyra: keep crashes full, tail-cap huge _net.txt logs
                     }
                     finished[0] = true;
                 } catch (Exception e) {
