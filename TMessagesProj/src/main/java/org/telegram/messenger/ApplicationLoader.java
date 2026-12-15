@@ -315,6 +315,7 @@ public class ApplicationLoader extends Application {
         if (applicationContext == null) {
             applicationContext = getApplicationContext();
         }
+        org.veyra.client.VeyraCrashLogger.install(applicationContext); // Veyra: synchronous crash capture + export to Download/Veyra/crashes
         try {
             SharedPreferences sharedPreferences = applicationContext.getSharedPreferences("systemConfig", Context.MODE_PRIVATE);
             BuildVars.LOGS_ENABLED = sharedPreferences.getBoolean("logsEnabled", true);

@@ -13937,46 +13937,18 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     zipFile.delete();
                 }
 
-                ArrayList<File> files = new ArrayList<>();
-                long currentDate = System.currentTimeMillis();
-
-                File[] logFiles = dir.listFiles();
-                if (logFiles != null) {
-                    java.util.Arrays.sort(logFiles, (f1, f2) -> Long.compare(f2.lastModified(), f1.lastModified()));
-                    long totalBytesToZip = 0;
-                    for (File f : logFiles) {
-                        if (f == null || f.isDirectory() || f.getName().equals("logs.zip")) {
-                            continue;
-                        }
-                        long age = currentDate - f.lastModified();
-                        if (last) {
-                            if (age > 2 * 60 * 60 * 1000L && !files.isEmpty()) {
-                                continue;
-                            }
-                            if (files.size() >= 2) {
-                                break;
-                            }
-                        } else {
-                            if (age > 12 * 60 * 60 * 1000L && !files.isEmpty()) {
-                                continue;
-                            }
-                            if (files.size() >= 4 || totalBytesToZip > 15 * 1024 * 1024L) {
-                                break;
-                            }
-                        }
-                        totalBytesToZip += f.length();
-                        files.add(f);
-                    }
-                }
+                ArrayList<File> files = org.veyra.client.VeyraCrashLogger.collectLogFilesForZip(dir, last); // Veyra: always prioritize crash reports + recent session logs
 
                 File filesDir = ApplicationLoader.getFilesDirFixed();
                 filesDir = new File(filesDir, "malformed_database/");
                 if (filesDir.exists() && filesDir.isDirectory()) {
                     File[] malformedDatabaseFiles = filesDir.listFiles();
                     if (malformedDatabaseFiles != null) {
+                        int addedDb = 0;
                         for (File file : malformedDatabaseFiles) {
-                            if (files.size() < 6) {
+                            if (addedDb < 3) {
                                 files.add(file);
+                                addedDb++;
                             }
                         }
                     }
@@ -13991,16 +13963,21 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     out = new ZipOutputStream(new BufferedOutputStream(dest, 1024 * 128));
                     out.setLevel(java.util.zip.Deflater.BEST_SPEED);
                     byte[] data = new byte[1024 * 128];
+                    java.util.HashSet<String> zipNames = new java.util.HashSet<>();
 
                     for (int i = 0; i < files.size(); i++) {
                         File file = files.get(i);
                         if (!file.exists() || file.isDirectory()) {
                             continue;
                         }
+                        String entryName = file.getName();
+                        if (!zipNames.add(entryName)) {
+                            continue;
+                        }
                         FileInputStream fi = new FileInputStream(file);
                         origin = new BufferedInputStream(fi, data.length);
 
-                        ZipEntry entry = new ZipEntry(file.getName());
+                        ZipEntry entry = new ZipEntry(entryName);
                         out.putNextEntry(entry);
                         int count;
                         while ((count = origin.read(data, 0, data.length)) != -1) {
