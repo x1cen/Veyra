@@ -3256,11 +3256,13 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         return;
                     }
                     final boolean isVideo = location.imageType == FileLoader.IMAGE_TYPE_ANIMATION;
-                    File f = FileLoader.getInstance(currentAccount).getPathToAttach(location.location, isVideo ? "mp4" : null, true);
-                    if (isVideo && !f.exists()) {
+                    File f = location.location != null
+                            ? FileLoader.getInstance(currentAccount).getPathToAttach(location.location, isVideo ? "mp4" : null, true)
+                            : (!TextUtils.isEmpty(location.path) ? new File(location.path) : null); // Veyra: remembered deleted-account avatars use path-only ImageLocation
+                    if (isVideo && f != null && !f.exists() && location.location != null) {
                         f = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_IMAGE), FileLoader.getAttachFileName(location.location, "mp4"));
                     }
-                    if (f.exists()) {
+                    if (f != null && f.exists()) {
                         MediaController.saveFile(f.toString(), getParentActivity(), 0, null, null, uri -> {
                             if (getParentActivity() == null) {
                                 return;
@@ -16772,6 +16774,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             put(++pointer, userInfoRow, sparseIntArray);
             put(++pointer, channelInfoRow, sparseIntArray);
             put(++pointer, usernameRow, sparseIntArray);
+            put(++pointer, idRow, sparseIntArray);
+            put(++pointer, mutualContactRow, sparseIntArray);
+            put(++pointer, premiumStatusRow, sparseIntArray);
             put(++pointer, notificationsDividerRow, sparseIntArray);
             put(++pointer, reportDividerRow, sparseIntArray);
             put(++pointer, notificationsRow, sparseIntArray);

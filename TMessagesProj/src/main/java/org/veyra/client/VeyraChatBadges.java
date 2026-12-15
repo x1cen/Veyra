@@ -68,15 +68,10 @@ public final class VeyraChatBadges {
             return null;
         }
         if (isDeletedByPeer(account, user.id) || dialogId != user.id && DialogObject.isEncryptedDialog(dialogId) && isDeletedByPeer(account, dialogId)) {
-            if (peerDeletedBadge == null) {
-                peerDeletedBadge = new BadgeDrawable(R.drawable.msg_delete, 0xFFE5484D, AndroidUtilities.dp(20));
-            }
-            return peerDeletedBadge;
+            return new BadgeDrawable(R.drawable.msg_delete, 0xFFE5484D, AndroidUtilities.dp(20));
         }
         return null;
     }
-
-    private static BadgeDrawable peerDeletedBadge;
 
     // A filled circle with a white glyph in it.
     private static final class BadgeDrawable extends Drawable {
