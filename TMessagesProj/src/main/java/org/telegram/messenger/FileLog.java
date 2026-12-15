@@ -367,6 +367,24 @@ public class FileLog {
     public static void flush() {
         try {
             FileLog logger = getInstance();
+            if (logger.logQueue != null && Thread.currentThread() != logger.logQueue) { // Veyra: wait briefly for queued log writes to flush
+                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                logger.logQueue.postRunnable(() -> {
+                    try {
+                        if (logger.streamWriter != null) {
+                            logger.streamWriter.flush();
+                        }
+                        if (logger.tlStreamWriter != null) {
+                            logger.tlStreamWriter.flush();
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        latch.countDown();
+                    }
+                });
+                latch.await(400, java.util.concurrent.TimeUnit.MILLISECONDS);
+                return;
+            }
             if (logger.streamWriter != null) {
                 logger.streamWriter.flush();
             }
@@ -411,6 +429,7 @@ public class FileLog {
     }
 
     public static void e(final String message, final Throwable exception) {
+        org.veyra.client.VeyraCrashLogger.recordBreadcrumb('E', message, exception); // Veyra: keep recent log breadcrumbs for crash reports
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -434,6 +453,7 @@ public class FileLog {
     }
 
     public static void e(final String message) {
+        org.veyra.client.VeyraCrashLogger.recordBreadcrumb('E', message); // Veyra: keep recent log breadcrumbs for crash reports
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -456,6 +476,7 @@ public class FileLog {
     }
 
     public static void e(final Throwable e, boolean logToAppCenter) {
+        org.veyra.client.VeyraCrashLogger.recordBreadcrumb('E', null, e); // Veyra: keep recent log breadcrumbs for crash reports
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -540,6 +561,7 @@ public class FileLog {
     }
 
     public static void fatal(final Throwable e, boolean logToAppCenter) {
+        org.veyra.client.VeyraCrashLogger.recordFatal(Thread.currentThread(), e); // Veyra: synchronously save crash report
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -592,6 +614,7 @@ public class FileLog {
     }
 
     public static void d(final String message) {
+        org.veyra.client.VeyraCrashLogger.recordBreadcrumb('D', message); // Veyra: keep recent log breadcrumbs for crash reports
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -613,6 +636,7 @@ public class FileLog {
     }
 
     public static void w(final String message) {
+        org.veyra.client.VeyraCrashLogger.recordBreadcrumb('W', message); // Veyra: keep recent log breadcrumbs for crash reports
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -652,6 +676,7 @@ public class FileLog {
                 file.delete();
             }
         }
+        org.veyra.client.VeyraCrashLogger.cleanupCrashes(); // Veyra: also clear internal crash logs
     }
 
     public static class IgnoreSentException extends Exception{

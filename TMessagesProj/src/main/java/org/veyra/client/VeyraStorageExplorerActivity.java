@@ -190,6 +190,11 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
             addRootIfAbsent(seen, new StorageRoot("App External Files", extRoot.getAbsolutePath(), extRoot, R.drawable.files_storage));
         }
 
+        File logsDir = AndroidUtilities.getLogsDir();
+        if (logsDir != null && logsDir.isDirectory()) {
+            addRootIfAbsent(seen, new StorageRoot("Veyra Logs & Crashes", logsDir.getAbsolutePath(), logsDir, R.drawable.files_folder));
+        }
+
         File extCache = ctx.getExternalCacheDir();
         if (extCache != null) {
             addRootIfAbsent(seen, new StorageRoot("App External Cache", extCache.getAbsolutePath(), extCache, R.drawable.files_storage));

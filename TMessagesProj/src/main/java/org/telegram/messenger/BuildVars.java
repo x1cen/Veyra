@@ -52,8 +52,10 @@ public class BuildVars {
             SharedPreferences sharedPreferences = ApplicationLoader.applicationContext.getSharedPreferences("systemConfig", Context.MODE_PRIVATE);
             LOGS_ENABLED = sharedPreferences.getBoolean("logsEnabled", true);
             if (LOGS_ENABLED) {
+                org.veyra.client.VeyraCrashLogger.install(ApplicationLoader.applicationContext); // Veyra: ensure synchronous crash logger is installed
                 final Thread.UncaughtExceptionHandler pastHandler = Thread.getDefaultUncaughtExceptionHandler();
                 Thread.setDefaultUncaughtExceptionHandler((thread, exception) -> {
+                    org.veyra.client.VeyraCrashLogger.recordFatal(thread, exception); // Veyra: flush crash report before process exit
                     FileLog.fatal(exception, false);
                     if (pastHandler != null) {
                         pastHandler.uncaughtException(thread, exception);
