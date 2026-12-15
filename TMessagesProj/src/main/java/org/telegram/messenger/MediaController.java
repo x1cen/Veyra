@@ -5671,7 +5671,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                         if (isMusic) {
                             dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
                         } else {
-                            dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS); // Veyra: Documents/Veyra instead of Download/Telegram
+                            dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS); // Veyra: Download/Veyra instead of Download/Telegram
                         }
                         dir = new File(dir, org.veyra.client.VeyraSaveDirs.FOLDER); // Veyra: Veyra folder instead of Telegram
                         dir.mkdirs();
@@ -5835,7 +5835,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 final Uri uriToInsert = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
                 cv.put(MediaStore.Downloads.DISPLAY_NAME, filename);
                 cv.put(MediaStore.MediaColumns.MIME_TYPE, outputMime);
-                // Veyra: Save to Downloads goes to Documents/Veyra (relative path set there)
+                // Veyra: Save to Downloads goes to Download/Veyra (relative path set there)
                 final Uri dst = org.veyra.client.VeyraSaveDirs.insertFile(ApplicationLoader.applicationContext.getContentResolver(), cv);
                 if (dst != null) {
                     boolean ok = false;
@@ -5854,7 +5854,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     }
                 }
             } else {
-                final File destDir = org.veyra.client.VeyraSaveDirs.legacyFiles(); // Veyra: Documents/Veyra instead of Download/Telegram
+                final File destDir = org.veyra.client.VeyraSaveDirs.legacyFiles(); // Veyra: Download/Veyra instead of Download/Telegram
                 destDir.mkdirs();
                 File destFile = new File(destDir, filename);
                 if (!destFile.exists()) {
@@ -6172,7 +6172,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                         } else {
                             File dir;
                             if (type == 2) {
-                                dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS); // Veyra: Documents/Veyra instead of Download/Telegram
+                                dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS); // Veyra: Download/Veyra instead of Download/Telegram
                             } else {
                                 dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
                             }
@@ -6606,7 +6606,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 if (TextUtils.isEmpty(filename)) {
                     filename = sourceFile.getName();
                 }
-                // Veyra: the folder (Documents/Veyra) is set by VeyraSaveDirs.insertFile below
+                // Veyra: the folder (Download/Veyra) is set by VeyraSaveDirs.insertFile below
                 uriToInsert = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
                 contentValues.put(MediaStore.Downloads.DISPLAY_NAME, filename);
             } else {
@@ -6633,7 +6633,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             }
 
             ContentResolver resolver = ApplicationLoader.applicationContext.getContentResolver();
-            // Veyra: Save to Downloads goes to Documents/Veyra
+            // Veyra: Save to Downloads goes to Download/Veyra
             Uri dstUri = selectedType == 2 ? org.veyra.client.VeyraSaveDirs.insertFile(resolver, contentValues) : resolver.insert(uriToInsert, contentValues);
             if (dstUri != null) {
                 boolean copied = false;
