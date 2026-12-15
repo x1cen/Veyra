@@ -4367,7 +4367,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         if (setToImage == -1 && currentFileLocation != null) {
                             for (int b = 0; b < photo.sizes.size(); b++) {
                                 TLRPC.PhotoSize size = photo.sizes.get(b);
-                                if (size.location != null && size.location.local_id == currentFileLocation.location.local_id && size.location.volume_id == currentFileLocation.location.volume_id) {
+                                if (size.location != null && currentFileLocation.location != null && size.location.local_id == currentFileLocation.location.local_id && size.location.volume_id == currentFileLocation.location.volume_id) { // Veyra: guard path-only ImageLocation
                                     setToImage = imagesArrLocations.size();
                                     break;
                                 }
@@ -4376,7 +4376,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         if (setToImage == -1 && currentFileLocation != null) {
                             for (int b = 0; b < photo.video_sizes.size(); b++) {
                                 TLRPC.VideoSize size = photo.video_sizes.get(b);
-                                if (size.location != null && size.location.local_id == currentFileLocation.location.local_id && size.location.volume_id == currentFileLocation.location.volume_id) {
+                                if (size.location != null && currentFileLocation.location != null && size.location.local_id == currentFileLocation.location.local_id && size.location.volume_id == currentFileLocation.location.volume_id) { // Veyra: guard path-only ImageLocation
                                     setToImage = imagesArrLocations.size();
                                     break;
                                 }
@@ -13912,9 +13912,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     return null;
                 }
                 if (videoLocation != null && videoLocation != location) {
-                    return videoLocation.location.volume_id + "_" + videoLocation.location.local_id + ".mp4";
+                    return videoLocation.location != null ? videoLocation.location.volume_id + "_" + videoLocation.location.local_id + ".mp4" : (videoLocation.path != null ? new File(videoLocation.path).getName() : null); // Veyra: guard path-only ImageLocation
                 } else {
-                    return location.location.volume_id + "_" + location.location.local_id + ".jpg";
+                    return location.location != null ? location.location.volume_id + "_" + location.location.local_id + ".jpg" : (location.path != null ? new File(location.path).getName() : null); // Veyra: guard path-only ImageLocation
                 }
             } else {
                 if (index >= imagesArr.size()) {
@@ -14180,13 +14180,15 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             photo = null;
         }
         if (photo != null) {
-            for (int a = 0, N = photo.sizes.size(); a < N; a++) {
-                TLRPC.PhotoSize size = photo.sizes.get(a);
-                if (size.location != null && size.location.local_id == currentAvatarLocation.location.local_id && size.location.volume_id == currentAvatarLocation.location.volume_id) {
-                    return true;
+            if (currentAvatarLocation.location != null) { // Veyra: guard path-only ImageLocation
+                for (int a = 0, N = photo.sizes.size(); a < N; a++) {
+                    TLRPC.PhotoSize size = photo.sizes.get(a);
+                    if (size.location != null && size.location.local_id == currentAvatarLocation.location.local_id && size.location.volume_id == currentAvatarLocation.location.volume_id) {
+                        return true;
+                    }
                 }
             }
-        } else if (currentLocation != null && currentLocation.location.local_id == currentAvatarLocation.location.local_id && currentLocation.location.volume_id == currentAvatarLocation.location.volume_id) {
+        } else if (org.veyra.client.VeyraDeletedAccounts.sameImageLocation(currentLocation, currentAvatarLocation)) { // Veyra: guard path-only ImageLocation
             return true;
         }
         return false;
@@ -16092,7 +16094,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             }
             ImageLocation old = currentFileLocation;
             ImageLocation newLocation = imagesArrLocations.get(index);
-            if (init && old != null && newLocation != null && old.location.local_id == newLocation.location.local_id && old.location.volume_id == newLocation.location.volume_id) {
+            if (init && old != null && newLocation != null && org.veyra.client.VeyraDeletedAccounts.sameImageLocation(old, newLocation)) { // Veyra: guard path-only ImageLocation
                 sameImage = true;
             }
             currentFileLocation = imagesArrLocations.get(index);
@@ -17344,8 +17346,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         boolean result = false;
         if (Instance != null) {
             result = Instance.isVisible && !Instance.disableShowCheck && object != null &&
-                    ((Instance.currentFileLocation != null && object.local_id == Instance.currentFileLocation.location.local_id && object.volume_id == Instance.currentFileLocation.location.volume_id && object.dc_id == Instance.currentFileLocation.dc_id) ||
-                     (Instance.currentFileLocationVideo != null && object.local_id == Instance.currentFileLocationVideo.location.local_id && object.volume_id == Instance.currentFileLocationVideo.location.volume_id && object.dc_id == Instance.currentFileLocationVideo.dc_id));
+                    ((Instance.currentFileLocation != null && Instance.currentFileLocation.location != null && object.local_id == Instance.currentFileLocation.location.local_id && object.volume_id == Instance.currentFileLocation.location.volume_id && object.dc_id == Instance.currentFileLocation.dc_id) ||
+                     (Instance.currentFileLocationVideo != null && Instance.currentFileLocationVideo.location != null && object.local_id == Instance.currentFileLocationVideo.location.local_id && object.volume_id == Instance.currentFileLocationVideo.location.volume_id && object.dc_id == Instance.currentFileLocationVideo.dc_id)); // Veyra: guard path-only ImageLocation
         }
         return result;
     }

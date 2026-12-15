@@ -156,6 +156,23 @@ public final class VeyraDeletedAccounts {
         return ImageLocation.getForPath(id.photoPath);
     }
 
+    // Compares two ImageLocations safely when either may be a path-only local avatar (location == null).
+    public static boolean sameImageLocation(ImageLocation a, ImageLocation b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a.location != null && b.location != null) {
+            return a.location.local_id == b.location.local_id && a.location.volume_id == b.location.volume_id;
+        }
+        if (a.location == null && b.location == null) {
+            return !TextUtils.isEmpty(a.path) && TextUtils.equals(a.path, b.path);
+        }
+        return false;
+    }
+
     public static boolean isDeletedAccount(TLRPC.User user) {
         return user != null && user.deleted && !user.self;
     }

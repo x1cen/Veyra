@@ -586,7 +586,7 @@ public class ProfileGalleryView extends CircularViewPager implements Notificatio
         if (imageLocation == null || thumbLocation == null || settingMainPhoto != 0) {
             return false;
         }
-        if (prevImageLocation == null || prevImageLocation.location.local_id != imageLocation.location.local_id) {
+        if (prevImageLocation == null || !org.veyra.client.VeyraDeletedAccounts.sameImageLocation(prevImageLocation, imageLocation)) { // Veyra: remembered deleted-account avatars use path-only ImageLocation (location == null)
             if (!imagesLocations.isEmpty()) {
                 prevImageLocation = imageLocation;
                 if (reload && dialogPhotos != null) {
@@ -747,8 +747,8 @@ public class ProfileGalleryView extends CircularViewPager implements Notificatio
                 if (loc == null || loc.location == null) {
                     continue;
                 }
-                if (loc.dc_id == thumbLocation.dc_id && loc.location.local_id == thumbLocation.location.local_id && loc.location.volume_id == thumbLocation.location.volume_id ||
-                        loc.dc_id == imageLocation.dc_id && loc.location.local_id == imageLocation.location.local_id && loc.location.volume_id == imageLocation.location.volume_id) {
+                if (thumbLocation.location != null && loc.dc_id == thumbLocation.dc_id && loc.location.local_id == thumbLocation.location.local_id && loc.location.volume_id == thumbLocation.location.volume_id ||
+                        imageLocation != null && imageLocation.location != null && loc.dc_id == imageLocation.dc_id && loc.location.local_id == imageLocation.location.local_id && loc.location.volume_id == imageLocation.location.volume_id) { // Veyra: guard path-only ImageLocation (location == null)
                     return videoLocations.get(a);
                 }
             }
@@ -996,7 +996,7 @@ public class ProfileGalleryView extends CircularViewPager implements Notificatio
                         boolean cont = false;
                         for (int b = 0, N = photo.sizes.size(); b < N; b++) {
                             TLRPC.PhotoSize size = photo.sizes.get(b);
-                            if (size.location != null && size.location.local_id == currentImageLocation.location.local_id && size.location.volume_id == currentImageLocation.location.volume_id) {
+                            if (size.location != null && currentImageLocation.location != null && size.location.local_id == currentImageLocation.location.local_id && size.location.volume_id == currentImageLocation.location.volume_id) { // Veyra: guard path-only ImageLocation (location == null)
                                 photos.set(0, photo);
                                 if (!photo.video_sizes.isEmpty()) {
                                     videoLocations.set(0, ImageLocation.getForPhoto(FileLoader.getClosestVideoSizeWithSize(photo.video_sizes, 1000), photo));
