@@ -20522,6 +20522,7 @@ public class MessagesController extends BaseController implements NotificationCe
         boolean updateRating = false;
         boolean hasNotOutMessage = false;
         if (!scheduled && !quickReplies && !welcomeMessages) {
+            org.veyra.client.VeyraDevCommands.onNewMessages(currentAccount, dialogId, messages); // Veyra: stop if-replied developer repeat tasks on incoming message
             checkDialogReplied(dialogId, messages);
             for (int a = 0; a < messages.size(); a++) {
                 MessageObject message = messages.get(a);
