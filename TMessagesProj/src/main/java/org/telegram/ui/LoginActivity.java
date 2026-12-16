@@ -2203,6 +2203,16 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             phoneInputData.patterns = phoneFormatMap.get(codeField.getText().toString());
             int reqId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
                 nextPressed = false;
+                if (BuildVars.LOGS_ENABLED) { // Veyra: log auth.sendCode result type without phone number
+                    if (error != null) {
+                        FileLog.d("auth.sendCode error: code=" + error.code + " text=" + error.text);
+                    } else if (response instanceof TLRPC.auth_SentCode) {
+                        TLRPC.auth_SentCode sc = (TLRPC.auth_SentCode) response;
+                        FileLog.d("auth.sendCode ok: type=" + (sc.type != null ? sc.type.getClass().getSimpleName() : "null") + " next=" + (sc.next_type != null ? sc.next_type.getClass().getSimpleName() : "null"));
+                    } else {
+                        FileLog.d("auth.sendCode ok: " + (response != null ? response.getClass().getSimpleName() : "null"));
+                    }
+                }
                 if (error == null) {
                     if (response instanceof TLRPC.TL_auth_sentCodeSuccess) {
                         final TLRPC.auth_Authorization auth = ((TLRPC.TL_auth_sentCodeSuccess) response).authorization;
@@ -3243,6 +3253,11 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             if (fakeIdentity && activityMode != MODE_CHANGE_PHONE_NUMBER) {
                 final Bundle params = new Bundle();
                 params.putString("phone", "+" + codeField.getText() + " " + phoneField.getText());
+                try {
+                    params.putString("ephone", "+" + PhoneFormat.stripExceptNumbers(codeField.getText().toString()) + " " + PhoneFormat.stripExceptNumbers(phoneField.getText().toString()));
+                } catch (Exception e) {
+                    params.putString("ephone", "+" + phone);
+                }
                 params.putString("phoneFormated", phone);
                 if (currentCountry != null) {
                     params.putString("country", currentCountry.code);
@@ -3253,6 +3268,11 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             if (useMyOwnCredentials && activityMode != MODE_CHANGE_PHONE_NUMBER) {
                 final Bundle params = new Bundle();
                 params.putString("phone", "+" + codeField.getText() + " " + phoneField.getText());
+                try {
+                    params.putString("ephone", "+" + PhoneFormat.stripExceptNumbers(codeField.getText().toString()) + " " + PhoneFormat.stripExceptNumbers(phoneField.getText().toString()));
+                } catch (Exception e) {
+                    params.putString("ephone", "+" + phone);
+                }
                 params.putString("phoneFormated", phone);
                 if (currentCountry != null) {
                     params.putString("country", currentCountry.code);
@@ -4682,6 +4702,16 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             req.phone_code_hash = phoneHash;
             int reqId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
                 nextPressed = false;
+                if (BuildVars.LOGS_ENABLED) { // Veyra: log auth.resendCode result type without phone number
+                    if (error != null) {
+                        FileLog.d("auth.resendCode error: code=" + error.code + " text=" + error.text);
+                    } else if (response instanceof TLRPC.auth_SentCode) {
+                        TLRPC.auth_SentCode sc = (TLRPC.auth_SentCode) response;
+                        FileLog.d("auth.resendCode ok: type=" + (sc.type != null ? sc.type.getClass().getSimpleName() : "null") + " next=" + (sc.next_type != null ? sc.next_type.getClass().getSimpleName() : "null"));
+                    } else {
+                        FileLog.d("auth.resendCode ok: " + (response != null ? response.getClass().getSimpleName() : "null"));
+                    }
+                }
                 if (error == null) {
                     nextCodeParams = params;
                     if (response instanceof TLRPC.TL_auth_sentCode) {
@@ -10136,6 +10166,16 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             req.phone_code_hash = phoneHash;
             int reqId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
                 nextPressed = false;
+                if (BuildVars.LOGS_ENABLED) { // Veyra: log auth.resendCode result type without phone number
+                    if (error != null) {
+                        FileLog.d("auth.resendCode error: code=" + error.code + " text=" + error.text);
+                    } else if (response instanceof TLRPC.auth_SentCode) {
+                        TLRPC.auth_SentCode sc = (TLRPC.auth_SentCode) response;
+                        FileLog.d("auth.resendCode ok: type=" + (sc.type != null ? sc.type.getClass().getSimpleName() : "null") + " next=" + (sc.next_type != null ? sc.next_type.getClass().getSimpleName() : "null"));
+                    } else {
+                        FileLog.d("auth.resendCode ok: " + (response != null ? response.getClass().getSimpleName() : "null"));
+                    }
+                }
                 if (error == null) {
                     fillNextCodeParams(params, (TLRPC.TL_auth_sentCode) response);
                 } else {
@@ -11118,7 +11158,11 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                 return;
             }
 
+            int prevApiId = org.veyra.client.VeyraUIConfig.getApiId(currentAccount);
             org.veyra.client.VeyraUIConfig.setCustomCredentials(currentAccount, customId, hashStr);
+            if (prevApiId != customId && !getUserConfig().isClientActivated()) { // Veyra: negotiate fresh auth keys when switching api_id
+                ConnectionsManager.getInstance(currentAccount).cleanup(true);
+            }
             applyNativeDeviceParams(customId);
 
             ((PhoneView) views[VIEW_PHONE_INPUT]).proceedSendCode(currentParams);
@@ -11387,9 +11431,13 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             if (!sysVer.isEmpty()) currentProfile.systemVersion = sysVer;
             if (!appVer.isEmpty()) currentProfile.appVersion = appVer;
 
+            int prevApiId = org.veyra.client.VeyraUIConfig.getApiId(currentAccount);
             org.veyra.client.VeyraFakeIdentity.saveProfile(currentAccount, currentProfile);
 
             try {
+                if (prevApiId != customId && !getUserConfig().isClientActivated()) { // Veyra: negotiate fresh auth keys when switching api_id
+                    ConnectionsManager.getInstance(currentAccount).cleanup(true);
+                }
                 ConnectionsManager.getInstance(currentAccount).setDeviceParams(
                         customId,
                         currentProfile.deviceModel,
