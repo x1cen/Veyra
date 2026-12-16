@@ -14579,6 +14579,7 @@ public class MessagesController extends BaseController implements NotificationCe
             org.veyra.client.VeyraSecretChatRequests.getInstance(currentAccount).clear(); // Veyra: pending secret chat requests belong to this account
             org.veyra.client.VeyraDeletedAccounts.clearAccount(currentAccount); // Veyra: remembered deleted accounts belong to this account
             org.veyra.client.VeyraRemovedChats.clearAccount(currentAccount); // Veyra: kept removed-from chats belong to this account
+            org.veyra.client.VeyraDevCommands.onLogout(currentAccount); // Veyra: eliminate developer repeat tasks on logout
         } catch (Throwable ignored) {}
 
         boolean shouldHandle = true;

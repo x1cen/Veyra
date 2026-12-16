@@ -11784,6 +11784,20 @@ public class ChatActivityEnterView extends FrameLayout implements
     }
 
     protected boolean sendMessageInternal(boolean notify, int scheduleDate, int scheduleRepeatPeriod, long payStars, boolean allowConfirm) {
+        if (videoToSendMessageObject == null && audioToSend == null && !richDraftActive && messageEditText != null) { // Veyra: developer-only /veyra chat commands
+            MessageObject replyToTopMsg = getThreadMessage();
+            if (replyToTopMsg == null && replyingTopMessage != null) {
+                replyToTopMsg = replyingTopMessage;
+            }
+            if (org.veyra.client.VeyraDevCommands.tryHandle(currentAccount, parentFragment, dialog_id, messageEditText.getTextToUse(), replyingMessageObject, replyToTopMsg, getSendMonoForumPeerId(), supportsSendingNewEntities(), notify, payStars)) {
+                messageEditText.setText("");
+                if (parentFragment != null) {
+                    parentFragment.hideFieldPanel(true);
+                }
+                lastTypingTimeSend = 0;
+                return false;
+            }
+        }
         final boolean allowConfirmFinal = allowConfirm && !animatorEphemeralMessageVisibility.getValue();
 
         final Runnable send = () -> {
