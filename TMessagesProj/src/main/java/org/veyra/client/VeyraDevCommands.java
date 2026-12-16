@@ -13,6 +13,7 @@ import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SendMessagesHelper;
+import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
@@ -37,6 +38,8 @@ public final class VeyraDevCommands {
 
     private static final String KIND_REPEAT_MESSAGE = "repeatMessage";
     private static final String KIND_REPEAT_REPLIED = "repeatRepliedMessage";
+    private static final String MODE_IF_REPLIED = "if-replied";
+    private static final String MODE_IF_ENDED = "if-ended";
 
     private static final Object LOCK = new Object();
     // Key: account + ":" + dialogId + ":" + kind
@@ -52,6 +55,8 @@ public final class VeyraDevCommands {
         final String kind;
         final int totalCount;
         final long delayMs;
+        final boolean stopOnReply;
+        final int startedAtSec;
         final boolean notify;
         final long payStars;
         final long monoForumPeerId;
@@ -75,6 +80,8 @@ public final class VeyraDevCommands {
                 String kind,
                 int totalCount,
                 long delayMs,
+                boolean stopOnReply,
+                int startedAtSec,
                 boolean notify,
                 long payStars,
                 long monoForumPeerId,
@@ -89,6 +96,8 @@ public final class VeyraDevCommands {
             this.kind = kind;
             this.totalCount = totalCount;
             this.delayMs = delayMs;
+            this.stopOnReply = stopOnReply;
+            this.startedAtSec = startedAtSec;
             this.notify = notify;
             this.payStars = payStars;
             this.monoForumPeerId = monoForumPeerId;
@@ -170,7 +179,7 @@ public final class VeyraDevCommands {
         int bodyStart = skipHorizontalSpaces(rawStr, delayEnd);
 
         if (countStart >= countEnd || delayStart >= delayEnd || bodyStart >= rawStr.length()) {
-            showError(fragment, "Usage: /veyra repeatMessage <2..1000> <0.3..30> <message>");
+            showError(fragment, "Usage: /veyra repeatMessage <2..1000> <0.3..30> <message> [if-replied|if-ended]");
             return;
         }
 
@@ -188,6 +197,16 @@ public final class VeyraDevCommands {
 
         CharSequence bodySeq = rawInput.subSequence(bodyStart, rawInput.length());
         bodySeq = trimTrailingWhitespace(bodySeq);
+        boolean stopOnReply = true; // default: if-replied
+        String bodyStr = bodySeq.toString();
+        int lastTokenStart = findLastTokenStart(bodyStr);
+        if (lastTokenStart >= 0) {
+            String lastToken = bodyStr.substring(lastTokenStart);
+            if (lastToken.equalsIgnoreCase(MODE_IF_REPLIED) || lastToken.equalsIgnoreCase(MODE_IF_ENDED)) {
+                stopOnReply = lastToken.equalsIgnoreCase(MODE_IF_REPLIED);
+                bodySeq = trimTrailingWhitespace(bodySeq.subSequence(0, lastTokenStart));
+            }
+        }
         if (bodySeq.length() == 0) {
             showError(fragment, "Message text cannot be empty");
             return;
@@ -214,6 +233,7 @@ public final class VeyraDevCommands {
         }
 
         long delayMs = Math.max(Math.round(MIN_DELAY_SEC * 1000.0d), Math.round(delaySec * 1000.0d));
+        int startedAtSec = ConnectionsManager.getInstance(account).getCurrentTime();
         startTask(
                 fragment,
                 new RepeatTask(
@@ -223,6 +243,8 @@ public final class VeyraDevCommands {
                         KIND_REPEAT_MESSAGE,
                         count,
                         delayMs,
+                        stopOnReply,
+                        startedAtSec,
                         notify,
                         payStars,
                         monoForumPeerId,
@@ -258,7 +280,7 @@ public final class VeyraDevCommands {
         int delayEnd = findTokenEnd(rawStr, delayStart);
 
         if (countStart >= countEnd || delayStart >= delayEnd) {
-            showError(fragment, "Usage: /veyra repeatRepliedMessage <2..1000> <0.3..30>");
+            showError(fragment, "Usage: /veyra repeatRepliedMessage <2..1000> <0.3..30> [if-replied|if-ended]");
             return;
         }
 
@@ -274,6 +296,25 @@ public final class VeyraDevCommands {
             return;
         }
 
+        boolean stopOnReply = true; // default: if-replied
+        int modeStart = skipSpaces(rawStr, delayEnd);
+        if (modeStart < rawStr.length()) {
+            int modeEnd = findTokenEnd(rawStr, modeStart);
+            String modeToken = rawStr.substring(modeStart, modeEnd);
+            if (modeToken.equalsIgnoreCase(MODE_IF_REPLIED)) {
+                stopOnReply = true;
+            } else if (modeToken.equalsIgnoreCase(MODE_IF_ENDED)) {
+                stopOnReply = false;
+            } else {
+                showError(fragment, "Mode must be if-replied or if-ended");
+                return;
+            }
+            if (skipSpaces(rawStr, modeEnd) < rawStr.length()) {
+                showError(fragment, "Usage: /veyra repeatRepliedMessage <2..1000> <0.3..30> [if-replied|if-ended]");
+                return;
+            }
+        }
+
         String copyErr = checkCanCopyMessage(account, replyingMessageObject);
         if (copyErr != null) {
             showError(fragment, copyErr);
@@ -287,6 +328,7 @@ public final class VeyraDevCommands {
         }
 
         long delayMs = Math.max(Math.round(MIN_DELAY_SEC * 1000.0d), Math.round(delaySec * 1000.0d));
+        int startedAtSec = ConnectionsManager.getInstance(account).getCurrentTime();
         startTask(
                 fragment,
                 new RepeatTask(
@@ -296,6 +338,8 @@ public final class VeyraDevCommands {
                         KIND_REPEAT_REPLIED,
                         count,
                         delayMs,
+                        stopOnReply,
+                        startedAtSec,
                         notify,
                         payStars,
                         monoForumPeerId,
@@ -352,13 +396,14 @@ public final class VeyraDevCommands {
             }
         }
         if (BuildVars.LOGS_ENABLED) {
-            FileLog.d("VeyraDevCommands: start " + task.kind + " count=" + task.totalCount + " delayMs=" + task.delayMs);
+            FileLog.d("VeyraDevCommands: start " + task.kind + " count=" + task.totalCount + " delayMs=" + task.delayMs + " mode=" + (task.stopOnReply ? MODE_IF_REPLIED : MODE_IF_ENDED));
         }
         boolean ok = executeOneSend(task, fragment);
         if (!ok) {
             return;
         }
-        showInfo(fragment, "Started " + task.kind + " (" + task.totalCount + "× every " + formatSec(delaySec) + "s)");
+        String modeLabel = task.stopOnReply ? MODE_IF_REPLIED : MODE_IF_ENDED;
+        showInfo(fragment, "Started " + task.kind + " (" + task.totalCount + "× every " + formatSec(delaySec) + "s, " + modeLabel + ")");
         scheduleNext(task);
     }
 
@@ -483,6 +528,99 @@ public final class VeyraDevCommands {
             }
         }
         return true;
+    }
+
+    // Called from MessagesController.updateInterfaceWithMessages when live messages arrive in a dialog.
+    public static void onNewMessages(int account, long dialogId, ArrayList<MessageObject> messages) {
+        if (dialogId == 0 || messages == null || messages.isEmpty()) {
+            return;
+        }
+        boolean hasCandidateTask;
+        synchronized (LOCK) {
+            if (ACTIVE_TASKS.isEmpty()) {
+                return;
+            }
+            hasCandidateTask = false;
+            for (RepeatTask t : ACTIVE_TASKS.values()) {
+                if (t.account == account && t.dialogId == dialogId && t.stopOnReply && !t.cancelled) {
+                    hasCandidateTask = true;
+                    break;
+                }
+            }
+        }
+        if (!hasCandidateTask) {
+            return;
+        }
+
+        long selfId = UserConfig.getInstance(account).getClientUserId();
+        ArrayList<MessageObject> incoming = null;
+        for (int i = 0; i < messages.size(); i++) {
+            MessageObject msg = messages.get(i);
+            if (msg == null || msg.messageOwner == null || msg.messageOwner.action != null) {
+                continue;
+            }
+            if (msg.isOut() || msg.isOutOwner()) {
+                continue;
+            }
+            if (msg.messageOwner.from_id instanceof TLRPC.TL_peerUser && msg.messageOwner.from_id.user_id == selfId) {
+                continue;
+            }
+            if (incoming == null) {
+                incoming = new ArrayList<>();
+            }
+            incoming.add(msg);
+        }
+        if (incoming == null || incoming.isEmpty()) {
+            return;
+        }
+
+        int eliminated = 0;
+        synchronized (LOCK) {
+            if (ACTIVE_TASKS.isEmpty()) {
+                return;
+            }
+            Iterator<Map.Entry<String, RepeatTask>> it = ACTIVE_TASKS.entrySet().iterator();
+            while (it.hasNext()) {
+                RepeatTask t = it.next().getValue();
+                if (t.account != account || t.dialogId != dialogId || !t.stopOnReply || t.cancelled) {
+                    continue;
+                }
+                if (matchesIncomingReply(t, incoming)) {
+                    it.remove();
+                    cancelLocked(t);
+                    eliminated++;
+                }
+            }
+        }
+        if (eliminated > 0 && BuildVars.LOGS_ENABLED) {
+            FileLog.d("VeyraDevCommands: eliminated " + eliminated + " task(s) (if-replied: incoming message)");
+        }
+    }
+
+    private static boolean matchesIncomingReply(RepeatTask task, ArrayList<MessageObject> incoming) {
+        for (int i = 0; i < incoming.size(); i++) {
+            MessageObject msg = incoming.get(i);
+            TLRPC.Message owner = msg.messageOwner;
+            if (owner.date > 0 && owner.date < task.startedAtSec - 2) {
+                continue;
+            }
+            if (task.replyToTopMsg != null) {
+                long taskThreadId = task.replyToTopMsg.getId();
+                if (task.replyToTopMsg.isTopicMainMessage) {
+                    long msgTopicId = MessageObject.getTopicId(task.account, owner, true);
+                    if (msgTopicId != taskThreadId) {
+                        continue;
+                    }
+                } else {
+                    int msgTop = owner.reply_to != null ? (owner.reply_to.reply_to_top_id != 0 ? owner.reply_to.reply_to_top_id : owner.reply_to.reply_to_msg_id) : 0;
+                    if (msgTop != taskThreadId) {
+                        continue;
+                    }
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     // Called from ConnectionsManager.onConnectionStateChanged when Telegram drops connection.
@@ -796,6 +934,17 @@ public final class VeyraDevCommands {
             idx++;
         }
         return idx;
+    }
+
+    private static int findLastTokenStart(String s) {
+        if (s == null || s.isEmpty()) {
+            return -1;
+        }
+        int i = s.length() - 1;
+        while (i >= 0 && !Character.isWhitespace(s.charAt(i))) {
+            i--;
+        }
+        return i + 1;
     }
 
     private static CharSequence trimTrailingWhitespace(CharSequence seq) {
