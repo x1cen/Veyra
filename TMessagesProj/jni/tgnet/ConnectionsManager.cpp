@@ -4045,6 +4045,9 @@ void ConnectionsManager::setDeviceParams(int32_t apiId, std::string deviceModel,
         for (auto & datacenter : datacenters) {
             datacenter.second->resetInitVersion();
         }
+        if (engineMode) {
+            engineApplyEnvironment();
+        }
         saveConfig();
         updateDcSettings(0, false, false);
     });

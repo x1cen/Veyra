@@ -2100,8 +2100,11 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             settings.allow_flashcall = simcardAvailable && allowCall && allowCancelCall && allowReadCallLog;
             settings.allow_missed_call = simcardAvailable && allowCall;
             settings.allow_app_hash = settings.allow_firebase = PushListenerController.GooglePushListenerServiceProvider.INSTANCE.hasServices();
-            if (forceDisableSafetyNet || TextUtils.isEmpty(BuildVars.SAFETYNET_KEY)) {
+            if (forceDisableSafetyNet || TextUtils.isEmpty(BuildVars.SAFETYNET_KEY) || org.veyra.client.VeyraFakeIdentity.isUsingForeignApiId(currentAccount)) { // Veyra: foreign api_id cannot pass Play Integrity / Firebase SMS for this keystore
                 settings.allow_firebase = false;
+                if (org.veyra.client.VeyraFakeIdentity.isUsingForeignApiId(currentAccount)) {
+                    settings.allow_app_hash = false;
+                }
             }
 
             ArrayList<TLRPC.TL_auth_authorization> loginTokens = AuthTokensHelper.getSavedLogInTokens();
@@ -3473,8 +3476,11 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             settings.allow_flashcall = simcardAvailable && allowCall && allowCancelCall && allowReadCallLog;
             settings.allow_missed_call = simcardAvailable && allowCall;
             settings.allow_app_hash = settings.allow_firebase = PushListenerController.GooglePushListenerServiceProvider.INSTANCE.hasServices();
-            if (forceDisableSafetyNet || TextUtils.isEmpty(BuildVars.SAFETYNET_KEY)) {
+            if (forceDisableSafetyNet || TextUtils.isEmpty(BuildVars.SAFETYNET_KEY) || org.veyra.client.VeyraFakeIdentity.isUsingForeignApiId(currentAccount)) { // Veyra: foreign api_id cannot pass Play Integrity / Firebase SMS for this keystore
                 settings.allow_firebase = false;
+                if (org.veyra.client.VeyraFakeIdentity.isUsingForeignApiId(currentAccount)) {
+                    settings.allow_app_hash = false;
+                }
             }
 
             ArrayList<TLRPC.TL_auth_authorization> loginTokens = AuthTokensHelper.getSavedLogInTokens();

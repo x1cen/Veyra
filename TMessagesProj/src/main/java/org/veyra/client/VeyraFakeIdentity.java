@@ -1,8 +1,11 @@
 package org.veyra.client;
 
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.os.Build;
+import android.text.TextUtils;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.BuildVars;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -11,9 +14,36 @@ import java.util.List;
 
 public class VeyraFakeIdentity {
 
-    public static final int DEFAULT_API_ID = 6;
-    public static final String DEFAULT_API_HASH = "eb06d4abfb49dc3eeb1aeb98ae0f581e";
-    public static final String DEFAULT_APP_VERSION = "11.12.0";
+    // Veyra: default to the app's own configured API credentials and current version so Telegram
+    // does not reject/blackhole login codes (using Play Store api_id=6 with a non-Play keystore
+    // and outdated app_version causes SMS/Firebase verification to silently fail).
+    public static int getDefaultApiId() {
+        return BuildVars.APP_ID;
+    }
+
+    public static String getDefaultApiHash() {
+        return BuildVars.APP_HASH;
+    }
+
+    public static String getDefaultAppVersion() {
+        if (ApplicationLoader.applicationContext != null) {
+            try {
+                PackageInfo info = ApplicationLoader.applicationContext.getPackageManager()
+                        .getPackageInfo(ApplicationLoader.applicationContext.getPackageName(), 0);
+                if (!TextUtils.isEmpty(info.versionName)) {
+                    return info.versionName;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return !TextUtils.isEmpty(BuildVars.BUILD_VERSION_STRING) ? BuildVars.BUILD_VERSION_STRING : "13.4.6";
+    }
+
+    public static boolean isUsingForeignApiId(int account) {
+        return VeyraUIConfig.getApiId(account) != BuildVars.APP_ID;
+    }
+
+    private static final String DEFAULT_APP_VERSION = "";
 
     public static class DeviceSpec {
         public final String manufacturer;
@@ -266,6 +296,21 @@ public class VeyraFakeIdentity {
         return !ANDROID_DEVICES.isEmpty() ? ANDROID_DEVICES.get(0) : null;
     }
 
+    private static String toSdkVersion(String systemVersion) {
+        if (systemVersion == null) {
+            return "SDK 34";
+        }
+        if (systemVersion.startsWith("SDK ")) {
+            return systemVersion;
+        }
+        if (systemVersion.contains("15")) return "SDK 35";
+        if (systemVersion.contains("14")) return "SDK 34";
+        if (systemVersion.contains("13")) return "SDK 33";
+        if (systemVersion.contains("12")) return "SDK 32";
+        if (systemVersion.contains("HarmonyOS")) return "SDK 31";
+        return "SDK 34";
+    }
+
     public static GeneratedProfile generateProfile() {
         String realManufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim().toLowerCase() : "";
         String realModel = Build.MODEL != null ? Build.MODEL.trim().toLowerCase() : "";
@@ -289,7 +334,9 @@ public class VeyraFakeIdentity {
         Collections.shuffle(candidates, new SecureRandom());
         DeviceSpec chosen = candidates.get(0);
 
-        return new GeneratedProfile(DEFAULT_API_ID, DEFAULT_API_HASH, chosen.model, chosen.systemVersion, chosen.appVersion, "en");
+        String appVersion = TextUtils.isEmpty(chosen.appVersion) ? getDefaultAppVersion() : chosen.appVersion;
+        String sysVersion = toSdkVersion(chosen.systemVersion);
+        return new GeneratedProfile(getDefaultApiId(), getDefaultApiHash(), chosen.model, sysVersion, appVersion, "en");
     }
 
     public static void saveProfile(int account, GeneratedProfile profile) {
@@ -306,7 +353,11 @@ public class VeyraFakeIdentity {
                     .putString("system_lang_code", profile.langCode)
                     .apply();
         }
-        VeyraUIConfig.setCustomCredentials(account, profile.apiId, profile.apiHash);
+        if (profile.apiId == BuildVars.APP_ID && TextUtils.equals(profile.apiHash, BuildVars.APP_HASH)) {
+            VeyraUIConfig.clearCustomCredentials(account);
+        } else {
+            VeyraUIConfig.setCustomCredentials(account, profile.apiId, profile.apiHash);
+        }
     }
 
     public static String getDeviceModel(int account, String fallback) {
