@@ -2958,6 +2958,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 }
                                 getStatsController().incrementSentItemsCount(ApplicationLoader.getCurrentNetworkType(), StatsController.TYPE_MESSAGES, sentCount);
                             } else {
+                                org.veyra.client.VeyraDevCommands.onSendError(currentAccount, peer, error); // Veyra: stop repeating in this chat on server send error
                                 AndroidUtilities.runOnUIThread(() -> AlertsCreator.processError(currentAccount, error, null, req));
                             }
                             for (int a1 = 0; a1 < newMsgObjArr.size(); a1++) {
@@ -8068,6 +8069,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     }
                     Utilities.stageQueue.postRunnable(() -> getMessagesController().processUpdates(updates, false));
                 } else {
+                    if (!msgObjs.isEmpty()) {
+                        org.veyra.client.VeyraDevCommands.onSendError(currentAccount, msgObjs.get(0).getDialogId(), error); // Veyra: stop repeating in this chat on server send error
+                    }
                     AlertsCreator.processError(currentAccount, error, null, request);
                     isSentError = true;
                 }
@@ -8650,6 +8654,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             Utilities.stageQueue.postRunnable(() -> getMessagesController().processUpdates(finalPendingUpdates, false));
                         }
                     } else {
+                        org.veyra.client.VeyraDevCommands.onSendError(currentAccount, newMsgObj.dialog_id, error); // Veyra: stop repeating in this chat on server send error
                         AlertsCreator.processError(currentAccount, error, null, req);
                         isSentError = true;
                     }

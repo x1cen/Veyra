@@ -834,6 +834,7 @@ public class SecretChatHelper extends BaseController {
                             });
                         });
                     } else {
+                        org.veyra.client.VeyraDevCommands.onSendError(currentAccount, newMsgObj.dialog_id, error); // Veyra: stop repeating in secret chat on send error
                         getMessagesStorage().markMessageAsSendError(newMsgObj, 0);
                         AndroidUtilities.runOnUIThread(() -> {
                             newMsgObj.send_state = MessageObject.MESSAGE_SEND_STATE_SEND_ERROR;
@@ -1917,6 +1918,7 @@ public class SecretChatHelper extends BaseController {
     }
 
     public void declineSecretChat(int chat_id, boolean revoke, long taskId) {
+        org.veyra.client.VeyraDevCommands.onDialogUnavailable(currentAccount, DialogObject.makeEncryptedDialogId(chat_id)); // Veyra: stop repeating when secret chat is declined
         final long newTaskId;
         if (taskId == 0) {
             NativeByteBuffer data = null;

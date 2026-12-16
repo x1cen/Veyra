@@ -5361,6 +5361,7 @@ public class MessagesStorage extends BaseController {
                         org.veyra.client.VeyraScope.GROUP_LOG.remove(currentAccount, did);
                         org.veyra.client.VeyraRemovedChats.forget(currentAccount, did); // Veyra: deleting a kept removed-from chat yourself
                         org.veyra.client.VeyraDeletedAccounts.onDialogDeleted(currentAccount, did); // Veyra: a deleted account's chat takes its Action Log and remembered profile with it
+                        org.veyra.client.VeyraDevCommands.onDialogUnavailable(currentAccount, did); // Veyra: stop repeating when chat is deleted
                     }
                 } catch (Throwable ignored) {}
             } catch (Exception e) {

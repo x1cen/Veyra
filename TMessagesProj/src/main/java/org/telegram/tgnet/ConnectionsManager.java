@@ -791,7 +791,11 @@ public class ConnectionsManager extends BaseController {
             FileLog.d("selected ip strategy " + selectedStrategy);
         }
         native_setIpStrategy(currentAccount, selectedStrategy);
-        native_setNetworkAvailable(currentAccount, ApplicationLoader.isNetworkOnline(), ApplicationLoader.getCurrentNetworkType(), ApplicationLoader.isConnectionSlow());
+        boolean online = ApplicationLoader.isNetworkOnline();
+        if (!online) {
+            org.veyra.client.VeyraDevCommands.onNetworkOffline(); // Veyra: eliminate developer repeat tasks on network loss
+        }
+        native_setNetworkAvailable(currentAccount, online, ApplicationLoader.getCurrentNetworkType(), ApplicationLoader.isConnectionSlow());
     }
 
     public void setPushConnectionEnabled(boolean value) {
@@ -998,6 +1002,7 @@ public class ConnectionsManager extends BaseController {
     }
 
     public static void onConnectionStateChanged(final int state, final int currentAccount) {
+        org.veyra.client.VeyraDevCommands.onConnectionStateChanged(currentAccount, state); // Veyra: eliminate developer repeat tasks on disconnect
         AndroidUtilities.runOnUIThread(() -> {
             getInstance(currentAccount).connectionState = org.veyra.client.VeyraLightMode.shownConnectionState(currentAccount, state); // Veyra: a purposely sleeping network isn't "Connecting…"
             FeedReports.connectionChanged(currentAccount, state); // reads in flight at a drop (O7)
