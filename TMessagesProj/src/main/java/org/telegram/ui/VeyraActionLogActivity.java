@@ -44,6 +44,7 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -224,7 +225,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 || org.veyra.client.VeyraProtection.isProtectedUser(account, userId)) {
             return false;
         }
-        TLRPC.User user = org.telegram.messenger.MessagesController.getInstance(account).getUser(userId);
+        TLGen_User user = org.telegram.messenger.MessagesController.getInstance(account).getUser(userId);
         return user == null || !user.bot;
     }
 
@@ -370,12 +371,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }, null);
     }
 
-    private TLRPC.User user() {
+    private TLGen_User user() {
         return getMessagesController().getUser(userId);
     }
 
     private String userName() {
-        TLRPC.User user = user();
+        TLGen_User user = user();
         return user != null ? UserObject.getUserName(user) : "";
     }
 
@@ -1282,7 +1283,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
     // First name of the person, for chart legends and sentences.
     private String shortName() {
-        TLRPC.User u = user();
+        TLGen_User u = user();
         String name = u != null ? UserObject.getFirstName(u) : null;
         if (TextUtils.isEmpty(name)) name = userName();
         if (TextUtils.isEmpty(name)) return "Them";

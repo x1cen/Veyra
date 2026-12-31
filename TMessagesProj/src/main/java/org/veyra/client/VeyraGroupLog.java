@@ -12,6 +12,7 @@ import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -148,8 +149,8 @@ public final class VeyraGroupLog {
                 continue;
             }
             long actor = MessageObject.getFromChatId(m);
-            TLRPC.MessageAction a = m.action;
-            if (a instanceof TLRPC.TL_messageActionChatAddUser) {
+            TLGen_MessageAction a = m.action;
+            if (a instanceof TLGen_MessageAction_messageActionChatAddUser) {
                 ArrayList<Long> users = a.users;
                 if (users == null || users.isEmpty()) {
                     found = add(found, entry(gid, m, TYPE_JOINED, actor, actor, null, null, 0));
@@ -160,20 +161,20 @@ public final class VeyraGroupLog {
                         found = add(found, entry(gid, m, self ? TYPE_JOINED : TYPE_ADDED, actor, target, null, null, 0));
                     }
                 }
-            } else if (a instanceof TLRPC.TL_messageActionChatJoinedByLink) {
+            } else if (a instanceof TLGen_MessageAction_messageActionChatJoinedByLink) {
                 found = add(found, entry(gid, m, TYPE_JOINED, actor, actor, null, null, 1));
-            } else if (a instanceof TLRPC.TL_messageActionChatJoinedByRequest) {
+            } else if (a instanceof TLGen_MessageAction_messageActionChatJoinedByRequest) {
                 found = add(found, entry(gid, m, TYPE_JOINED, actor, actor, null, null, 2));
-            } else if (a instanceof TLRPC.TL_messageActionChatDeleteUser) {
+            } else if (a instanceof TLGen_MessageAction_messageActionChatDeleteUser) {
                 long target = a.user_id;
                 found = add(found, entry(gid, m, target == actor ? TYPE_LEFT : TYPE_REMOVED, actor, target, null, null, 0));
-            } else if (a instanceof TLRPC.TL_messageActionChatEditTitle) {
+            } else if (a instanceof TLGen_MessageAction_messageActionChatEditTitle) {
                 found = add(found, entry(gid, m, TYPE_TITLE, actor, 0, null, a.title, 0));
-            } else if (a instanceof TLRPC.TL_messageActionChatEditPhoto) {
+            } else if (a instanceof TLGen_MessageAction_messageActionChatEditPhoto) {
                 found = add(found, entry(gid, m, TYPE_PHOTO, actor, 0, null, null, 0));
-            } else if (a instanceof TLRPC.TL_messageActionChatDeletePhoto) {
+            } else if (a instanceof TLGen_MessageAction_messageActionChatDeletePhoto) {
                 found = add(found, entry(gid, m, TYPE_PHOTO, actor, 0, null, null, 1));
-            } else if (a instanceof TLRPC.TL_messageActionPinMessage) {
+            } else if (a instanceof TLGen_MessageAction_messageActionPinMessage) {
                 int pinned = m.reply_to != null ? m.reply_to.reply_to_msg_id : 0;
                 found = add(found, entry(gid, m, TYPE_PINNED, actor, 0, null, null, pinned));
             }
@@ -670,14 +671,14 @@ public final class VeyraGroupLog {
     public static String peerName(int account, long id) {
         try {
             if (id > 0) {
-                TLRPC.User u = VeyraScope.findUser(account, id);
+                TLGen_User u = VeyraScope.findUser(account, id);
                 if (u != null) {
                     String name = ((u.first_name == null ? "" : u.first_name) + " " + (u.last_name == null ? "" : u.last_name)).trim();
                     if (name.isEmpty() && !TextUtils.isEmpty(u.username)) name = "@" + u.username;
                     return name.isEmpty() ? null : name;
                 }
             } else if (id < 0) {
-                TLRPC.Chat c = VeyraScope.findChat(account, -id);
+                TLGen_Chat c = VeyraScope.findChat(account, -id);
                 return c != null ? c.title : null;
             }
         } catch (Throwable ignore) {

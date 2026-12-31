@@ -13,6 +13,7 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
@@ -355,16 +356,16 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         try {
             if (DialogObject.isEncryptedDialog(did)) {
                 TLRPC.EncryptedChat enc = getMessagesController().getEncryptedChat(DialogObject.getEncryptedChatId(did));
-                TLRPC.User user = enc != null ? VeyraScope.findUser(currentAccount, enc.user_id) : null;
+                TLGen_User user = enc != null ? VeyraScope.findUser(currentAccount, enc.user_id) : null;
                 return user != null ? UserObject.getUserName(user) + " (secret)" : "Secret chat";
             }
             if (did > 0) {
-                TLRPC.User user = VeyraScope.findUser(currentAccount, did);
+                TLGen_User user = VeyraScope.findUser(currentAccount, did);
                 if (user != null) {
                     return UserObject.isUserSelf(user) ? LocaleController.getString(R.string.SavedMessages) : UserObject.getUserName(user);
                 }
             } else if (did < 0) {
-                TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
+                TLGen_Chat chat = VeyraScope.findChat(currentAccount, -did);
                 if (chat != null) return chat.title;
             }
         } catch (Throwable t) {
@@ -379,13 +380,13 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
             return TAB_SECRET;
         }
         if (did > 0) {
-            TLRPC.User user = VeyraScope.findUser(currentAccount, did);
+            TLGen_User user = VeyraScope.findUser(currentAccount, did);
             if (user == null) return TAB_OTHER;
             if (user.bot) return TAB_BOTS;
             return user.contact && !UserObject.isUserSelf(user) ? TAB_CONTACTS : TAB_PRIVATE;
         }
         if (did < 0) {
-            TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
+            TLGen_Chat chat = VeyraScope.findChat(currentAccount, -did);
             if (chat == null) return TAB_OTHER;
             return org.telegram.messenger.ChatObject.isChannelAndNotMegaGroup(chat) ? TAB_CHANNELS : TAB_GROUPS;
         }

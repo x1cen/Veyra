@@ -14,6 +14,7 @@ import org.telegram.messenger.R;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import org.telegram.tlgen.*;
 
 // Veyra: small per-chat indicators in the chat header, right after the mute icon next to the title:
 // the person deleted their account (red person-off mark), the other person deleted the chat for
@@ -56,7 +57,7 @@ public final class VeyraChatBadges {
     // Hook: ProfileActivity, the name's second right icon (the verified / scam slot, unused otherwise).
     // A deleted account keeps its own mark; a person who deleted the chat for both sides gets a red
     // round badge with a trash glyph, readable on any profile colour. Null when neither applies.
-    public static Drawable profileIcon(int account, org.telegram.tgnet.TLRPC.User user, long dialogId, int nameColor) {
+    public static Drawable profileIcon(int account, TLGen_User user, long dialogId, int nameColor) {
         if (user == null) {
             return null;
         }

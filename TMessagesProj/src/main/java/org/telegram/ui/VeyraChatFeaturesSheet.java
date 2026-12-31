@@ -19,6 +19,7 @@ import org.veyra.client.VeyraScope;
 import org.veyra.client.VeyraUIConfig;
 
 import java.util.ArrayList;
+import org.telegram.tlgen.*;
 
 // Veyra: "Observation" from the chat's ⋮ menu.
 // A person (private or secret chat), a group or a channel opens its Observation screen
@@ -92,7 +93,7 @@ public final class VeyraChatFeaturesSheet {
             }
             return new VeyraActionLogActivity(dialogId, dialogId, onChanged);
         }
-        org.telegram.tgnet.TLRPC.Chat chat = mc.getChat(-dialogId);
+        TLGen_Chat chat = mc.getChat(-dialogId);
         if (chat == null) {
             return null;
         }

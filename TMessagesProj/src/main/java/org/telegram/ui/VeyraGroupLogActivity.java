@@ -32,7 +32,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLObject;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -142,7 +142,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         if (!VeyraGroupLog.isEnabled() || chatId == 0) {
             return false;
         }
-        TLRPC.Chat chat = org.telegram.messenger.MessagesController.getInstance(account).getChat(chatId);
+        TLGen_Chat chat = org.telegram.messenger.MessagesController.getInstance(account).getChat(chatId);
         return chat != null && !ChatObject.isChannelAndNotMegaGroup(chat) && !VeyraScope.GROUP_LOG.isLockedType(account, -chatId);
     }
 
@@ -181,7 +181,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             for (int i = 0; i < list.size(); i++) {
                 long g = list.get(i).gid;
                 if (!names.containsKey(g)) {
-                    TLRPC.Chat chat = VeyraScope.findChat(account, -g);
+                    TLGen_Chat chat = VeyraScope.findChat(account, -g);
                     names.put(g, chat != null ? chat.title : "Group " + (-g));
                 }
             }
@@ -261,10 +261,10 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             return "You";
         }
         if (id > 0) {
-            TLRPC.User u = getMessagesController().getUser(id);
+            TLGen_User u = getMessagesController().getUser(id);
             if (u != null) return UserObject.getUserName(u);
         } else {
-            TLRPC.Chat c = getMessagesController().getChat(-id);
+            TLGen_Chat c = getMessagesController().getChat(-id);
             if (c != null) return c.title;
         }
         return !TextUtils.isEmpty(saved) ? saved : (id > 0 ? "User " + id : "Chat " + (-id));
@@ -474,7 +474,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
     // ---- General ----
 
     private void openDeletedMessages() {
-        TLRPC.Chat chat = getMessagesController().getChat(-gid);
+        TLGen_Chat chat = getMessagesController().getChat(-gid);
         presentFragment(new VeyraDeletedMessagesActivity(gid, chat != null ? chat.title : groupNames.get(gid)));
     }
 
@@ -563,8 +563,8 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         if (gid != 0) {
             // Telegram-style header of the group, with this period's numbers.
             long chatId = Math.abs(gid);
-            TLRPC.Chat chat = getMessagesController().getChat(chatId);
-            TLRPC.ChatFull full = getMessagesController().getChatFull(chatId);
+            TLGen_Chat chat = getMessagesController().getChat(chatId);
+            TLGen_ChatFull full = getMessagesController().getChatFull(chatId);
             int members = full != null && full.participants_count > 0 ? full.participants_count : chat != null ? chat.participants_count : 0;
             if (headerCard != null) {
                 // The screen's header card shows this period's numbers.
@@ -1224,8 +1224,8 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         if (gid != 0) {
             headerCard = new VeyraProfileCard(context, this);
             long chatId = Math.abs(gid);
-            TLRPC.Chat chat = getMessagesController().getChat(chatId);
-            TLRPC.ChatFull full = getMessagesController().getChatFull(chatId);
+            TLGen_Chat chat = getMessagesController().getChat(chatId);
+            TLGen_ChatFull full = getMessagesController().getChatFull(chatId);
             int members = full != null && full.participants_count > 0 ? full.participants_count : chat != null ? chat.participants_count : 0;
             headerCard.setChat(currentAccount, chat, chatId, groupNames.get(gid), members);
         }
@@ -1604,11 +1604,11 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
 
         private void setAvatar(VeyraGroupLog.Entry e) {
             TLObject peer = e.actor > 0 ? getMessagesController().getUser(e.actor) : getMessagesController().getChat(-e.actor);
-            if (peer instanceof TLRPC.User) {
-                avatarDrawable.setInfo(currentAccount, (TLRPC.User) peer);
+            if (peer instanceof TLGen_User) {
+                avatarDrawable.setInfo(currentAccount, (TLGen_User) peer);
                 avatarView.setForUserOrChat(peer, avatarDrawable);
-            } else if (peer instanceof TLRPC.Chat) {
-                avatarDrawable.setInfo(currentAccount, (TLRPC.Chat) peer);
+            } else if (peer instanceof TLGen_Chat) {
+                avatarDrawable.setInfo(currentAccount, (TLGen_Chat) peer);
                 avatarView.setForUserOrChat(peer, avatarDrawable);
             } else {
                 avatarDrawable.setInfo(e.actor, actorName(e), null);

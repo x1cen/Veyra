@@ -17,7 +17,7 @@ import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserObject;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.VeyraActionLogActivity;
 
@@ -190,7 +190,7 @@ public final class VeyraActionWatch {
         try {
             Context context = ApplicationLoader.applicationContext;
             createChannel(context);
-            TLRPC.User user = MessagesController.getInstance(account).getUser(e.uid);
+            TLGen_User user = MessagesController.getInstance(account).getUser(e.uid);
             String name = user != null ? UserObject.getUserName(user) : "Action Log";
             String text = VeyraActionLogActivity.title(e);
             String detail = VeyraActionLogActivity.detail(e);

@@ -34,6 +34,7 @@ import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -97,7 +98,7 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         String media;     // "Photo", "Voice message", ... or null
         String chatName;
         String senderName;
-        TLObject chatPeer; // TLRPC.User or TLRPC.Chat of the chat
+        TLObject chatPeer; // TLGen_User or TLGen_Chat of the chat
         TLObject senderPeer; // who sent it (the row's avatar), or null
         int kind;          // TAB_PRIVATE, TAB_GROUPS or TAB_CHANNELS
         boolean inChat = true; // false: only Veyra's copy is left (Telegram reloaded the chat's history)
@@ -297,19 +298,19 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         long did = k.dialogId;
         if (DialogObject.isEncryptedDialog(did)) {
             TLRPC.EncryptedChat enc = org.telegram.messenger.MessagesController.getInstance(account).getEncryptedChat(DialogObject.getEncryptedChatId(did));
-            TLRPC.User user = enc != null ? peerUser(account, enc.user_id, peers) : null;
+            TLGen_User user = enc != null ? peerUser(account, enc.user_id, peers) : null;
             item.chatPeer = user;
             item.chatName = user != null ? UserObject.getUserName(user) : "Secret Chat";
             item.kind = TAB_PRIVATE;
             if (item.senderId == 0 && enc != null) item.senderId = item.out ? self : enc.user_id;
         } else if (did > 0) {
-            TLRPC.User user = peerUser(account, did, peers);
+            TLGen_User user = peerUser(account, did, peers);
             item.chatPeer = user;
             item.chatName = user != null ? UserObject.getUserName(user) : "User " + did;
             item.kind = TAB_PRIVATE;
             if (item.senderId == 0) item.senderId = item.out ? self : did;
         } else {
-            TLRPC.Chat chat = peerChat(account, -did, peers);
+            TLGen_Chat chat = peerChat(account, -did, peers);
             item.chatPeer = chat;
             item.chatName = chat != null ? chat.title : "Chat " + (-did);
             item.kind = chat != null && org.telegram.messenger.ChatObject.isChannelAndNotMegaGroup(chat) ? TAB_CHANNELS : TAB_GROUPS;
@@ -319,11 +320,11 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             return null;
         }
         if (item.senderId > 0) {
-            TLRPC.User u = peerUser(account, item.senderId, peers);
+            TLGen_User u = peerUser(account, item.senderId, peers);
             item.senderPeer = u;
             item.senderName = item.senderId == self ? "You" : u != null ? UserObject.getUserName(u) : "User " + item.senderId;
         } else if (item.senderId < 0) {
-            TLRPC.Chat c = peerChat(account, -item.senderId, peers);
+            TLGen_Chat c = peerChat(account, -item.senderId, peers);
             item.senderPeer = c;
             item.senderName = c != null ? c.title : item.chatName;
         }
@@ -331,22 +332,22 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         return item;
     }
 
-    private static TLRPC.User peerUser(int account, long uid, HashMap<Long, TLObject> peers) {
+    private static TLGen_User peerUser(int account, long uid, HashMap<Long, TLObject> peers) {
         TLObject o = peers.get(uid);
         if (o == null && !peers.containsKey(uid)) {
             o = VeyraScope.findUser(account, uid);
             peers.put(uid, o);
         }
-        return o instanceof TLRPC.User ? (TLRPC.User) o : null;
+        return o instanceof TLGen_User ? (TLGen_User) o : null;
     }
 
-    private static TLRPC.Chat peerChat(int account, long chatId, HashMap<Long, TLObject> peers) {
+    private static TLGen_Chat peerChat(int account, long chatId, HashMap<Long, TLObject> peers) {
         TLObject o = peers.get(-chatId);
         if (o == null && !peers.containsKey(-chatId)) {
             o = VeyraScope.findChat(account, chatId);
             peers.put(-chatId, o);
         }
-        return o instanceof TLRPC.Chat ? (TLRPC.Chat) o : null;
+        return o instanceof TLGen_Chat ? (TLGen_Chat) o : null;
     }
 
     static String mediaLabel(TLRPC.Message message) {

@@ -4,7 +4,7 @@ import android.content.Context;
 import android.view.View;
 
 import org.telegram.messenger.R;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.Components.BulletinFactory;
 import org.veyra.client.VeyraScope;
@@ -64,10 +64,10 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
     private void countInScope() {
         int on = 0;
         int all = 0;
-        ArrayList<TLRPC.Dialog> dialogs = getMessagesController().getAllDialogs();
+        ArrayList<TLGen_Dialog> dialogs = getMessagesController().getAllDialogs();
         if (dialogs != null) {
             for (int i = 0; i < dialogs.size(); i++) {
-                TLRPC.Dialog d = dialogs.get(i);
+                TLGen_Dialog d = dialogs.get(i);
                 if (d == null || d.id == 0 || scope.isLockedType(currentAccount, d.id)) {
                     continue;
                 }

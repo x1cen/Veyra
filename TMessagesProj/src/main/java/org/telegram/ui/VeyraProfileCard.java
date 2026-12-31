@@ -27,7 +27,7 @@ import org.telegram.messenger.Emoji;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.UserObject;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AvatarDrawable;
@@ -129,7 +129,7 @@ public class VeyraProfileCard extends FrameLayout {
         return avatarLayer;
     }
 
-    public void setUser(int account, long userId, TLRPC.User user, String fallbackName) {
+    public void setUser(int account, long userId, TLGen_User user, String fallbackName) {
         MessagesController.PeerColor peerColor = null;
         if (user != null) {
             peerColor = MessagesController.PeerColor.fromCollectible(user.emoji_status);
@@ -168,7 +168,7 @@ public class VeyraProfileCard extends FrameLayout {
         }
     }
 
-    public void setChat(int account, TLRPC.Chat chat, long chatId, String fallbackName, int members) {
+    public void setChat(int account, TLGen_Chat chat, long chatId, String fallbackName, int members) {
         MessagesController.PeerColor peerColor = null;
         if (chat != null) {
             peerColor = MessagesController.PeerColor.fromCollectible(chat.emoji_status);

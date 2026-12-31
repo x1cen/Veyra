@@ -17,7 +17,7 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLObject;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -82,10 +82,10 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
     private void loadChats() {
         allChats.clear();
         HashSet<Long> seen = new HashSet<>();
-        ArrayList<TLRPC.Dialog> dialogs = getMessagesController().getAllDialogs();
+        ArrayList<TLGen_Dialog> dialogs = getMessagesController().getAllDialogs();
         if (dialogs != null) {
             for (int a = 0; a < dialogs.size(); a++) {
-                TLRPC.Dialog d = dialogs.get(a);
+                TLGen_Dialog d = dialogs.get(a);
                 if (d != null) {
                     addChat(d.id, seen);
                 }
@@ -116,12 +116,12 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         }
         TLObject obj = null;
         if (did > 0) {
-            TLRPC.User user = VeyraScope.findUser(currentAccount, did);
+            TLGen_User user = VeyraScope.findUser(currentAccount, did);
             if (user != null && !UserObject.isDeleted(user)) {
                 obj = user;
             }
         } else {
-            TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
+            TLGen_Chat chat = VeyraScope.findChat(currentAccount, -did);
             if (chat != null) {
                 obj = chat;
             }
@@ -177,24 +177,24 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
     }
 
     private static long getDialogId(TLObject obj) {
-        if (obj instanceof TLRPC.User) {
-            return ((TLRPC.User) obj).id;
-        } else if (obj instanceof TLRPC.Chat) {
-            return -((TLRPC.Chat) obj).id;
+        if (obj instanceof TLGen_User) {
+            return ((TLGen_User) obj).id;
+        } else if (obj instanceof TLGen_Chat) {
+            return -((TLGen_Chat) obj).id;
         }
         return 0;
     }
 
     private String getName(TLObject obj) {
-        if (obj instanceof TLRPC.User) {
-            TLRPC.User user = (TLRPC.User) obj;
+        if (obj instanceof TLGen_User) {
+            TLGen_User user = (TLGen_User) obj;
             if (UserObject.isUserSelf(user)) {
                 return "Saved Messages";
             }
             String n = UserObject.getUserName(user);
             return n != null ? n : "";
-        } else if (obj instanceof TLRPC.Chat) {
-            String t = ((TLRPC.Chat) obj).title;
+        } else if (obj instanceof TLGen_Chat) {
+            String t = ((TLGen_Chat) obj).title;
             return t != null ? t : "";
         }
         return "";
@@ -202,10 +202,10 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
 
     private static String getUsername(TLObject obj) {
         String u = null;
-        if (obj instanceof TLRPC.User) {
-            u = ((TLRPC.User) obj).username;
-        } else if (obj instanceof TLRPC.Chat) {
-            u = ((TLRPC.Chat) obj).username;
+        if (obj instanceof TLGen_User) {
+            u = ((TLGen_User) obj).username;
+        } else if (obj instanceof TLGen_Chat) {
+            u = ((TLGen_Chat) obj).username;
         }
         return u != null ? u : "";
     }

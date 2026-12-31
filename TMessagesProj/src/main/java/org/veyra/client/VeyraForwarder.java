@@ -13,6 +13,7 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -37,7 +38,7 @@ public class VeyraForwarder {
             return true;
         }
         if (dialogId < 0) {
-            TLRPC.Chat chat = MessagesController.getInstance(currentAccount).getChat(-dialogId);
+            TLGen_Chat chat = MessagesController.getInstance(currentAccount).getChat(-dialogId);
             if (chat != null && chat.noforwards) {
                 return true;
             }
@@ -437,7 +438,7 @@ public class VeyraForwarder {
                 }
                 i++;
             } else if (!TextUtils.isEmpty(text)) {
-                TLRPC.WebPage webPage = (msg.messageOwner.media != null) ? msg.messageOwner.media.webpage : null;
+                TLGen_WebPage webPage = (msg.messageOwner.media != null) ? msg.messageOwner.media.webpage : null;
                 final SendMessagesHelper.SendMessageParams sendParams = SendMessagesHelper.SendMessageParams.of(
                         text,
                         peer,

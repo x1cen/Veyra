@@ -36,7 +36,7 @@ public class VeyraFakeIdentity {
             } catch (Throwable ignored) {
             }
         }
-        return !TextUtils.isEmpty(BuildVars.BUILD_VERSION_STRING) ? BuildVars.BUILD_VERSION_STRING : "13.4.6";
+        return !TextUtils.isEmpty(BuildVars.BUILD_VERSION_STRING) ? BuildVars.BUILD_VERSION_STRING : "13.5.0";
     }
 
     public static boolean isUsingForeignApiId(int account) {

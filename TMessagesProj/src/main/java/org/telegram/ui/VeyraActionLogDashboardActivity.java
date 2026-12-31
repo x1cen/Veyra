@@ -28,7 +28,7 @@ import org.telegram.messenger.Emoji;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserObject;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -132,7 +132,7 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
     }
 
     private String nameOf(long uid) {
-        TLRPC.User user = getMessagesController().getUser(uid);
+        TLGen_User user = getMessagesController().getUser(uid);
         String name = user != null ? UserObject.getUserName(user) : null;
         return TextUtils.isEmpty(name) ? "User " + uid : name;
     }
@@ -391,7 +391,7 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
         }
 
         void set(VeyraActionLog.Entry e) {
-            TLRPC.User user = getMessagesController().getUser(e.uid);
+            TLGen_User user = getMessagesController().getUser(e.uid);
             if (user != null) {
                 avatarDrawable.setInfo(user);
                 avatarView.setForUserOrChat(user, avatarDrawable);
@@ -484,7 +484,7 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
         }
 
         void set(VeyraActionLog.PersonStats p, int rank) {
-            TLRPC.User user = getMessagesController().getUser(p.uid);
+            TLGen_User user = getMessagesController().getUser(p.uid);
             if (user != null) {
                 avatarDrawable.setInfo(user);
                 avatarView.setForUserOrChat(user, avatarDrawable);

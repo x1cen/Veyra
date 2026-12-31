@@ -9,7 +9,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import org.telegram.messenger.*;
 import org.telegram.messenger.MessagesController;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -17,9 +17,9 @@ import java.util.Map;
 
 public class VeyraAntiDelete {
 
-    public static ArrayList<TLRPC.TL_dcOption> getTheDC(int dcId, ArrayList<TLRPC.TL_dcOption> options) {
-        ArrayList<TLRPC.TL_dcOption> filtered = new ArrayList<>();
-        for (TLRPC.TL_dcOption t : options) {
+    public static ArrayList<TLGen_DcOption> getTheDC(int dcId, ArrayList<TLGen_DcOption> options) {
+        ArrayList<TLGen_DcOption> filtered = new ArrayList<>();
+        for (TLGen_DcOption t : options) {
             if (t.id == dcId) filtered.add(t);
         }
         if (filtered.isEmpty()) return null;
@@ -304,11 +304,11 @@ public class VeyraAntiDelete {
         } catch (Throwable ignored) {}
     }
 
-    public static boolean isChatDeleted(long dialogId, TLRPC.User user) {
+    public static boolean isChatDeleted(long dialogId, TLGen_User user) {
         return isChatDeleted(org.telegram.messenger.UserConfig.selectedAccount, dialogId, user);
     }
 
-    public static boolean isChatDeleted(int account, long dialogId, TLRPC.User user) {
+    public static boolean isChatDeleted(int account, long dialogId, TLGen_User user) {
         if (VeyraProtection.isProtected(account, dialogId, user != null ? user.id : 0)) {
             return false;
         }

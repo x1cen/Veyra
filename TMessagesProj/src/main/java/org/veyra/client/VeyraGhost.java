@@ -6,8 +6,7 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.ConnectionsManager;
-import org.telegram.tgnet.TLRPC;
-import org.telegram.tgnet.tl.TL_account;
+import org.telegram.tlgen.*;
 
 // Veyra: Ghost Mode state and decision rules.
 // Safety rules enforced here (not in the UI), so a wrong combination of switches cannot hurt the account:
@@ -134,7 +133,7 @@ public class VeyraGhost {
             if (!UserConfig.getInstance(a).isClientActivated()) {
                 continue;
             }
-            TL_account.updateStatus req = new TL_account.updateStatus();
+            TLMethod_account_updateStatus req = new TLMethod_account_updateStatus();
             req.offline = true;
             ConnectionsManager.getInstance(a).sendRequest(req, null);
         }
@@ -208,28 +207,28 @@ public class VeyraGhost {
             return;
         }
         org.telegram.messenger.MessagesController mc = org.telegram.messenger.MessagesController.getInstance(account);
-        org.telegram.tgnet.TLObject req;
+        org.telegram.tgnet.TLMethod<?> req;
         if (threadId != 0) {
-            TLRPC.TL_messages_readDiscussion r = new TLRPC.TL_messages_readDiscussion();
+            TLMethod_messages_readDiscussion r = new TLMethod_messages_readDiscussion();
             r.peer = mc.getInputPeer(dialogId);
             r.msg_id = (int) threadId;
             r.read_max_id = mid;
             req = r;
         } else if (dialogId < 0 && org.telegram.messenger.ChatObject.isChannel(mc.getChat(-dialogId))) {
-            TLRPC.TL_channels_readHistory r = new TLRPC.TL_channels_readHistory();
+            TLMethod_channels_readHistory r = new TLMethod_channels_readHistory();
             r.channel = mc.getInputChannel(-dialogId);
             r.max_id = mid;
             req = r;
         } else {
-            TLRPC.TL_messages_readHistory r = new TLRPC.TL_messages_readHistory();
+            TLMethod_messages_readHistory r = new TLMethod_messages_readHistory();
             r.peer = mc.getInputPeer(dialogId);
             r.max_id = mid;
             req = r;
         }
         explicitRequests.add(req);
         ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
-            if (error == null && response instanceof TLRPC.TL_messages_affectedMessages) {
-                TLRPC.TL_messages_affectedMessages res = (TLRPC.TL_messages_affectedMessages) response;
+            if (error == null && response instanceof TLGen_messages_AffectedMessages) {
+                TLGen_messages_AffectedMessages res = (TLGen_messages_AffectedMessages) response;
                 mc.processNewDifferenceParams(-1, res.pts, -1, res.pts_count);
             }
         });
@@ -260,25 +259,25 @@ public class VeyraGhost {
     }
 
     // action == null means plain typing (also used for secret chats, which have no action types).
-    public static boolean shouldHideTypingAction(TLRPC.SendMessageAction action) {
+    public static boolean shouldHideTypingAction(TLGen_SendMessageAction action) {
         if (!ghostMode || !hideTyping) {
             return false;
         }
-        if (action instanceof TLRPC.TL_sendMessageCancelAction
-                || action instanceof TLRPC.TL_sendMessageStopDraftAction
-                || action instanceof TLRPC.TL_sendMessageEmojiInteraction
-                || action instanceof TLRPC.TL_sendMessageEmojiInteractionSeen
-                || action instanceof TLRPC.TL_sendMessageHistoryImportAction) {
+        if (action instanceof TLGen_SendMessageAction_sendMessageCancelAction
+                || action instanceof TLGen_SendMessageAction_sendMessageStopDraftAction
+                || action instanceof TLGen_SendMessageAction_sendMessageEmojiInteraction
+                || action instanceof TLGen_SendMessageAction_sendMessageEmojiInteractionSeen
+                || action instanceof TLGen_SendMessageAction_sendMessageHistoryImportAction) {
             return false;
         }
-        if (action instanceof TLRPC.TL_sendMessageRecordAudioAction || action instanceof TLRPC.TL_sendMessageUploadAudioAction) {
+        if (action instanceof TLGen_SendMessageAction_sendMessageRecordAudioAction || action instanceof TLGen_SendMessageAction_sendMessageUploadAudioAction) {
             return hideTypingVoice;
         }
-        if (action instanceof TLRPC.TL_sendMessageRecordVideoAction || action instanceof TLRPC.TL_sendMessageUploadVideoAction
-                || action instanceof TLRPC.TL_sendMessageRecordRoundAction || action instanceof TLRPC.TL_sendMessageUploadRoundAction) {
+        if (action instanceof TLGen_SendMessageAction_sendMessageRecordVideoAction || action instanceof TLGen_SendMessageAction_sendMessageUploadVideoAction
+                || action instanceof TLGen_SendMessageAction_sendMessageRecordRoundAction || action instanceof TLGen_SendMessageAction_sendMessageUploadRoundAction) {
             return hideTypingVideo;
         }
-        if (action instanceof TLRPC.TL_sendMessageUploadDocumentAction || action instanceof TLRPC.TL_sendMessageUploadPhotoAction) {
+        if (action instanceof TLGen_SendMessageAction_sendMessageUploadDocumentAction || action instanceof TLGen_SendMessageAction_sendMessageUploadPhotoAction) {
             return hideTypingFiles;
         }
         return hideTypingText;

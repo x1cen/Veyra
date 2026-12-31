@@ -17,6 +17,7 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import androidx.collection.LongSparseArray;
 
 import android.text.TextUtils;
@@ -916,7 +917,7 @@ public final class VeyraDatabase {
                 for (int a = 0; a < deletedByDialog.size(); a++) {
                     long did = deletedByDialog.keyAt(a);
                     if (did < 0) {
-                        TLRPC.Chat chat = VeyraScope.findChat(account, -did);
+                        TLGen_Chat chat = VeyraScope.findChat(account, -did);
                         if (chat != null && org.telegram.messenger.ChatObject.isChannel(chat)) {
                             resolvedChannelIds.put(did, chat.id);
                         }
@@ -1079,7 +1080,7 @@ public final class VeyraDatabase {
                 }
                 vDb.deleteMessages(did, mids);
                 if (did < 0) {
-                    TLRPC.Chat chat = VeyraScope.findChat(account, -did);
+                    TLGen_Chat chat = VeyraScope.findChat(account, -did);
                     if (chat != null && org.telegram.messenger.ChatObject.isChannel(chat)) {
                         resolvedChannelIds.put(did, chat.id);
                     }

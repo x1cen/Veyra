@@ -24,6 +24,7 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -122,7 +123,7 @@ public final class VeyraDeletedAccounts {
         }
     }
 
-    private static Identity of(TLRPC.User user) {
+    private static Identity of(TLGen_User user) {
         if (user == null || !user.deleted) {
             return null;
         }
@@ -133,19 +134,19 @@ public final class VeyraDeletedAccounts {
     // ---- hooks that show the remembered identity ----
 
     // Hook: UserObject.getUserName / getFirstName. Null keeps Telegram's "Deleted Account".
-    public static String nameOf(TLRPC.User user) {
+    public static String nameOf(TLGen_User user) {
         Identity id = of(user);
         return id != null && !TextUtils.isEmpty(id.name) ? id.name : null;
     }
 
     // Hook: UserObject.getPublicUsername and the username row of the profile.
-    public static String usernameOf(TLRPC.User user) {
+    public static String usernameOf(TLGen_User user) {
         Identity id = of(user);
         return id != null && !TextUtils.isEmpty(id.username) ? id.username : null;
     }
 
     // Hook: ImageLocation.getForUser. The saved photo, for the small and big avatar.
-    public static ImageLocation avatarLocation(TLRPC.User user, int type) {
+    public static ImageLocation avatarLocation(TLGen_User user, int type) {
         if (type != ImageLocation.TYPE_SMALL && type != ImageLocation.TYPE_BIG) {
             return null;
         }
@@ -173,7 +174,7 @@ public final class VeyraDeletedAccounts {
         return false;
     }
 
-    public static boolean isDeletedAccount(TLRPC.User user) {
+    public static boolean isDeletedAccount(TLGen_User user) {
         return user != null && user.deleted && !user.self;
     }
 
@@ -203,7 +204,7 @@ public final class VeyraDeletedAccounts {
     }
 
     // Hook: ProfileActivity, the name's second right icon (null when the account isn't deleted).
-    public static Drawable profileIcon(TLRPC.User user, int color) {
+    public static Drawable profileIcon(TLGen_User user, int color) {
         if (!isDeletedAccount(user)) {
             return null;
         }
@@ -219,7 +220,7 @@ public final class VeyraDeletedAccounts {
 
     // Called from VeyraActionLog.onUserObject (MessagesController.putUser) when a user arrives deleted.
     // `previous` is the object Telegram still holds, i.e. the account as it was before deletion.
-    static void onUserDeleted(int account, TLRPC.User deleted, TLRPC.User previous, String fallbackName, String fallbackUsername) {
+    static void onUserDeleted(int account, TLGen_User deleted, TLGen_User previous, String fallbackName, String fallbackUsername) {
         if (deleted == null || VeyraProtection.isProtectedUser(account, deleted.id)) {
             return;
         }

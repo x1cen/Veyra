@@ -37,6 +37,7 @@ import org.telegram.ui.Components.RecyclerListView;
 
 import java.util.ArrayList;
 import java.util.List;
+import org.telegram.tlgen.*;
 
 // Veyra: shared base for all categorized Veyra Settings sub-screens
 // (Chat List, Composing, Media, Privacy, About, etc). Subclasses only
@@ -299,7 +300,7 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                             avatar.setInfo(row.dialogId, row.title, null);
                             imageView.setForUserOrChat(null, avatar);
                         }
-                        boolean forum = row.chatObject instanceof org.telegram.tgnet.TLRPC.Chat && ((org.telegram.tgnet.TLRPC.Chat) row.chatObject).forum;
+                        boolean forum = row.chatObject instanceof TLGen_Chat && ((TLGen_Chat) row.chatObject).forum;
                         imageView.setRoundRadius(AndroidUtilities.dp(forum ? 12 : 19));
                         userCell.setTextAndValue(row.title, row.subtitle, !isBottom);
                         userCell.setEnabled(row.isEnabled(), null);

@@ -17,6 +17,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Components.BulletinFactory;
 
@@ -562,7 +563,7 @@ public final class VeyraDevCommands {
             if (msg.isOut() || msg.isOutOwner()) {
                 continue;
             }
-            if (msg.messageOwner.from_id instanceof TLRPC.TL_peerUser && msg.messageOwner.from_id.user_id == selfId) {
+            if (msg.messageOwner.from_id instanceof TLGen_Peer_peerUser && msg.messageOwner.from_id.user_id == selfId) {
                 continue;
             }
             if (incoming == null) {
@@ -786,7 +787,7 @@ public final class VeyraDevCommands {
             if (mc.blockePeers.indexOfKey(dialogId) >= 0) {
                 return "This user is blocked";
             }
-            TLRPC.User user = mc.getUser(dialogId);
+            TLGen_User user = mc.getUser(dialogId);
             if (user != null && UserObject.isDeleted(user)) {
                 return "This account is deleted";
             }
@@ -794,7 +795,7 @@ public final class VeyraDevCommands {
             if (VeyraRemovedChats.isKept(account, dialogId)) {
                 return "You are no longer in this chat";
             }
-            TLRPC.Chat chat = mc.getChat(-dialogId);
+            TLGen_Chat chat = mc.getChat(-dialogId);
             if (chat == null || ChatObject.isNotInChat(chat) || !ChatObject.canSendMessages(chat)) {
                 return "Cannot send messages in this chat";
             }

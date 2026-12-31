@@ -13,6 +13,7 @@ import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.Components.URLSpanReplacement;
 
 import java.util.ArrayList;
@@ -90,19 +91,19 @@ public final class VeyraLinkPreview {
 
     /** Thread-safe small LRU cache for resolved TL_webPage previews (never caches empty/pending). */
     public static final class Cache {
-        private final LinkedHashMap<String, TLRPC.WebPage> map = new LinkedHashMap<String, TLRPC.WebPage>(16, 0.75f, true) {
+        private final LinkedHashMap<String, TLGen_WebPage> map = new LinkedHashMap<String, TLGen_WebPage>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<String, TLRPC.WebPage> eldest) {
+            protected boolean removeEldestEntry(Map.Entry<String, TLGen_WebPage> eldest) {
                 return size() > MAX_CACHE_ENTRIES;
             }
         };
 
-        public synchronized TLRPC.WebPage get(String key) {
+        public synchronized TLGen_WebPage get(String key) {
             return key == null ? null : map.get(key);
         }
 
-        public synchronized void put(String key, TLRPC.WebPage webpage) {
-            if (key != null && webpage instanceof TLRPC.TL_webPage) {
+        public synchronized void put(String key, TLGen_WebPage webpage) {
+            if (key != null && webpage instanceof TLGen_WebPage_webPage) {
                 map.put(key, webpage);
             }
         }
@@ -264,7 +265,7 @@ public final class VeyraLinkPreview {
      * Builds a pending webpage for an outgoing secret-chat message when the user sent it before
      * the live preview request returned (and Secret Chat Link Previews is enabled).
      */
-    public static TLRPC.WebPage pendingSecretWebPage(int account, String message, ArrayList<TLRPC.MessageEntity> entities) {
+    public static TLGen_WebPage pendingSecretWebPage(int account, String message, ArrayList<TLRPC.MessageEntity> entities) {
         if (MessagesController.getInstance(account).secretWebpagePreview != 1) {
             return null;
         }
@@ -347,7 +348,7 @@ public final class VeyraLinkPreview {
         return "https://" + targetHost + rest;
     }
 
-    /** Joins extracted URLs for TL_account.getWebPagePreview, applying Link Preview Fixer to each URL. */
+    /** Joins extracted URLs for TLMethod_messages_getWebPagePreview, applying Link Preview Fixer to each URL. */
     public static String rewriteUrlsForPreview(ArrayList<CharSequence> urls) {
         if (urls == null || urls.isEmpty()) {
             return "";
@@ -470,7 +471,7 @@ public final class VeyraLinkPreview {
      */
     public static void loadMissingTopicWebPageMessages(SQLiteDatabase database, long selfUserId, long dialogId,
                                                        ArrayList<Integer> allMids, HashSet<Integer> foundMids,
-                                                       TLRPC.WebPage webPage, ArrayList<TLRPC.Message> outMessages) {
+                                                       TLGen_WebPage webPage, ArrayList<TLRPC.Message> outMessages) {
         if (database == null || allMids == null || allMids.isEmpty() || webPage == null || outMessages == null) {
             return;
         }

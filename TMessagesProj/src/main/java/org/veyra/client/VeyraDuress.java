@@ -16,7 +16,7 @@ import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
@@ -126,7 +126,7 @@ public final class VeyraDuress {
             for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
                 if (!UserConfig.getInstance(a).isClientActivated()) continue;
                 try {
-                    ConnectionsManager.getInstance(a).sendRequest(new TLRPC.TL_auth_logOut(), (response, error) -> latch.countDown());
+                    ConnectionsManager.getInstance(a).sendRequest(new TLMethod_auth_logOut(), (response, error) -> latch.countDown());
                 } catch (Throwable t) {
                     latch.countDown();
                 }

@@ -9,6 +9,7 @@ import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -623,7 +624,7 @@ public class VeyraScope {
         try {
             MessagesController mc = MessagesController.getInstance(account);
             ArrayList<MessagesController.DialogFilter> filters = mc.dialogFilters;
-            TLRPC.Dialog d = mc.dialogs_dict.get(dialogId);
+            TLGen_Dialog d = mc.dialogs_dict.get(dialogId);
             if (filters == null || d == null) {
                 return null;
             }
@@ -711,9 +712,9 @@ public class VeyraScope {
 
     // ---- lookups ----
 
-    public static TLRPC.User findUser(int account, long userId) {
+    public static TLGen_User findUser(int account, long userId) {
         if (userId == 0) return null;
-        TLRPC.User user = null;
+        TLGen_User user = null;
         try {
             user = MessagesController.getInstance(account).getUser(userId);
         } catch (Throwable ignored) {}
@@ -732,10 +733,10 @@ public class VeyraScope {
         return user;
     }
 
-    public static TLRPC.Chat findChat(int account, long chatId) {
+    public static TLGen_Chat findChat(int account, long chatId) {
         if (chatId == 0) return null;
         if (chatId < 0) chatId = -chatId;
-        TLRPC.Chat chat = null;
+        TLGen_Chat chat = null;
         try {
             chat = MessagesController.getInstance(account).getChat(chatId);
         } catch (Throwable ignored) {}
@@ -755,7 +756,7 @@ public class VeyraScope {
     }
 
     // The other person of a private or secret chat, or null.
-    private static TLRPC.User peerUser(int account, long dialogId) {
+    private static TLGen_User peerUser(int account, long dialogId) {
         if (DialogObject.isEncryptedDialog(dialogId)) {
             try {
                 TLRPC.EncryptedChat enc = MessagesController.getInstance(account).getEncryptedChat(DialogObject.getEncryptedChatId(dialogId));
@@ -767,7 +768,7 @@ public class VeyraScope {
         return dialogId > 0 ? findUser(account, dialogId) : null;
     }
 
-    private static boolean isContact(int account, TLRPC.User user) {
+    private static boolean isContact(int account, TLGen_User user) {
         if (user.contact || user.mutual_contact) {
             return true;
         }
@@ -780,7 +781,7 @@ public class VeyraScope {
 
     // True for a private or secret chat with someone in your contacts (or Saved Messages).
     public static boolean isContactChat(int account, long dialogId) {
-        TLRPC.User user = peerUser(account, dialogId);
+        TLGen_User user = peerUser(account, dialogId);
         return user != null && !user.bot && isContact(account, user);
     }
 
@@ -795,7 +796,7 @@ public class VeyraScope {
         }
         try {
             if (dialogId > 0 || DialogObject.isEncryptedDialog(dialogId)) {
-                TLRPC.User user = peerUser(account, dialogId);
+                TLGen_User user = peerUser(account, dialogId);
                 if (user != null && user.bot) {
                     return on(s, OPT_BOTS);
                 }
@@ -812,7 +813,7 @@ public class VeyraScope {
                 }
                 return isContact(account, user) ? contacts : others;
             }
-            TLRPC.Chat chat = findChat(account, -dialogId);
+            TLGen_Chat chat = findChat(account, -dialogId);
             if (chat == null) {
                 return unknownDefault;
             }
@@ -925,13 +926,13 @@ public class VeyraScope {
         }
         try {
             if (dialogId > 0) {
-                TLRPC.User user = findUser(account, dialogId);
+                TLGen_User user = findUser(account, dialogId);
                 if (user != null) {
                     return user.bot ? PEER_BOT : PEER_PRIVATE;
                 }
                 return -1;
             }
-            TLRPC.Chat chat = findChat(account, -dialogId);
+            TLGen_Chat chat = findChat(account, -dialogId);
             if (chat == null) {
                 return -1;
             }
@@ -1028,7 +1029,7 @@ public class VeyraScope {
 
     // Hook: a chat object arrived (MessagesController.putChat). Remembers its member count and
     // moves per-chat settings from a basic group to the supergroup it was upgraded to.
-    public static void onChatUpdated(int account, TLRPC.Chat chat) {
+    public static void onChatUpdated(int account, TLGen_Chat chat) {
         if (chat == null) {
             return;
         }
@@ -1041,7 +1042,7 @@ public class VeyraScope {
     }
 
     // Hook: full chat info arrived (the member count of supergroups lives there).
-    public static void onChatFullUpdated(long chatId, TLRPC.ChatFull full) {
+    public static void onChatFullUpdated(long chatId, TLGen_ChatFull full) {
         if (full != null && full.participants_count > 0) {
             rememberMemberCount(chatId, full.participants_count);
         }
@@ -1078,7 +1079,7 @@ public class VeyraScope {
             return SIZE_UNKNOWN;
         }
         try {
-            TLRPC.Chat chat = findChat(account, -dialogId);
+            TLGen_Chat chat = findChat(account, -dialogId);
             if (chat == null) {
                 return SIZE_UNKNOWN;
             }
@@ -1087,7 +1088,7 @@ public class VeyraScope {
             }
             int count = chat.participants_count;
             if (count <= 0) {
-                TLRPC.ChatFull full = MessagesController.getInstance(account).getChatFull(-dialogId);
+                TLGen_ChatFull full = MessagesController.getInstance(account).getChatFull(-dialogId);
                 if (full != null) {
                     count = full.participants_count;
                 }
@@ -1130,7 +1131,7 @@ public class VeyraScope {
             return false;
         }
         State s = state(account);
-        TLRPC.User sender = null;
+        TLGen_User sender = null;
         boolean senderLoaded = false;
         if (fromId > 0 && supportsSenderRules()) {
             Boolean rule = s.senders.get(fromId);

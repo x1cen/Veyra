@@ -15,6 +15,7 @@ import org.telegram.messenger.SecretChatHelper;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.util.ArrayList;
 
@@ -24,7 +25,7 @@ public final class VeyraSecretChatRequests {
 
     public static final class Request {
         public TLRPC.EncryptedChat chat;
-        public TLRPC.User user;
+        public TLGen_User user;
         public int date;
     }
 
@@ -84,7 +85,7 @@ public final class VeyraSecretChatRequests {
                 MessagesController.getInstance(account).putEncryptedChat(discarded, false);
                 NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.encryptedChatUpdated, discarded);
             } else {
-                TLRPC.User user = MessagesController.getInstance(account).getUser(chat.user_id);
+                TLGen_User user = MessagesController.getInstance(account).getUser(chat.user_id);
                 getInstance(account).add(chat, user, chat.date);
             }
         });
@@ -115,7 +116,7 @@ public final class VeyraSecretChatRequests {
         return !requests.isEmpty();
     }
 
-    public void add(TLRPC.EncryptedChat chat, TLRPC.User user, int date) {
+    public void add(TLRPC.EncryptedChat chat, TLGen_User user, int date) {
         if (chat == null) {
             return;
         }
@@ -201,7 +202,7 @@ public final class VeyraSecretChatRequests {
                 long userId = data.readInt64(true);
                 r.chat = TLRPC.EncryptedChat.TLdeserialize(data, data.readInt32(true), true);
                 if (data.readBool(true)) {
-                    r.user = TLRPC.User.TLdeserialize(data, data.readInt32(true), true);
+                    r.user = TLGen_User.TLdeserialize(data, data.readInt32(true), true);
                 }
                 if (r.chat != null) {
                     r.chat.user_id = userId;

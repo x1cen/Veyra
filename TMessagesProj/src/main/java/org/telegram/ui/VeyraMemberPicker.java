@@ -28,6 +28,7 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
@@ -63,8 +64,8 @@ public final class VeyraMemberPicker {
 
     private static final class Person {
         long id;
-        TLRPC.User user;
-        TLRPC.User placeholder; // for people Telegram doesn't know: the cell draws their initials
+        TLGen_User user;
+        TLGen_User placeholder; // for people Telegram doesn't know: the cell draws their initials
         String name;
         int events;
         String search;
@@ -74,10 +75,10 @@ public final class VeyraMemberPicker {
     public static void show(BaseFragment fragment, long chatId, Set<Long> selected, Map<Long, int[]> logPeople, Map<Long, String> logNames, Callback callback) {
         int account = fragment.getCurrentAccount();
         MessagesController mc = MessagesController.getInstance(account);
-        TLRPC.Chat chat = chatId != 0 ? mc.getChat(chatId) : null;
-        TLRPC.ChatFull full = chatId != 0 ? mc.getChatFull(chatId) : null;
+        TLGen_Chat chat = chatId != 0 ? mc.getChat(chatId) : null;
+        TLGen_ChatFull full = chatId != 0 ? mc.getChatFull(chatId) : null;
         boolean hidden = chat != null && full != null && full.participants_hidden && !ChatObject.hasAdminRights(chat);
-        boolean gone = chat == null || ChatObject.isNotInChat(chat) || chat instanceof TLRPC.TL_chatForbidden || chat instanceof TLRPC.TL_channelForbidden;
+        boolean gone = chat == null || ChatObject.isNotInChat(chat) || chat instanceof TLGen_Chat_chatForbidden || chat instanceof TLGen_Chat_channelForbidden;
         if (chatId != 0 && (hidden || gone)) {
             askForIds(fragment, hidden ? "This group hides its members. Enter the user ID of the person to show; separate several with commas."
                     : "Telegram can't list this group's members. Enter the user ID of the person to show; separate several with commas.", selected, callback);
@@ -141,7 +142,7 @@ public final class VeyraMemberPicker {
 
     private static final class Sheet extends BottomSheet {
         private final BaseFragment fragment;
-        private final TLRPC.Chat chat;
+        private final TLGen_Chat chat;
         private final boolean canQuery;
         private final LinkedHashSet<Long> picked = new LinkedHashSet<>();
         private final LinkedHashMap<Long, Person> people = new LinkedHashMap<>();
@@ -154,7 +155,7 @@ public final class VeyraMemberPicker {
         private int searchRequest;
         private Runnable searchRunnable;
 
-        Sheet(BaseFragment fragment, TLRPC.Chat chat, TLRPC.ChatFull full, boolean canQuery, boolean hidden, Set<Long> selected,
+        Sheet(BaseFragment fragment, TLGen_Chat chat, TLGen_ChatFull full, boolean canQuery, boolean hidden, Set<Long> selected,
               Map<Long, int[]> logPeople, Map<Long, String> logNames, Callback callback) {
             super(fragment.getParentActivity(), true, fragment.getResourceProvider());
             this.fragment = fragment;
@@ -388,12 +389,12 @@ public final class VeyraMemberPicker {
                 return;
             }
             int account = fragment.getCurrentAccount();
-            TLRPC.TL_channels_getParticipants req = new TLRPC.TL_channels_getParticipants();
+            TLMethod_channels_getParticipants req = new TLMethod_channels_getParticipants();
             req.channel = MessagesController.getInputChannel(chat);
             if (q == null) {
-                req.filter = new TLRPC.TL_channelParticipantsRecent();
+                req.filter = new TLGen_ChannelParticipantsFilter_channelParticipantsRecent();
             } else {
-                TLRPC.TL_channelParticipantsSearch search = new TLRPC.TL_channelParticipantsSearch();
+                TLGen_ChannelParticipantsFilter_channelParticipantsSearch search = new TLGen_ChannelParticipantsFilter_channelParticipantsSearch();
                 search.q = q;
                 req.filter = search;
             }
@@ -401,10 +402,10 @@ public final class VeyraMemberPicker {
             req.limit = 200;
             final int requestId = ++searchRequest;
             ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
-                if (!(response instanceof TLRPC.TL_channels_channelParticipants) || !isShowing()) {
+                if (!(response instanceof TLGen_channels_ChannelParticipants_channelParticipants) || !isShowing()) {
                     return;
                 }
-                TLRPC.TL_channels_channelParticipants res = (TLRPC.TL_channels_channelParticipants) response;
+                TLGen_channels_ChannelParticipants_channelParticipants res = (TLGen_channels_ChannelParticipants_channelParticipants) response;
                 MessagesController mc = MessagesController.getInstance(account);
                 mc.putUsers(res.users, false);
                 mc.putChats(res.chats, false);
@@ -480,7 +481,7 @@ public final class VeyraMemberPicker {
                 GroupCreateUserCell cell = (GroupCreateUserCell) holder.itemView;
                 String status = p.events > 0 ? (p.events == 1 ? "1 event" : p.events + " events") : p.user == null ? "ID " + p.id : null;
                 if (p.user == null && p.placeholder == null) {
-                    p.placeholder = new TLRPC.TL_user();
+                    p.placeholder = new TLGen_User_user();
                     p.placeholder.id = p.id;
                     p.placeholder.first_name = p.name;
                 }

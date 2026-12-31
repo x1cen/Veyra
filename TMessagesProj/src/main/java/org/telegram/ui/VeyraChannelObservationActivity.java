@@ -16,7 +16,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -94,12 +94,12 @@ public class VeyraChannelObservationActivity extends BaseFragment {
         this.onChanged = onChanged;
     }
 
-    private TLRPC.Chat chat() {
+    private TLGen_Chat chat() {
         return getMessagesController().getChat(chatId);
     }
 
     private String title() {
-        TLRPC.Chat chat = chat();
+        TLGen_Chat chat = chat();
         return chat != null ? chat.title : "Channel";
     }
 
@@ -217,8 +217,8 @@ public class VeyraChannelObservationActivity extends BaseFragment {
     }
 
     private void updateCard() {
-        TLRPC.Chat chat = chat();
-        TLRPC.ChatFull full = getMessagesController().getChatFull(chatId);
+        TLGen_Chat chat = chat();
+        TLGen_ChatFull full = getMessagesController().getChatFull(chatId);
         int subscribers = full != null && full.participants_count > 0 ? full.participants_count : chat != null ? chat.participants_count : 0;
         headerCard.setChat(currentAccount, chat, chatId, title(), subscribers);
         VeyraChannelStats.Result r = result;
