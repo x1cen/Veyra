@@ -637,45 +637,59 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         int C_RED = VeyraActionLogActivity.COLOR_RED, C_ORANGE = VeyraActionLogActivity.COLOR_ORANGE, C_BLUE = VeyraActionLogActivity.COLOR_BLUE,
                 C_GREEN = VeyraActionLogActivity.COLOR_GREEN, C_PURPLE = VeyraActionLogActivity.COLOR_PURPLE, C_TEAL = VeyraActionLogActivity.COLOR_TEAL;
         addHighlights(context, ms, shown, deleted, deletedMine, edited, reactionsAdded, joined, left, removed);
-        VeyraStatsViews.KpiGrid kpis = new VeyraStatsViews.KpiGrid(context);
+
+        boolean hasMessagesTab = deleted + edited > 0;
+        boolean hasReactionsTab = reactionsAdded + reactionsRemoved > 0;
+        boolean hasActivityTab = joined + left + removed + titles + photos + pins > 0;
+
+        VeyraStatsViews.KpiGrid overview = new VeyraStatsViews.KpiGrid(context);
         if (filterPeople.isEmpty()) {
-            kpis.add(String.valueOf(storedTotal), "Messages", "Stored on this device" + (storedTotal > 0 ? "\nOthers " + (storedTotal - storedMine) + "  ·  yours " + storedMine : ""), C_BLUE);
+            overview.add(String.valueOf(storedTotal), "Messages", "Stored on this device" + (storedTotal > 0 ? "\nOthers " + (storedTotal - storedMine) + "  ·  yours " + storedMine : ""), C_BLUE);
             if (storedTotal > 0) {
-                kpis.add(String.valueOf(ms.activeDays), "Active days", String.format(java.util.Locale.US, "%.1f", storedTotal / (float) Math.max(1, ms.activeDays)) + " messages per active day", C_TEAL);
+                overview.add(String.valueOf(ms.activeDays), "Active days", String.format(java.util.Locale.US, "%.1f", storedTotal / (float) Math.max(1, ms.activeDays)) + " messages per active day", C_TEAL);
                 int[] all24 = new int[24];
                 for (int h = 0; h < 24; h++) all24[h] = ms.byHourOthers[h] + ms.byHourMine[h];
                 int peak = peak(all24);
-                kpis.add(peak >= 0 ? hour(peak) : "—", "Busiest hour", peak >= 0 ? all24[peak] + " messages in that hour" : null, C_ORANGE);
+                overview.add(peak >= 0 ? hour(peak) : "—", "Busiest hour", peak >= 0 ? all24[peak] + " messages in that hour" : null, C_ORANGE);
+                int[] dow = new int[7];
+                for (int d = 0; d < 7; d++) for (int h = 0; h < 24; h++) dow[d] += ms.heat[d][h];
+                int pd = peak(dow);
+                if (pd >= 0) {
+                    overview.add(VeyraActionLogActivity.dayNames(false)[pd], "Busiest weekday", dow[pd] + " messages  ·  " + percent(dow[pd], storedTotal) + " of all", C_ORANGE);
+                }
+                int night = 0;
+                for (int h = 0; h < 6; h++) night += ms.byHourOthers[h] + ms.byHourMine[h];
+                overview.add(percent(night, storedTotal), "At night", night + " messages between 00:00 and 06:00", C_PURPLE);
+                overview.add(percent(storedMine, storedTotal), "Your share", storedMine + " of " + storedTotal + " messages are yours", C_GREEN);
             }
         }
-        kpis.add(String.valueOf(events), "Events", first > 0 ? "Since " + VeyraActionLogActivity.fullDate(first) : "Nothing logged", C_TEAL);
-        kpis.add(String.valueOf(deleted), "Deleted", deletedMine > 0 ? "Yours " + deletedMine : "Messages deleted in the group", C_RED);
-        kpis.add(String.valueOf(edited), "Edited", storedTotal > 0 && filterPeople.isEmpty() ? percent(edited, storedTotal) + " of stored messages" : "Before / after kept", C_ORANGE);
-        kpis.add(String.valueOf(reactionsAdded), "Reactions", reactionsRemoved > 0 ? reactionsRemoved + " taken back" : "None taken back", C_PURPLE);
-        kpis.add(String.valueOf(joined), "Joined", "Joined or added", C_GREEN);
-        kpis.add(String.valueOf(left + removed), "Left", removed > 0 ? "Removed " + removed + "  ·  left " + left : "Left on their own", C_ORANGE);
-        int net = joined - left - removed;
-        kpis.add((net > 0 ? "+" : "") + net, "Member change", "Joined minus left and removed", net >= 0 ? C_GREEN : C_RED);
-        kpis.add(String.valueOf(titles + photos + pins), "Group changes", "Names " + titles + "  ·  photos " + photos + "  ·  pins " + pins, C_BLUE);
-        if (filterPeople.isEmpty() && storedTotal > 0) {
-            int[] dow = new int[7];
-            for (int d = 0; d < 7; d++) for (int h = 0; h < 24; h++) dow[d] += ms.heat[d][h];
-            int pd = peak(dow);
-            if (pd >= 0) {
-                kpis.add(VeyraActionLogActivity.dayNames(false)[pd], "Busiest weekday", dow[pd] + " messages  ·  " + percent(dow[pd], storedTotal) + " of all", C_ORANGE);
-            }
-            int night = 0;
-            for (int h = 0; h < 6; h++) night += ms.byHourOthers[h] + ms.byHourMine[h];
-            kpis.add(percent(night, storedTotal), "At night", night + " messages between 00:00 and 06:00", C_PURPLE);
-            kpis.add(percent(storedMine, storedTotal), "Your share", storedMine + " of " + storedTotal + " messages are yours", C_GREEN);
-        }
+        overview.add(String.valueOf(events), "Events", first > 0 ? "Since " + VeyraActionLogActivity.fullDate(first) : "Nothing logged", C_TEAL);
+        addGroupKpiSection(context, "Overview", null, overview);
+
+        VeyraStatsViews.KpiGrid messagesKpis = new VeyraStatsViews.KpiGrid(context);
+        Runnable openMsg = hasMessagesTab ? () -> switchToTab(VeyraGroupLog.GROUP_MESSAGES) : null;
+        messagesKpis.add(String.valueOf(deleted), "Deleted", deletedMine > 0 ? "Yours " + deletedMine : "Messages deleted in the group", C_RED, openMsg);
+        messagesKpis.add(String.valueOf(edited), "Edited", storedTotal > 0 && filterPeople.isEmpty() ? percent(edited, storedTotal) + " of stored messages" : "Before / after kept", C_ORANGE, openMsg);
+        messagesKpis.add(String.valueOf(reactionsAdded), "Reactions", reactionsRemoved > 0 ? reactionsRemoved + " taken back" : "None taken back", C_PURPLE,
+                hasReactionsTab ? () -> switchToTab(VeyraGroupLog.GROUP_REACTIONS) : null);
         if (deleted > 0 && filterPeople.isEmpty() && storedTotal > 0) {
             boolean kept = gid != 0 && VeyraUIConfig.isAntiDeleteInScope(currentAccount, gid);
             int denom = kept ? Math.max(storedTotal, deleted) : storedTotal + deleted;
-            kpis.add(percent(Math.min(deleted, denom), denom), "Deletion rate", "Deleted messages among messages seen", C_RED);
+            messagesKpis.add(percent(Math.min(deleted, denom), denom), "Deletion rate", "Deleted messages among messages seen", C_RED, openMsg);
         }
-        kpis.finish();
-        generalLayout.addView(kpis, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 12, 12, 0));
+        addGroupKpiSection(context, "Messages & Reactions", hasMessagesTab || hasReactionsTab ? "Tap a card to inspect" : null, messagesKpis);
+
+        VeyraStatsViews.KpiGrid memberKpis = new VeyraStatsViews.KpiGrid(context);
+        Runnable openAct = hasActivityTab ? () -> switchToTab(VeyraGroupLog.GROUP_ACTIVITY) : null;
+        memberKpis.add(String.valueOf(joined), "Joined", "Joined or added", C_GREEN, openAct);
+        memberKpis.add(String.valueOf(left + removed), "Left", removed > 0 ? "Removed " + removed + "  ·  left " + left : "Left on their own", C_ORANGE, openAct);
+        int net = joined - left - removed;
+        memberKpis.add((net > 0 ? "+" : "") + net, "Member change", "Joined minus left and removed", net >= 0 ? C_GREEN : C_RED, openAct);
+        memberKpis.add(String.valueOf(titles + photos + pins), "Group changes", "Names " + titles + "  ·  photos " + photos + "  ·  pins " + pins, C_BLUE, openAct);
+        addGroupKpiSection(context, "Members & Changes", null, memberKpis);
+
+        generalLayout.addView(VeyraStatsViews.sectionHeader(context, "Charts & Breakdown", null),
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 18, 20, 0));
 
         addCharts(context, shown, ms);
 
@@ -688,6 +702,24 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                 + "Deletions, edits and member changes are counted while the group is logged. Reactions are the ones Veyra recorded, "
                 + "also for Reaction History; in larger groups Telegram only names the newest reactors.");
         generalLayout.addView(note, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 16, 20, 0));
+    }
+
+    private void addGroupKpiSection(Context context, String title, String badge, VeyraStatsViews.KpiGrid grid) {
+        if (grid.isEmpty()) {
+            return;
+        }
+        generalLayout.addView(VeyraStatsViews.sectionHeader(context, title, badge),
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 16, 20, 0));
+        grid.finish();
+        generalLayout.addView(grid, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
+    }
+
+    private void switchToTab(int tab) {
+        currentTab = tab;
+        rebuild();
+        if (header != null) {
+            header.resetScroll(activePage());
+        }
     }
 
     private static String percent(int part, int total) {

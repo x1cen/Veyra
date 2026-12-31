@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.text.SpannableStringBuilder;
@@ -17,6 +18,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -24,6 +26,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.TypefaceSpan;
 
 import java.util.Calendar;
@@ -47,6 +50,117 @@ public final class VeyraStatsViews {
         bg.setCornerRadius(dp(radius));
         bg.setColor(color);
         return bg;
+    }
+
+    // Section header for grouping KPI tiles and charts cleanly.
+    public static LinearLayout sectionHeader(Context context, String title, String badge) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        boolean rtl = LocaleController.isRTL;
+
+        TextView titleView = new TextView(context);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader));
+        titleView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+        titleView.setText(title);
+
+        TextView badgeView = null;
+        if (!TextUtils.isEmpty(badge)) {
+            badgeView = new TextView(context);
+            badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+            badgeView.setTypeface(AndroidUtilities.bold());
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            badgeView.setTextColor(gray);
+            badgeView.setBackground(card(Theme.multAlpha(gray, 0.12f), 10));
+            badgeView.setPadding(dp(8), dp(2), dp(8), dp(2));
+            badgeView.setSingleLine(true);
+            badgeView.setText(badge);
+        }
+
+        if (rtl && badgeView != null) {
+            row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+            row.addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        } else {
+            row.addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+            if (badgeView != null) {
+                row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
+            }
+        }
+        return row;
+    }
+
+    // Tinted alert banner card with icon badge, explanation and optional pill action button.
+    public static LinearLayout alertBanner(Context context, int accent, int iconRes, String title, String subtitle,
+                                           String actionLabel, Runnable onAction) {
+        LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = card(Theme.multAlpha(accent, 0.10f), 14);
+        bg.setStroke(Math.max(1, dp(1)), Theme.multAlpha(accent, 0.24f));
+        card.setBackground(bg);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        boolean rtl = LocaleController.isRTL;
+        LinearLayout top = new LinearLayout(context);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView iconView = new ImageView(context);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setShape(GradientDrawable.OVAL);
+        iconBg.setColor(Theme.multAlpha(accent, 0.18f));
+        iconView.setBackground(iconBg);
+        iconView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        iconView.setPadding(dp(7), dp(7), dp(7), dp(7));
+        iconView.setImageResource(iconRes);
+        iconView.setColorFilter(accent, PorterDuff.Mode.SRC_IN);
+
+        LinearLayout texts = new LinearLayout(context);
+        texts.setOrientation(LinearLayout.VERTICAL);
+
+        TextView titleView = new TextView(context);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+        titleView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+        titleView.setText(title);
+        texts.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (!TextUtils.isEmpty(subtitle)) {
+            TextView subView = new TextView(context);
+            subView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            subView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            subView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+            subView.setLineSpacing(dp(1), 1f);
+            subView.setText(subtitle);
+            texts.addView(subView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+        }
+
+        if (rtl) {
+            top.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 12, 0));
+            top.addView(iconView, LayoutHelper.createLinear(34, 34));
+        } else {
+            top.addView(iconView, LayoutHelper.createLinear(34, 34, 0, 0, 12, 0));
+            top.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        }
+        card.addView(top, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (!TextUtils.isEmpty(actionLabel) && onAction != null) {
+            TextView btn = new TextView(context);
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            btn.setTypeface(AndroidUtilities.bold());
+            btn.setTextColor(0xFFFFFFFF);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(14), dp(7), dp(14), dp(7));
+            btn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(16), accent, Theme.multAlpha(0xFF000000, 0.16f)));
+            btn.setText(actionLabel);
+            btn.setOnClickListener(v -> onAction.run());
+            ScaleStateListAnimator.apply(btn, 0.03f, 1.3f);
+            card.addView(btn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
+                    rtl ? Gravity.RIGHT : Gravity.LEFT, rtl ? 0 : 46, 10, rtl ? 46 : 0, 0));
+        }
+        return card;
     }
 
     // A white rounded card with a title, an optional subtitle and a content view.
@@ -143,29 +257,46 @@ public final class VeyraStatsViews {
 
     // ---- KPI tiles ----
 
-    // Two tiles per row. Each: big value, label, small detail line.
+    // Two tiles per row. Each: big value, label, small detail line, optional click action.
     public static final class KpiGrid extends LinearLayout {
         private LinearLayout currentRow;
+        private int count;
 
         public KpiGrid(Context context) {
             super(context);
             setOrientation(VERTICAL);
         }
 
+        public boolean isEmpty() {
+            return count == 0;
+        }
+
         public void add(String value, String label, String detail, int accent) {
+            add(value, label, detail, accent, null);
+        }
+
+        public void add(String value, String label, String detail, int accent, Runnable onClick) {
+            count++;
             if (currentRow == null || currentRow.getChildCount() >= 2) {
                 currentRow = new LinearLayout(getContext());
                 currentRow.setOrientation(HORIZONTAL);
                 addView(currentRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, getChildCount() == 0 ? 0 : 10, 0, 0));
             }
             boolean first = currentRow.getChildCount() == 0;
+            int bgColor = Theme.getColor(Theme.key_windowBackgroundWhite);
             TextView tile = new TextView(getContext());
             tile.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             tile.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
             tile.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
             tile.setPadding(dp(14), dp(12), dp(14), dp(12));
             tile.setLineSpacing(dp(1), 1f);
-            tile.setBackground(card(Theme.getColor(Theme.key_windowBackgroundWhite), 14));
+            if (onClick != null) {
+                tile.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(14), bgColor, Theme.multAlpha(accent, 0.14f)));
+                tile.setOnClickListener(v -> onClick.run());
+                ScaleStateListAnimator.apply(tile, 0.02f, 1.2f);
+            } else {
+                tile.setBackground(card(bgColor, 14));
+            }
 
             SpannableStringBuilder sb = new SpannableStringBuilder(value);
             sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -176,6 +307,12 @@ public final class VeyraStatsViews {
             sb.append(label);
             sb.setSpan(new ForegroundColorSpan(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText)), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (onClick != null) {
+                int arrowStart = sb.length();
+                sb.append(LocaleController.isRTL ? " ‹" : " ›");
+                sb.setSpan(new ForegroundColorSpan(accent), arrowStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), arrowStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
             if (!TextUtils.isEmpty(detail)) {
                 sb.append('\n').append(detail);
             }
