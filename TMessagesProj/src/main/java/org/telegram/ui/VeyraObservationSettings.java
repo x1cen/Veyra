@@ -64,13 +64,9 @@ public final class VeyraObservationSettings {
     private String watchState() {
         int mask = VeyraActionWatch.getMask(account(), watchUserId);
         if (mask == 0) {
-            return "A notification for each new event";
+            return "Local notifications for chosen events";
         }
-        if ((mask & VeyraActionWatch.WATCH_ALL) == VeyraActionWatch.WATCH_ALL) {
-            return "On for every kind of event";
-        }
-        int n = Integer.bitCount(mask & VeyraActionWatch.WATCH_ALL);
-        return "On for " + n + (n == 1 ? " kind of event" : " kinds of events");
+        return VeyraActionWatch.summary(account(), watchUserId);
     }
 
     private ArrayList<VeyraSettingsRow> rows() {
@@ -88,7 +84,7 @@ public final class VeyraObservationSettings {
             rows.add(VeyraSettingsRow.info("These switches change only this chat. Every chat follows Chat Scopes in Veyra Settings."));
         }
         if (watchUserId > 0 && org.veyra.client.VeyraUIConfig.actionLogEnabled) {
-            rows.add(VeyraSettingsRow.header("Notifications"));
+            rows.add(VeyraSettingsRow.header("Watcher & Alerts"));
             rows.add(VeyraSettingsRow.toggle("Watch This Person", watchState(),
                     () -> VeyraActionWatch.isWatched(account, watchUserId),
                     value -> VeyraActionWatch.setWatched(account, watchUserId, value), true, () -> {
@@ -98,10 +94,9 @@ public final class VeyraObservationSettings {
                         refresh();
                     }));
             if (onWatchRules != null) {
-                rows.add(VeyraSettingsRow.detail("Notify Me About", this::watchKinds, true, onWatchRules)
-                        .enabledWhen(() -> VeyraActionWatch.isWatched(account, watchUserId)));
+                rows.add(VeyraSettingsRow.detail("Watcher Rules & Alerts", this::watchKinds, true, onWatchRules));
             }
-            rows.add(VeyraSettingsRow.info("A local notification for each new event of the kinds you pick."));
+            rows.add(VeyraSettingsRow.info("Choose presets, alert priority, cooldown, snooze, live typing and quiet hours."));
         }
         boolean keptRemoved = VeyraRemovedChats.isKept(account, dialogId);
         if (openDeleted != null || clearLog != null || keptRemoved) {
@@ -130,18 +125,24 @@ public final class VeyraObservationSettings {
     }
 
     private String watchKinds() {
-        int mask = VeyraActionWatch.getMask(account(), watchUserId);
-        if (mask == 0 || (mask & VeyraActionWatch.WATCH_ALL) == VeyraActionWatch.WATCH_ALL) {
-            return "Everything";
+        int account = account();
+        int mask = VeyraActionWatch.getMask(account, watchUserId);
+        if (mask == 0) {
+            return "Configure rules, presets & alert style";
         }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < VeyraActionWatch.CATEGORIES.length; i++) {
-            if ((mask & VeyraActionWatch.CATEGORIES[i]) != 0) {
-                if (sb.length() > 0) {
-                    sb.append(", ");
-                }
-                sb.append(VeyraActionWatch.CATEGORY_TITLES[i]);
-            }
+        String preset = VeyraActionWatch.presetName(mask);
+        StringBuilder sb = new StringBuilder(preset);
+        int mode = VeyraActionWatch.getAlertMode(account, watchUserId);
+        if (mode != VeyraActionWatch.ALERT_DEFAULT) {
+            sb.append(" · ").append(VeyraActionWatch.alertModeLabel(mode));
+        }
+        int cd = VeyraActionWatch.getCooldownSec(account, watchUserId);
+        if (cd > 0) {
+            sb.append(" · ").append(VeyraActionWatch.formatCooldown(cd));
+        }
+        String note = VeyraActionWatch.getNote(account, watchUserId);
+        if (!android.text.TextUtils.isEmpty(note)) {
+            sb.append(" · ").append(note);
         }
         return sb.toString();
     }

@@ -1697,6 +1697,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         }
         boolean pushOpened = false;
         long push_user_id = 0;
+        long veyra_obs_uid = 0; // Veyra: open Observation screen from Watcher notification
         long push_chat_id = 0;
         long[] push_story_dids = null;
         int push_story_id = -1;
@@ -3133,6 +3134,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         } else if (userId != 0) {
                             NotificationCenter.getInstance(intentAccount[0]).postNotificationName(NotificationCenter.closeChats);
                             push_user_id = userId;
+                        } else if (intent.getLongExtra("veyra_open_observation_uid", 0) != 0) {
+                            // Veyra: tap on a Watcher notification opens that person's Observation screen
+                            veyra_obs_uid = intent.getLongExtra("veyra_open_observation_uid", 0);
                         } else if (encId != 0) {
                             NotificationCenter.getInstance(intentAccount[0]).postNotificationName(NotificationCenter.closeChats);
                             push_enc_id = encId;
@@ -3183,6 +3187,12 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             } else if (push_story_dids != null) {
                 NotificationCenter.getInstance(intentAccount[0]).postNotificationName(NotificationCenter.closeChats);
                 openStories(push_story_dids, true);
+            } else if (veyra_obs_uid != 0 && VeyraActionLogActivity.isAvailable(intentAccount[0], veyra_obs_uid, false)) {
+                // Veyra: present Observation screen for the watched person
+                if (getActionBarLayout().presentFragment(new INavigationLayout.NavigationParams(new VeyraActionLogActivity(veyra_obs_uid)).setNoAnimation(true))) {
+                    pushOpened = true;
+                    LaunchActivity.dismissAllWeb();
+                }
             } else if (push_user_id != 0) {
                 if (audioCallUser || videoCallUser) {
                     if (needCallAlert) {

@@ -83,7 +83,7 @@ import java.util.List;
 // and time, and a body that fits the event (quoted message, before/after of an edit, old → new of a profile
 // field). Online/offline pairs are shown as one session. The period (calendar, VeyraPeriodSheet) limits the
 // timelines and General; search and calendar show once the tabs reach the action bar.
-public class VeyraActionLogActivity extends BaseFragment implements VeyraActionLog.Listener {
+public class VeyraActionLogActivity extends BaseFragment implements VeyraActionLog.Listener, VeyraActionWatch.Listener {
 
     private static final int MENU_OTHER = 1;
     private static final int MENU_SHARE = 2;
@@ -265,6 +265,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             return false;
         }
         VeyraActionLog.addListener(this);
+        VeyraActionWatch.addListener(this);
         reload();
         return super.onFragmentCreate();
     }
@@ -272,7 +273,22 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     @Override
     public void onFragmentDestroy() {
         VeyraActionLog.removeListener(this);
+        VeyraActionWatch.removeListener(this);
         super.onFragmentDestroy();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        VeyraActionWatch.clearAlertStack(currentAccount, userId);
+        updateWatchItems();
+    }
+
+    @Override
+    public void onWatchChanged(int account, long uid) {
+        if (account == -1 || (account == currentAccount && (uid == 0 || uid == userId))) {
+            updateWatchItems();
+        }
     }
 
     @Override
@@ -1106,12 +1122,35 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 reactions++;
             }
         }
-        String sig = name + "|" + (u != null ? u.hashCode() : 0) + "|" + shown.size() + "|" + deleted + "|" + edited + "|" + reactions;
+        int watchMask = VeyraUIConfig.actionLogEnabled ? VeyraActionWatch.getMask(currentAccount, userId) : 0;
+        boolean watchActive = watchMask != 0;
+        boolean watchPaused = watchActive && (VeyraActionWatch.isGloballyPaused() || VeyraActionWatch.isSnoozed(currentAccount, userId));
+        String watchNote = watchActive ? VeyraActionWatch.getNote(currentAccount, userId) : "";
+        String sig = name + "|" + (u != null ? u.hashCode() : 0) + "|" + shown.size() + "|" + deleted + "|" + edited + "|" + reactions
+                + "|" + watchMask + "|" + watchPaused + "|" + watchNote;
         if (sig.equals(lastCardSignature)) {
             return;
         }
         lastCardSignature = sig;
         card.setUser(currentAccount, userId, u, name);
+        if (VeyraUIConfig.actionLogEnabled) {
+            String watchLabel;
+            int dotColor;
+            if (!watchActive) {
+                watchLabel = "Watch";
+                dotColor = 0x99FFFFFF;
+            } else if (watchPaused) {
+                watchLabel = VeyraActionWatch.isGloballyPaused() ? "Watch · Paused" : "Watch · Snoozed";
+                dotColor = COLOR_ORANGE;
+            } else {
+                int rulesCount = Integer.bitCount(watchMask & VeyraActionWatch.WATCH_ALL_EXTENDED);
+                watchLabel = TextUtils.isEmpty(watchNote) ? ("Watching · " + rulesCount) : ("Watching · " + watchNote);
+                dotColor = COLOR_GREEN;
+            }
+            card.setWatchAction(watchLabel, dotColor, watchActive && !watchPaused, this::showWatchRules);
+        } else {
+            card.setWatchAction(null, 0, false, null);
+        }
         card.setStats(new String[]{String.valueOf(shown.size()), String.valueOf(deleted), String.valueOf(edited), String.valueOf(reactions)},
                 new String[]{"Events", "Deleted", "Edited", "Reactions"});
         if (header != null) {
@@ -1762,6 +1801,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         settingsPage.watchUserId = userId;
         settingsPage.onChanged = onChanged;
         settingsPage.onWatchRules = this::showWatchRules;
+        settingsPage.onWatchChanged = this::updateWatchItems;
         settingsPage.openDeleted = this::openDeletedMessages;
         settingsPage.clearLog = this::confirmClear;
         settingsPage.logInfo = "Clearing deletes this person's Action Log on this device; kept messages stay.";
@@ -1779,44 +1819,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (settingsPage != null) {
             settingsPage.refresh();
         }
+        updateCard();
     }
 
-    // Which of the person's events post a notification; all ticked when they aren't watched yet.
+    // Opens the rich Watcher configuration sheet (presets, rules, priority, cooldown, snooze, note).
     private void showWatchRules() {
-        Context context = getParentActivity();
-        if (context == null) {
-            return;
-        }
-        int current = VeyraActionWatch.getMask(currentAccount, userId);
-        final int start = current != 0 ? current : VeyraActionWatch.WATCH_ALL;
-        final int[] mask = {start};
-        LinearLayout list = new LinearLayout(context);
-        list.setOrientation(LinearLayout.VERTICAL);
-        for (int i = 0; i < VeyraActionWatch.CATEGORIES.length; i++) {
-            final int bit = VeyraActionWatch.CATEGORIES[i];
-            org.telegram.ui.Cells.CheckBoxCell cell = new org.telegram.ui.Cells.CheckBoxCell(context, 1);
-            cell.setBackground(Theme.getSelectorDrawable(false));
-            cell.setText(VeyraActionWatch.CATEGORY_TITLES[i], "", (start & bit) != 0, false);
-            cell.setOnClickListener(v -> {
-                boolean on = !cell.isChecked();
-                cell.setChecked(on, true);
-                mask[0] = on ? mask[0] | bit : mask[0] & ~bit;
-            });
-            list.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
-        }
-        AlertDialog.Builder builder = new AlertDialog.Builder(context);
-        builder.setTitle(current != 0 ? "Notify Me About" : "Watch " + userName());
-        builder.setMessage("A notification for each new event of these kinds. Only categories the Action Log records are notified.");
-        builder.setView(list);
-        builder.setPositiveButton(current != 0 ? "Save" : "Watch", (d, w) -> {
-            VeyraActionWatch.setMask(currentAccount, userId, mask[0]);
-            updateWatchItems();
-            BulletinFactory.of(VeyraActionLogActivity.this).createSimpleBulletin(
-                    mask[0] != 0 ? R.raw.silent_unmute : R.raw.silent_mute,
-                    mask[0] != 0 ? "Watching " + userName() : "Stopped watching " + userName()).show();
-        });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
+        VeyraWatchSheet.show(this, userId, this::updateWatchItems);
     }
 
     private Item itemAt(int position) {

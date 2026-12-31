@@ -389,6 +389,23 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 true,
                 () -> presentFragment(new VeyraActionLogDashboardActivity())
         ));
+        r.add(VeyraSettingsRow.detail(
+                "Watcher & Alerts",
+                () -> {
+                    int watched = org.veyra.client.VeyraActionWatch.count(currentAccount);
+                    if (org.veyra.client.VeyraActionWatch.isGloballyPaused()) {
+                        return "Paused (" + org.veyra.client.VeyraActionWatch.formatUntilTime(org.veyra.client.VeyraActionWatch.getGlobalPauseUntilMs()) + ")";
+                    }
+                    String base = watched == 0 ? "No people watched yet" : watched + (watched == 1 ? " person watched" : " people watched");
+                    if (org.veyra.client.VeyraActionWatch.isQuietHoursEnabled()) {
+                        return base + " \u2022 Quiet " + org.veyra.client.VeyraActionWatch.formatMinutes(org.veyra.client.VeyraActionWatch.getQuietStartMinutes())
+                                + "–" + org.veyra.client.VeyraActionWatch.formatMinutes(org.veyra.client.VeyraActionWatch.getQuietEndMinutes());
+                    }
+                    return base;
+                },
+                true,
+                () -> presentFragment(new VeyraActionLogDashboardActivity(VeyraActionLogDashboardActivity.TAB_WATCHLIST))
+        ));
         r.add(VeyraSettingsRow.button("Clear All Action Logs", true, false, this::confirmClearActionLogs));
         r.add(VeyraSettingsRow.info("Open it from ⋮ > Observation in a chat. Bots aren't logged."));
 

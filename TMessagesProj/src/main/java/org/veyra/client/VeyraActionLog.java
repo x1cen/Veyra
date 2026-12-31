@@ -440,7 +440,7 @@ public final class VeyraActionLog {
                         if (compare(account, seenUid, p, TYPE_LAST_SEEN, seen)) saveProfile(account, seenUid, p);
                     });
                 }
-                if (!VeyraUIConfig.actionLogOnline) return;
+                if (!VeyraUIConfig.actionLogOnline && !VeyraActionWatch.wantsOnlineTracking(account, u.user_id)) return;
                 final String online;
                 if (u.status instanceof TLGen_UserStatus_userStatusOnline) {
                     online = "1";
@@ -473,7 +473,9 @@ public final class VeyraActionLog {
                 });
             } else if (update instanceof TLGen_Update_updateUserTyping) {
                 TLGen_Update_updateUserTyping u = (TLGen_Update_updateUserTyping) update;
-                if (!VeyraUIConfig.actionLogTyping || u.top_msg_id != 0 || !isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, account, u.user_id)) return;
+                boolean trackUnsent = VeyraUIConfig.actionLogTyping || VeyraActionWatch.wantsTypingTracking(account, u.user_id);
+                boolean liveWatch = VeyraActionWatch.wantsLiveTyping(account, u.user_id);
+                if ((!trackUnsent && !liveWatch) || u.top_msg_id != 0 || !isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, account, u.user_id)) return;
                 String kind;
                 if (u.action instanceof TLGen_SendMessageAction_sendMessageTypingAction) {
                     kind = TYPING_TEXT;
@@ -486,7 +488,14 @@ public final class VeyraActionLog {
                 } else {
                     return; // choosing a sticker, uploading, ...: not typing
                 }
-                onTyping(account, u.user_id, kind, now(account, 0));
+                if (liveWatch && kind != null) {
+                    final long typingUid = u.user_id;
+                    final String liveKind = kind;
+                    queue.postRunnable(() -> VeyraActionWatch.onLiveTyping(account, typingUid, liveKind));
+                }
+                if (trackUnsent) {
+                    onTyping(account, u.user_id, kind, now(account, 0));
+                }
             } else if (update instanceof TLGen_Update_updateReadHistoryOutbox) {
                 TLGen_Update_updateReadHistoryOutbox u = (TLGen_Update_updateReadHistoryOutbox) update;
                 if (fromDifference || !(u.peer instanceof TLGen_Peer_peerUser)) return;
@@ -1141,8 +1150,18 @@ public final class VeyraActionLog {
 
     private static int insertsSincePrune;
 
+    private static boolean isTypeEnabledForUser(int account, long uid, int type) {
+        if (isTypeEnabled(type)) {
+            return true;
+        }
+        if (type == TYPE_ONLINE && VeyraActionWatch.wantsOnlineTracking(account, uid)) {
+            return true;
+        }
+        return type == TYPE_TYPED_NOT_SENT && VeyraActionWatch.wantsTypingTracking(account, uid);
+    }
+
     private static void insert(int account, long uid, int date, int type, int mid, String oldValue, String newValue, int extra, boolean merge) {
-        if (!isEnabled() || !isTypeEnabled(type)) {
+        if (!isEnabled() || !isTypeEnabledForUser(account, uid, type)) {
             return;
         }
         knownUsers(account).add(uid);

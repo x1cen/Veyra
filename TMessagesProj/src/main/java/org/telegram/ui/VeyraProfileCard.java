@@ -131,6 +131,52 @@ public class VeyraProfileCard extends FrameLayout {
         return avatarLayer;
     }
 
+    private String watchLabel;
+    private int watchDotColor;
+    private boolean watchActive;
+    private Runnable watchOnClick;
+
+    public void setWatchAction(String label, int dotColor, boolean active, Runnable onClick) {
+        this.watchLabel = label;
+        this.watchDotColor = dotColor;
+        this.watchActive = active;
+        this.watchOnClick = onClick;
+        rebuildWatchChip();
+    }
+
+    private void rebuildWatchChip() {
+        View existing = chips.findViewWithTag("veyra_watch_chip");
+        if (existing != null) {
+            chips.removeView(existing);
+        }
+        if (TextUtils.isEmpty(watchLabel) || watchOnClick == null) {
+            return;
+        }
+        TextView chip = new TextView(getContext());
+        chip.setTag("veyra_watch_chip");
+        SpannableStringBuilder sb = new SpannableStringBuilder("● ");
+        sb.setSpan(new android.text.style.ForegroundColorSpan(watchDotColor), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append(watchLabel);
+        chip.setText(sb);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        chip.setTypeface(AndroidUtilities.bold());
+        chip.setTextColor(Color.WHITE);
+        chip.setSingleLine(true);
+        chip.setEllipsize(TextUtils.TruncateAt.END);
+        chip.setMaxWidth(AndroidUtilities.dp(240));
+        chip.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(5), AndroidUtilities.dp(12), AndroidUtilities.dp(5));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(AndroidUtilities.dp(14));
+        bg.setColor(watchActive ? 0x42FFFFFF : 0x26FFFFFF);
+        if (watchActive) {
+            bg.setStroke(AndroidUtilities.dp(1), 0x66FFFFFF);
+        }
+        chip.setBackground(bg);
+        chip.setOnClickListener(v -> watchOnClick.run());
+        org.telegram.ui.Components.ScaleStateListAnimator.apply(chip, 0.03f, 1.3f);
+        chips.addView(chip);
+    }
+
     public void setUser(int account, long userId, TLGen_User user, String fallbackName) {
         MessagesController.PeerColor peerColor = null;
         if (user != null) {
@@ -168,6 +214,7 @@ public class VeyraProfileCard extends FrameLayout {
             String phone = "+" + user.phone;
             addChip(phone, phone, "Phone number copied to clipboard");
         }
+        rebuildWatchChip();
     }
 
     public void setChat(int account, TLGen_Chat chat, long chatId, String fallbackName, int members) {
