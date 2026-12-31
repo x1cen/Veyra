@@ -581,6 +581,37 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 }
         ));
         r.add(VeyraSettingsRow.info("Generates rich previews for Instagram, X, TikTok and Reddit via an embed proxy without changing the link text."));
+
+        r.add(VeyraSettingsRow.header("Profile Gifts & Effects"));
+        r.add(VeyraSettingsRow.toggle(
+                "3D Orbiting Gift Bubbles",
+                "Unlock 3D gift orbits and physics on all devices",
+                () -> VeyraUIConfig.unlockProfileGiftOrbit,
+                val -> { VeyraUIConfig.setUnlockProfileGiftOrbit(val); reloadRows(); },
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "Profile Music Club Lighting",
+                "Enable music lighting and avatar beat pulse on any profile, even without Premium color or pinned gifts",
+                () -> VeyraUIConfig.unlockProfileClubLight,
+                val -> VeyraUIConfig.setUnlockProfileClubLight(val),
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "Glass Profile Header & Tabs",
+                "Unlock the new profile glass tabs and header style on all devices",
+                () -> VeyraUIConfig.unlockProfileRedesign,
+                val -> VeyraUIConfig.setUnlockProfileRedesign(val),
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "Orbit All Saved Unique Gifts",
+                "Show up to 16 saved collectible gifts in orbit locally, beyond the 6 pinned slots",
+                () -> VeyraUIConfig.profileOrbitAllUniqueGifts,
+                val -> VeyraUIConfig.setProfileOrbitAllUniqueGifts(val),
+                false
+        ).enabledWhen(() -> VeyraUIConfig.unlockProfileGiftOrbit));
+        r.add(VeyraSettingsRow.info("These unlocks change how profiles render on your device; server-enforced Premium features (wearing gifts, custom colors, pinning >6) remain controlled by Telegram."));
     }
 
     private void buildLinkFixer(List<VeyraSettingsRow> r) {

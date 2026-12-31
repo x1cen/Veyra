@@ -1252,7 +1252,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
      * The redesign, on devices of the high performance class: the gifts as bubbles (Android 13+), the media's tabs and
      * the pills of their buttons on the header buttons' glass, the header's blur without the subtitle row.
      */
-    private final boolean newDesign = SharedConfig.getDevicePerformanceClass() >= SharedConfig.PERFORMANCE_CLASS_HIGH;
+    private final boolean newDesign = org.veyra.client.VeyraProfileGifts.isProfileRedesignEnabled(); // Veyra: unlock 13.5.0 profile redesign on all performance tiers
 
     /** The long-press menus look as the header's: its menus' glass colours, without the stroke where it has none. */
     @Override
@@ -5811,8 +5811,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         }
         avatarContainer2.addView(storyView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         giftsView = new ProfileGiftsView(context, currentAccount, getDialogId(), avatarContainer, avatarImage, resourcesProvider);
-        giftsView.setBubbles(newDesign);
-        giftsView.setClubColor(() -> topView != null && topView.hasColorById ? topView.color2 : 0);
+        giftsView.setBubbles(org.veyra.client.VeyraProfileGifts.isBubblesEnabled(newDesign)); // Veyra: unlock 3D gift orbit on all devices
+        giftsView.setClubColor(() -> org.veyra.client.VeyraProfileGifts.resolveClubColor(topView != null && topView.hasColorById, topView != null ? topView.color2 : 0, getDialogId(), resourcesProvider)); // Veyra: unlock club lighting on non-Premium profiles
         // the drops' lenses refract the header's background, drawn where it is under them
         giftsView.setLensBackground(canvas -> {
             if (topView == null) {
@@ -12316,7 +12316,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         showStatusSelect();
                     });
                 }
-                if (!user.self && getMessagesController().isPremiumUser(user)) {
+                if (!user.self && (getMessagesController().isPremiumUser(user) || emojiStatus instanceof TLRPC.TL_emojiStatusCollectible)) { // Veyra: allow opening collectible gift status without Premium check
                     final SimpleTextView textView = nameTextView;
                     nameTextView.setRightDrawableOnClick(v -> {
                         if (emojiStatus instanceof TLRPC.TL_emojiStatusCollectible) {

@@ -98,6 +98,12 @@ public class VeyraUIConfig {
     public static volatile boolean linkFixReddit = true;
     public static volatile String linkFixRedditHost = DEFAULT_LINK_FIX_REDDIT_HOST;
 
+    // Profile Gifts & Effects (13.5.0 client-side unlocks, see VeyraProfileGifts)
+    public static volatile boolean unlockProfileGiftOrbit = true;
+    public static volatile boolean unlockProfileClubLight = true;
+    public static volatile boolean unlockProfileRedesign = true;
+    public static volatile boolean profileOrbitAllUniqueGifts = false;
+
     static {
         load();
     }
@@ -174,6 +180,10 @@ public class VeyraUIConfig {
             linkFixTikTokHost = sanitizeHost(prefs.getString("linkFixTikTokHost", DEFAULT_LINK_FIX_TIKTOK_HOST), DEFAULT_LINK_FIX_TIKTOK_HOST);
             linkFixReddit = prefs.getBoolean("linkFixReddit", true);
             linkFixRedditHost = sanitizeHost(prefs.getString("linkFixRedditHost", DEFAULT_LINK_FIX_REDDIT_HOST), DEFAULT_LINK_FIX_REDDIT_HOST);
+            unlockProfileGiftOrbit = prefs.getBoolean("unlockProfileGiftOrbit", true);
+            unlockProfileClubLight = prefs.getBoolean("unlockProfileClubLight", true);
+            unlockProfileRedesign = prefs.getBoolean("unlockProfileRedesign", true);
+            profileOrbitAllUniqueGifts = prefs.getBoolean("profileOrbitAllUniqueGifts", false);
         }
     }
 
@@ -618,6 +628,26 @@ public class VeyraUIConfig {
         if (ApplicationLoader.applicationContext == null) return;
         SharedPreferences p = ApplicationLoader.applicationContext.getSharedPreferences("veyra_credentials_" + account, 0);
         p.edit().clear().apply();
+    }
+
+    public static void setUnlockProfileGiftOrbit(boolean val) {
+        unlockProfileGiftOrbit = val;
+        save("unlockProfileGiftOrbit", val);
+    }
+
+    public static void setUnlockProfileClubLight(boolean val) {
+        unlockProfileClubLight = val;
+        save("unlockProfileClubLight", val);
+    }
+
+    public static void setUnlockProfileRedesign(boolean val) {
+        unlockProfileRedesign = val;
+        save("unlockProfileRedesign", val);
+    }
+
+    public static void setProfileOrbitAllUniqueGifts(boolean val) {
+        profileOrbitAllUniqueGifts = val;
+        save("profileOrbitAllUniqueGifts", val);
     }
 
     private static void save(String key, boolean val) {

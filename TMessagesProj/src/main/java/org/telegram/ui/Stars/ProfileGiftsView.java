@@ -65,7 +65,7 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
 
     /** The drops need Android 13+ and a GPU of the high class: their shaders cost too much on the others. */
     private static boolean bubblesSupported() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && SharedConfig.getDevicePerformanceClass() >= SharedConfig.PERFORMANCE_CLASS_HIGH;
+        return org.veyra.client.VeyraProfileGifts.isBubblesSupported(); // Veyra: unlock 3D gift orbit on all devices
     }
     /** The bubble, in dp: its radius, the width of its glow, the gift in it. */
     private static final float BUBBLE_RADIUS = 21, BUBBLE_GLOW = 10, BUBBLE_GIFT = 26;
@@ -250,6 +250,8 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
         reduceMotion = AndroidUtilities.getAnimatorDurationScale() == 0f;
 
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.starUserGiftsLoaded);
+        NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.messagePlayingDidStart); // Veyra: wake club lighting on 0-gift profiles
+        NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.messagePlayingPlayStateChanged);
 
         for (Gift gift : gifts) {
             gift.emojiDrawable.addView(this);
@@ -268,6 +270,8 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
         updateListening();
 
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.starUserGiftsLoaded);
+        NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.messagePlayingDidStart);
+        NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.messagePlayingPlayStateChanged);
 
         for (Gift gift : gifts) {
             gift.emojiDrawable.removeView(this);
@@ -282,6 +286,10 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
         if (id == NotificationCenter.starUserGiftsLoaded) {
             if ((long) args[0] == dialogId) {
                 update();
+            }
+        } else if (id == NotificationCenter.messagePlayingDidStart || id == NotificationCenter.messagePlayingPlayStateChanged) { // Veyra: start/stop club pulse frames
+            if (bubbles) {
+                invalidate();
             }
         }
     }
@@ -476,7 +484,7 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
     public int maxCount;
 
     public void update() {
-        if (!MessagesController.getInstance(currentAccount).config.enableGiftsInProfile.get()) {
+        if (!org.veyra.client.VeyraProfileGifts.areGiftsEnabledInProfile(MessagesController.getInstance(currentAccount).config.enableGiftsInProfile.get())) { // Veyra: allow profile gifts when unlocked
             return;
         }
 
@@ -506,6 +514,19 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
                     if (!giftIds.contains(gift.id)) {
                         gifts.add(gift);
                         giftIds.add(gift.id);
+                    }
+                }
+            }
+            if (bubbles && org.veyra.client.VeyraProfileGifts.shouldOrbitAllUniqueGifts()) { // Veyra: locally orbit extra saved unique gifts up to 16
+                final int orbitCap = org.veyra.client.VeyraProfileGifts.MAX_ORBIT_GIFTS;
+                for (int i = 0; i < list.gifts.size() && gifts.size() < orbitCap; i++) {
+                    final TLGen_SavedStarGift savedGift = list.gifts.get(i);
+                    if (!savedGift.unsaved && !savedGift.pinned_to_top && savedGift.gift instanceof TL_stars.TL_starGiftUnique) {
+                        final Gift gift = new Gift((TL_stars.TL_starGiftUnique) savedGift.gift);
+                        if (!giftIds.contains(gift.id)) {
+                            gifts.add(gift);
+                            giftIds.add(gift.id);
+                        }
                     }
                 }
             }
@@ -769,7 +790,8 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
      */
     private void layoutBubbles() {
         sortedGifts.clear();
-        bubblesVisible = !gifts.isEmpty() && expandProgress < 1.0f && collapseProgress > 0f;
+        final boolean clubActive = gifts.isEmpty() && org.veyra.client.VeyraProfileGifts.shouldRunClubWithoutGifts(currentAccount, dialogId, pulse.isAnalysed(), pulse.needsFrames(), club, clubVelocity); // Veyra: allow club lighting and beat pulse with 0 gifts
+        bubblesVisible = (!gifts.isEmpty() || clubActive) && expandProgress < 1.0f && collapseProgress > 0f;
         if (!bubblesVisible) {
             orbitTime = 0;
             setAvatarBeat(1f);
@@ -898,7 +920,7 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
             return;
         }
         GiftDropShader.Backdrop backdrop = null;
-        if (lensBackground != null && canvas.isHardwareAccelerated() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (!sortedGifts.isEmpty() && lensBackground != null && canvas.isHardwareAccelerated() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backdrop = recordBackdrop(front);
         }
         canvas.save();
@@ -917,7 +939,10 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
             }
         }
         canvas.restore();
-        if (!front && (LiteMode.isEnabled(LiteMode.FLAG_PARTICLES) || orbit.isMoving() || pulse.needsFrames() || club != 0 || clubVelocity != 0)) {
+        final boolean keepAnimating = !gifts.isEmpty()
+                ? (LiteMode.isEnabled(LiteMode.FLAG_PARTICLES) || orbit.isMoving() || pulse.needsFrames() || club != 0 || clubVelocity != 0)
+                : (pulse.needsFrames() || club != 0 || clubVelocity != 0 || org.veyra.client.VeyraProfileGifts.isPlayingProfileMusic(currentAccount, dialogId)); // Veyra: animate 0-gift club pulse only while music plays
+        if (!front && keepAnimating) {
             // they keep going round
             postInvalidateOnAnimation();
         }
@@ -1023,7 +1048,7 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
 
     /** Whether a touch at (x, y) of this view is the drops': on one, or a horizontal swipe round the avatar. */
     public boolean isInSpinArea(float x, float y) {
-        if (!bubbles || !active || !bubblesVisible || getVisibility() != VISIBLE || getAlpha() < 1f || expandProgress > 0f || collapseProgress < 1f || y > expandY) {
+        if (!bubbles || !active || !bubblesVisible || gifts.isEmpty() || getVisibility() != VISIBLE || getAlpha() < 1f || expandProgress > 0f || collapseProgress < 1f || y > expandY) {
             return false;
         }
         return Math.abs(x - spinAreaCX) <= spinAreaHalfW && Math.abs(y - spinAreaCY) <= spinAreaHalfH;
