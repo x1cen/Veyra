@@ -16144,6 +16144,8 @@ public class MessagesController extends BaseController implements NotificationCe
 
     protected void deleteMessagesByPush(long dialogId, ArrayList<Integer> ids, long channelId) {
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
+            org.veyra.client.VeyraActionLog.onMessagesDeleted(currentAccount, dialogId, ids); // Veyra: Action Log, before push-deleted messages are marked
+            org.veyra.client.VeyraGroupLog.onMessagesDeleted(currentAccount, dialogId, ids); // Veyra: Group Action Log, before push-deleted messages are marked
             AndroidUtilities.runOnUIThread(() -> {
                 getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, ids, channelId, false);
                 if (channelId == 0) {
@@ -20022,11 +20024,14 @@ public class MessagesController extends BaseController implements NotificationCe
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
             final ArrayList<Integer> ids = getMessagesStorage().deleteMessagesUpTo(dialogId, channelId, topicId, maxId);
             AndroidUtilities.runOnUIThread(() -> {
+                final boolean keepByAntiDelete = org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, dialogId); // Veyra: keep peer-cleared messages when anti-delete applies
                 if (!ids.isEmpty()) {
                     getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, ids, channelId, false);
                 }
-                // messages that are shown but not cached are known only by the range
-                getNotificationCenter().postNotificationName(NotificationCenter.historyCleared, dialogId, maxId, (long) topicId);
+                if (!keepByAntiDelete) {
+                    // messages that are shown but not cached are known only by the range
+                    getNotificationCenter().postNotificationName(NotificationCenter.historyCleared, dialogId, maxId, (long) topicId);
+                }
 
                 final TLGen_Dialog dialog = dialogs_dict.get(dialogId);
                 final ArrayList<MessageObject> objs = dialogMessage.get(dialogId);
@@ -20034,15 +20039,33 @@ public class MessagesController extends BaseController implements NotificationCe
                     for (int i = 0; i < objs.size(); ++i) {
                         final MessageObject obj = objs.get(i);
                         if (obj != null && obj.getId() > 0 && obj.getId() <= maxId && (topicId == 0 || MessageObject.getTopicId(currentAccount, obj.messageOwner, isForum(dialogId)) == topicId)) {
-                            obj.deleted = true;
+                            if (keepByAntiDelete
+                                    && !org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, dialogId, obj.getId())
+                                    && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, dialogId, obj.getFromChatId())) { // Veyra: mark in-place instead of hiding
+                                obj.deleted = false;
+                                if (obj.messageOwner != null) {
+                                    obj.messageOwner.isDeleted = true;
+                                }
+                                obj.forceUpdate = true;
+                                obj.resetLayout();
+                                org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, dialogId, obj.getId());
+                            } else {
+                                obj.deleted = true;
+                            }
                         }
                     }
                 }
+                if (keepByAntiDelete) { // Veyra: refresh chat list and deleted badges without wiping cached history
+                    getNotificationCenter().postNotificationName(NotificationCenter.updateInterfaces, UPDATE_MASK_ALL);
+                    getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+                }
                 if (topicId == 0) {
-                    // history requests sent before the update may still bring the deleted messages
-                    final int deletedMaxId = maxId != Integer.MAX_VALUE ? maxId : dialog != null ? Math.max(0, dialog.top_message) : 0;
-                    if (deletedMaxId > 0) {
-                        deletedHistory.put(dialogId, Math.max(deletedHistory.get(dialogId, 0), deletedMaxId));
+                    if (!keepByAntiDelete) {
+                        // history requests sent before the update may still bring the deleted messages
+                        final int deletedMaxId = maxId != Integer.MAX_VALUE ? maxId : dialog != null ? Math.max(0, dialog.top_message) : 0;
+                        if (deletedMaxId > 0) {
+                            deletedHistory.put(dialogId, Math.max(deletedHistory.get(dialogId, 0), deletedMaxId));
+                        }
                     }
                     final LongSparseIntArray clearedHistory = new LongSparseIntArray(1);
                     clearedHistory.put(-dialogId, maxId);

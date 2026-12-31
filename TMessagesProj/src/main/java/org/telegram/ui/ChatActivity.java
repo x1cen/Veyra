@@ -24052,6 +24052,18 @@ public class ChatActivity extends BaseFragment implements
                 if (filterByTopic && MessageObject.getTopicId(currentAccount, obj.messageOwner, ChatObject.isForum(currentChat)) != clearedTopicId) {
                     continue;
                 }
+                if (!org.veyra.client.VeyraAntiDelete.isSelfDeleted(currentAccount, did, mid)
+                        && org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did, obj.getFromChatId())) { // Veyra: keep cleared messages in place when anti-delete applies
+                    obj.deleted = false;
+                    if (obj.messageOwner != null) {
+                        obj.messageOwner.isDeleted = true;
+                    }
+                    obj.forceUpdate = true;
+                    obj.resetLayout();
+                    org.veyra.client.VeyraAntiDelete.addDeletedMessage(currentAccount, did, mid);
+                    updated = true;
+                    continue;
+                }
                 messages.remove(b);
                 b--;
                 messagesDict[0].remove(mid);

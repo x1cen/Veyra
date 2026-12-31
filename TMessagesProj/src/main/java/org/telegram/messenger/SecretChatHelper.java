@@ -250,6 +250,9 @@ public class SecretChatHelper extends BaseController {
             });
         }
         if (newChat instanceof TLRPC.TL_encryptedChatDiscarded && newChat.history_deleted) {
+            if (newChat.user_id > 0) {
+                org.veyra.client.VeyraActionLog.onChatWiped(currentAccount, newChat.user_id); // Veyra: record secret chat wipe in Action Log
+            }
             if (org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, dialog_id)) {
                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
                     ArrayList<Integer> markedMids = org.veyra.client.VeyraDatabase.getInstance(currentAccount).markAllDialogMessagesAsDeleted(currentAccount, getMessagesStorage().getDatabase(), dialog_id);
@@ -1206,6 +1209,9 @@ public class SecretChatHelper extends BaseController {
                     return newMessage;
                 } else if (serviceMessage.action instanceof TLRPC.TL_decryptedMessageActionFlushHistory) {
                     long did = DialogObject.makeEncryptedDialogId(chat.id);
+                    if (chat.user_id > 0) {
+                        org.veyra.client.VeyraActionLog.onChatWiped(currentAccount, chat.user_id); // Veyra: record secret chat flush in Action Log
+                    }
                     if (org.veyra.client.VeyraUIConfig.isAntiDeleteInScope(currentAccount, did)) {
                         getMessagesStorage().getStorageQueue().postRunnable(() -> {
                             ArrayList<Integer> markedMids = org.veyra.client.VeyraDatabase.getInstance(currentAccount).markAllDialogMessagesAsDeleted(currentAccount, getMessagesStorage().getDatabase(), did);

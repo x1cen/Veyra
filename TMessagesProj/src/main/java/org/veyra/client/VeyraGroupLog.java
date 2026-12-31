@@ -207,25 +207,31 @@ public final class VeyraGroupLog {
         try {
             SQLiteDatabase db = MessagesStorage.getInstance(account).getDatabase();
             if (db == null) return;
-            String list = TextUtils.join(",", ids);
-            String sql = dialogId != 0
-                    ? String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND uid = %d", list, dialogId)
-                    : String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND is_channel = 0 AND uid < 0", list);
-            cursor = db.queryFinalized(sql);
-            while (cursor.next()) {
-                long gid = cursor.longValue(0);
-                TLRPC.Message msg = readMessage(cursor, 1);
-                if (msg == null || msg.isDeleted || msg.action != null || VeyraAntiDelete.isSelfDeleted(account, gid, msg.id)) {
-                    continue;
+            for (int start = 0; start < ids.size(); start += 500) {
+                String list = TextUtils.join(",", ids.subList(start, Math.min(ids.size(), start + 500)));
+                String sql = dialogId != 0
+                        ? String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND uid = %d", list, dialogId)
+                        : String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND is_channel = 0 AND uid < 0", list);
+                cursor = db.queryFinalized(sql);
+                while (cursor.next()) {
+                    long gid = cursor.longValue(0);
+                    TLRPC.Message msg = readMessage(cursor, 1);
+                    if (msg == null || msg.isDeleted || msg.action != null
+                            || VeyraAntiDelete.isSelfDeleted(account, gid, msg.id)
+                            || VeyraAntiDelete.isMessageDeleted(account, gid, msg.id)) {
+                        continue;
+                    }
+                    Entry e = new Entry();
+                    e.gid = gid;
+                    e.type = TYPE_MESSAGE_DELETED;
+                    e.actor = MessageObject.getFromChatId(msg);
+                    e.mid = msg.id;
+                    e.oldValue = VeyraActionLog.preview(msg);
+                    e.extra = msg.out ? 1 : 0;
+                    found.add(e);
                 }
-                Entry e = new Entry();
-                e.gid = gid;
-                e.type = TYPE_MESSAGE_DELETED;
-                e.actor = MessageObject.getFromChatId(msg);
-                e.mid = msg.id;
-                e.oldValue = VeyraActionLog.preview(msg);
-                e.extra = msg.out ? 1 : 0;
-                found.add(e);
+                cursor.dispose();
+                cursor = null;
             }
         } catch (Throwable t) {
             FileLog.e(t);

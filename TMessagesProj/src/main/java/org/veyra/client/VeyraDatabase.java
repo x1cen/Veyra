@@ -293,7 +293,7 @@ public final class VeyraDatabase {
         int totalChecked = 0;
         try {
             String filter = org.telegram.messenger.DialogObject.isEncryptedDialog(did) ? "mid != 0" : "mid > 0";
-            cursor = mainDb.queryFinalized(String.format(Locale.US, "SELECT mid FROM messages_v2 WHERE uid = %d AND %s LIMIT 200", did, filter));
+            cursor = mainDb.queryFinalized(String.format(Locale.US, "SELECT mid FROM messages_v2 WHERE uid = %d AND %s", did, filter));
             while (cursor.next()) {
                 totalChecked++;
                 int mid = cursor.intValue(0);
@@ -315,6 +315,120 @@ public final class VeyraDatabase {
                 VeyraActionLog.onChatWiped(account, did);
             }
         }
+    }
+
+    /**
+     * Returns whether Veyra holds any kept deleted messages (index or full payload) for {@code uid}.
+     */
+    public boolean hasDeletedMessages(long uid) {
+        if (uid == 0 || VeyraProtection.isProtectedDialog(currentAccount, uid)) return false;
+        synchronized (lock) {
+            if (database == null) {
+                File dbFile = getDbFile(currentAccount);
+                if (!dbFile.exists()) return false;
+                try {
+                    init(null);
+                } catch (Throwable ignored) {}
+            }
+            if (database == null) return false;
+            SQLiteCursor cursor = null;
+            try {
+                cursor = database.queryFinalized(String.format(Locale.US, "SELECT 1 FROM veyra_deleted_messages WHERE uid = %d LIMIT 1", uid));
+                if (cursor.next()) return true;
+                cursor.dispose();
+                cursor = database.queryFinalized(String.format(Locale.US, "SELECT 1 FROM veyra_deleted_index WHERE uid = %d LIMIT 1", uid));
+                return cursor.next();
+            } catch (Throwable ignored) {
+                return false;
+            } finally {
+                if (cursor != null) cursor.dispose();
+            }
+        }
+    }
+
+    /**
+     * Loads {mid, date, out} metadata for all kept deleted messages of {@code uid} in [from, to].
+     * Used by Observation stats so metrics survive even if Telegram clears messages_v2.
+     */
+    public ArrayList<int[]> loadDeletedMessageMeta(long uid, int from, int to) {
+        ArrayList<int[]> out = new ArrayList<>();
+        if (uid == 0 || VeyraProtection.isProtectedDialog(currentAccount, uid)) return out;
+        synchronized (lock) {
+            if (database == null) {
+                File dbFile = getDbFile(currentAccount);
+                if (!dbFile.exists()) return out;
+                try {
+                    init(null);
+                } catch (Throwable ignored) {}
+            }
+            if (database == null) return out;
+            SQLiteCursor cursor = null;
+            try {
+                String midFilter = org.telegram.messenger.DialogObject.isEncryptedDialog(uid) ? "mid != 0" : "mid > 0";
+                cursor = database.queryFinalized(String.format(Locale.US,
+                        "SELECT mid, date, data FROM veyra_deleted_messages WHERE uid = %d AND %s AND date >= %d AND date <= %d ORDER BY date ASC, mid ASC",
+                        uid, midFilter, from > 0 ? from : 0, to > 0 ? to : Integer.MAX_VALUE));
+                while (cursor.next()) {
+                    int mid = cursor.intValue(0);
+                    int date = cursor.intValue(1);
+                    int outFlag = 0;
+                    boolean skip = false;
+                    NativeByteBuffer data = null;
+                    try {
+                        data = cursor.byteBufferValue(2);
+                        if (data != null) {
+                            org.telegram.tgnet.TLRPC.Message parsed = org.telegram.tgnet.TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                            if (parsed != null) {
+                                if (VeyraProtection.isProtectedUser(currentAccount, org.telegram.messenger.MessageObject.getFromChatId(parsed))) {
+                                    skip = true;
+                                }
+                                outFlag = (org.telegram.messenger.MessageObject.isOut(parsed) || parsed.from_scheduled) ? 1 : 0;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (data != null) data.reuse();
+                    }
+                    if (!skip && date > 0) {
+                        out.add(new int[]{mid, date, outFlag});
+                    }
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            } finally {
+                if (cursor != null) cursor.dispose();
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Earliest unix timestamp (seconds) of any kept deleted message for {@code uid}, or 0 if none.
+     */
+    public int getEarliestDeletedMessageDate(long uid) {
+        if (uid == 0 || VeyraProtection.isProtectedDialog(currentAccount, uid)) return 0;
+        synchronized (lock) {
+            if (database == null) {
+                File dbFile = getDbFile(currentAccount);
+                if (!dbFile.exists()) return 0;
+                try {
+                    init(null);
+                } catch (Throwable ignored) {}
+            }
+            if (database == null) return 0;
+            SQLiteCursor cursor = null;
+            try {
+                cursor = database.queryFinalized(String.format(Locale.US,
+                        "SELECT MIN(date) FROM veyra_deleted_messages WHERE uid = %d AND date > 0", uid));
+                if (cursor.next() && !cursor.isNull(0)) {
+                    return cursor.intValue(0);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (cursor != null) cursor.dispose();
+            }
+        }
+        return 0;
     }
 
     public void saveDeletedIndex(long uid, int mid) {
