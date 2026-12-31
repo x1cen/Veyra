@@ -83,8 +83,6 @@ public class VeyraLogHeader {
         root = rootView = new Root(context);
         root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
         stuck = card == null;
-        // Short pages get enough bottom padding to scroll the tabs up under the action bar.
-        root.getViewTreeObserver().addOnGlobalLayoutListener(this::updateBottomPadding);
 
         // What the glass shows: whatever is drawn behind the tabs (the pages, the card, the bar colour).
         blurCapture = (canvas, position) -> {
@@ -126,9 +124,23 @@ public class VeyraLogHeader {
         }
     }
 
+    private final android.view.ViewTreeObserver.OnGlobalLayoutListener layoutListener = this::updateBottomPadding;
+
     private final class Root extends FrameLayout {
         Root(Context context) {
             super(context);
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+            super.onDetachedFromWindow();
         }
 
         @Override
@@ -259,6 +271,7 @@ public class VeyraLogHeader {
             ((RecyclerView) page).stopScroll();
             ((LinearLayoutManager) ((RecyclerView) page).getLayoutManager()).scrollToPositionWithOffset(0, -offset);
         } else if (page instanceof ScrollView) {
+            ((ScrollView) page).scrollTo(0, offset);
             page.post(() -> ((ScrollView) page).scrollTo(0, offset));
         }
     }
@@ -302,10 +315,15 @@ public class VeyraLogHeader {
                 return android.graphics.PixelFormat.TRANSLUCENT;
             }
         });
-        container.setPadding(AndroidUtilities.dp(14), 0, AndroidUtilities.dp(2), 0);
+        boolean rtl = org.telegram.messenger.LocaleController.isRTL;
+        container.setPadding(AndroidUtilities.dp(rtl ? 2 : 14), 0, AndroidUtilities.dp(rtl ? 14 : 2), 0);
         if (container.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams) {
             android.view.ViewGroup.MarginLayoutParams lp = (android.view.ViewGroup.MarginLayoutParams) container.getLayoutParams();
-            lp.rightMargin = AndroidUtilities.dp(8);
+            if (rtl) {
+                lp.leftMargin = AndroidUtilities.dp(8);
+            } else {
+                lp.rightMargin = AndroidUtilities.dp(8);
+            }
             container.setLayoutParams(lp);
         }
     }
@@ -552,8 +570,22 @@ public class VeyraLogHeader {
         float progress = max > 0 ? c / (float) max : 1f;
         card.setTranslationY(-c);
         int statusBar = actionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0;
-        int menuWidth = actionBar.menu != null ? actionBar.menu.getMeasuredWidth() : AndroidUtilities.dp(48);
-        card.setCollapse(progress, c, statusBar, bar - statusBar, AndroidUtilities.dp(64), root.getMeasuredWidth() - menuWidth - AndroidUtilities.dp(8), searching);
+        int menuWidth = 0;
+        if (actionBar.menu != null) {
+            for (int i = 0; i < actionBar.menu.getChildCount(); i++) {
+                View child = actionBar.menu.getChildAt(i);
+                if (child.getVisibility() == View.VISIBLE && child.getAlpha() > 0.05f) {
+                    menuWidth += child.getMeasuredWidth();
+                }
+            }
+        }
+        if (menuWidth == 0) {
+            menuWidth = AndroidUtilities.dp(16);
+        }
+        boolean rtl = org.telegram.messenger.LocaleController.isRTL;
+        int leftLimit = rtl ? menuWidth + AndroidUtilities.dp(8) : AndroidUtilities.dp(64);
+        int rightLimit = rtl ? root.getMeasuredWidth() - AndroidUtilities.dp(64) : root.getMeasuredWidth() - menuWidth - AndroidUtilities.dp(8);
+        card.setCollapse(progress, c, statusBar, bar - statusBar, leftLimit, rightLimit, searching);
         tabsBar.setTranslationY(Math.max(bar, card.getMeasuredHeight() - AndroidUtilities.dp(OVERLAP) - c));
         if (actionBar.getTitleTextView() != null) {
             actionBar.getTitleTextView().setAlpha(0f);

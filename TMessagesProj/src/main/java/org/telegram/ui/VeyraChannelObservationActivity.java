@@ -230,6 +230,8 @@ public class VeyraChannelObservationActivity extends BaseFragment {
         header.onCardChanged();
     }
 
+    private int earliestPostDate;
+
     private void load() {
         final int gen = ++generation;
         final int account = currentAccount;
@@ -238,6 +240,9 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                 return;
             }
             result = r;
+            if (r != null && r.first > 0 && (earliestPostDate == 0 || r.first < earliestPostDate)) {
+                earliestPostDate = r.first;
+            }
             org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
                 LinkedHashMap<Integer, int[]> edited = VeyraEditHistoryManager.getEditedMessages(account, dialogId);
                 AndroidUtilities.runOnUIThread(() -> {
@@ -309,6 +314,10 @@ public class VeyraChannelObservationActivity extends BaseFragment {
         }
         setupTabs();
         boolean settings = currentTab == TAB_SETTINGS;
+        if (settings && searchItem != null && searchItem.isSearchFieldVisible() && actionBar != null) {
+            actionBar.closeSearchField();
+            return;
+        }
         boolean list = !settings && (currentTab == TAB_MESSAGES || query != null);
         generalScroll.setVisibility(!settings && !list ? View.VISIBLE : View.GONE);
         messagesScroll.setVisibility(list ? View.VISIBLE : View.GONE);
@@ -327,7 +336,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
     // ---- period ----
 
     private void showPeriodPicker() {
-        long min = result != null && result.first > 0 ? result.first * 1000L : 0;
+        long min = earliestPostDate > 0 ? earliestPostDate * 1000L : (result != null && result.first > 0 ? result.first * 1000L : 0);
         VeyraPeriodSheet.show(this, rangePreset, rangeFrom, rangeTo, min, this::setPeriod);
     }
 
@@ -398,6 +407,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                 TextView info = new TextView(context);
                 info.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
                 info.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+                info.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
                 info.setText("Tap a post to see its earlier versions.");
                 messagesLayout.addView(info, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 34, 8, 34, 0));
             }
@@ -422,7 +432,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
     private View postRow(Context context, VeyraChannelStats.Post p, boolean first, boolean last) {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(10), AndroidUtilities.dp(16), AndroidUtilities.dp(10));
+        row.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(10), AndroidUtilities.dp(16), last ? AndroidUtilities.dp(10) : 0);
         row.setBackground(Theme.createRadSelectorDrawable(Theme.getColor(Theme.key_windowBackgroundWhite), Theme.getColor(Theme.key_listSelector), first ? 14 : 0, last ? 14 : 0));
         TextView text = new TextView(context);
         text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
@@ -441,11 +451,12 @@ public class VeyraChannelObservationActivity extends BaseFragment {
         int[] versions = editedWithHistory.get(p.mid);
         if (versions != null) sb.append("  ·  ").append(versions[0] == 1 ? "1 earlier version" : versions[0] + " earlier versions");
         meta.setText(sb);
-        row.addView(meta, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+        row.addView(meta, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, last ? 0 : 10));
         if (!last) {
             View line = new View(context);
             line.setBackgroundColor(Theme.getColor(Theme.key_divider));
-            row.addView(line, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 10, 0, -10));
+            row.addView(line, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
+            line.getLayoutParams().height = Math.max(1, AndroidUtilities.dp(0.5f));
         }
         row.setOnClickListener(v -> {
             if (editedWithHistory.containsKey(p.mid)) {

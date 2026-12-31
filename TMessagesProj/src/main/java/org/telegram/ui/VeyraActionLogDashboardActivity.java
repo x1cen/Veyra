@@ -100,10 +100,16 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
     @Override
     public void onFragmentDestroy() {
         VeyraActionLog.removeListener(this);
+        if (reloadRunnable != null) {
+            AndroidUtilities.cancelRunOnUIThread(reloadRunnable);
+            reloadRunnable = null;
+        }
+        reloadPending = false;
         super.onFragmentDestroy();
     }
 
     private boolean reloadPending;
+    private Runnable reloadRunnable;
 
     @Override
     public void onActionLogChanged(int account, long uid) {
@@ -112,10 +118,14 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
             return;
         }
         reloadPending = true;
-        AndroidUtilities.runOnUIThread(() -> {
+        reloadRunnable = () -> {
             reloadPending = false;
-            reload();
-        }, 500);
+            reloadRunnable = null;
+            if (fragmentView != null) {
+                reload();
+            }
+        };
+        AndroidUtilities.runOnUIThread(reloadRunnable, 500);
     }
 
     private void reload() {
@@ -133,6 +143,9 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
 
     private String nameOf(long uid) {
         TLGen_User user = getMessagesController().getUser(uid);
+        if (user == null) {
+            user = org.veyra.client.VeyraScope.findUser(currentAccount, uid);
+        }
         String name = user != null ? UserObject.getUserName(user) : null;
         return TextUtils.isEmpty(name) ? "User " + uid : name;
     }
@@ -181,7 +194,7 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
                 }
                 return c != 0 ? c : Integer.compare(b.last, a.last);
             });
-            if (!list.isEmpty() || query == null) {
+            if (!list.isEmpty()) {
                 rows.add(SORT_ROW);
             }
             rows.addAll(list);
@@ -476,7 +489,7 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
             content.addView(nameView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             statsView = new TextView(context);
             statsView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            statsView.setMaxLines(2);
+            statsView.setMaxLines(3);
             statsView.setEllipsize(TextUtils.TruncateAt.END);
             statsView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
             content.addView(statsView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));

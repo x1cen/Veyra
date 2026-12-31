@@ -66,6 +66,8 @@ public class VeyraProfileCard extends FrameLayout {
     // Header mode: full width, square, under a transparent action bar (topInset = its height).
     private boolean header;
     private int topInset;
+    private int bottomOverlap;
+    private float collapseFade = 1f;
 
     public VeyraProfileCard(Context context, BaseFragment fragment) {
         super(context);
@@ -162,7 +164,7 @@ public class VeyraProfileCard extends FrameLayout {
         if (!TextUtils.isEmpty(username)) {
             addChip("@" + username, "@" + username, "Username copied to clipboard");
         }
-        if (user != null && !TextUtils.isEmpty(user.phone)) {
+        if (user != null && !TextUtils.isEmpty(user.phone) && !org.veyra.client.VeyraUIConfig.hidePhoneNumber) {
             String phone = "+" + user.phone;
             addChip(phone, phone, "Phone number copied to clipboard");
         }
@@ -217,7 +219,8 @@ public class VeyraProfileCard extends FrameLayout {
             v.setTextColor(Color.WHITE);
             statsRow.addView(v, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
         }
-        statsRow.setVisibility(values.length == 0 ? GONE : VISIBLE);
+        statsRow.setAlpha(collapseFade);
+        statsRow.setVisibility(values.length == 0 ? GONE : (collapseFade <= 0.01f ? INVISIBLE : VISIBLE));
     }
 
     private void addChip(String text, String copy, String copied) {
@@ -259,11 +262,12 @@ public class VeyraProfileCard extends FrameLayout {
     // Turns the card into a screen header: full width, no rounded corners, its content below the action bar
     // (topInset) and above the tab sheet that overlaps its bottom by bottomOverlap.
     public void setHeaderMode(int topInset, int bottomOverlap) {
-        if (header && this.topInset == topInset) {
+        if (header && this.topInset == topInset && this.bottomOverlap == bottomOverlap) {
             return;
         }
         header = true;
         this.topInset = topInset;
+        this.bottomOverlap = bottomOverlap;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) content.getLayoutParams();
         lp.topMargin = topInset + AndroidUtilities.dp(4);
         lp.bottomMargin = bottomOverlap + AndroidUtilities.dp(14);
@@ -287,6 +291,7 @@ public class VeyraProfileCard extends FrameLayout {
         }
         float p = Math.max(0f, Math.min(1f, progress));
         float fade = Math.max(0f, 1f - p * 2.2f);
+        collapseFade = fade;
         chips.setAlpha(fade);
         statsRow.setAlpha(fade);
         chips.setVisibility(fade <= 0.01f ? INVISIBLE : VISIBLE);
@@ -331,7 +336,7 @@ public class VeyraProfileCard extends FrameLayout {
     }
 
     // Moves a centred single-line text from its place in the card to targetY, centred between leftLimit and
-    // rightLimit (as close to the screen's centre as it fits), scaled, and cut at rightLimit if too long.
+    // rightLimit (as close to the screen's centre as it fits), scaled, and cut cleanly at the trailing edge if too long.
     private void moveText(TextView view, android.graphics.Rect clip, int baseX, int baseY, float targetY, float scale, float endScale,
                           float p, int cardOffset, int leftLimit, int rightLimit) {
         int w = view.getWidth();
@@ -351,16 +356,24 @@ public class VeyraProfileCard extends FrameLayout {
         view.setPivotY(0);
         view.setScaleX(scale);
         view.setScaleY(scale);
-        view.setTranslationX(wantedX - x - textLeft * scale);
-        view.setTranslationY(wantedY - y + cardOffset);
-        // Only cut once the text has reached the bar (the menu icons are on its right).
-        if (p > 0.5f && textWidth * scale > available) {
-            int cut = (int) (available / scale);
-            clip.set((int) textLeft, 0, (int) textLeft + cut, view.getHeight());
+        if (LocaleController.isRTL && p > 0.5f && textWidth * scale > available) {
+            // Keep the leading (right) side of RTL text anchored at endX + endWidth and clip the trailing left overflow.
+            float cut = available / scale;
+            float rightAnchor = endX + endWidth;
+            view.setTranslationX(rightAnchor - x - (textLeft + textWidth) * scale);
+            clip.set((int) (textLeft + textWidth - cut), 0, (int) (textLeft + textWidth), view.getHeight());
             view.setClipBounds(clip);
         } else {
-            view.setClipBounds(null);
+            view.setTranslationX(wantedX - x - textLeft * scale);
+            if (p > 0.5f && textWidth * scale > available) {
+                int cut = (int) (available / scale);
+                clip.set((int) textLeft, 0, (int) textLeft + cut, view.getHeight());
+                view.setClipBounds(clip);
+            } else {
+                view.setClipBounds(null);
+            }
         }
+        view.setTranslationY(wantedY - y + cardOffset);
     }
 
     @Override

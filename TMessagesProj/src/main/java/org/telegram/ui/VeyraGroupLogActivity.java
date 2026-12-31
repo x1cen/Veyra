@@ -51,6 +51,7 @@ import org.veyra.client.VeyraActionStats;
 import org.veyra.client.VeyraEditHistoryManager;
 import org.veyra.client.VeyraGroupLog;
 import org.veyra.client.VeyraScope;
+import org.veyra.client.VeyraUIConfig;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -153,9 +154,16 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         return super.onFragmentCreate();
     }
 
+    private Runnable reloadRunnable;
+
     @Override
     public void onFragmentDestroy() {
         VeyraGroupLog.removeListener(this);
+        if (reloadRunnable != null) {
+            AndroidUtilities.cancelRunOnUIThread(reloadRunnable);
+            reloadRunnable = null;
+        }
+        reloadPending = false;
         super.onFragmentDestroy();
     }
 
@@ -165,10 +173,14 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             return;
         }
         reloadPending = true;
-        AndroidUtilities.runOnUIThread(() -> {
+        reloadRunnable = () -> {
             reloadPending = false;
-            load();
-        }, 1000);
+            reloadRunnable = null;
+            if (fragmentView != null) {
+                load();
+            }
+        };
+        AndroidUtilities.runOnUIThread(reloadRunnable, 1000);
     }
 
     private void load() {
@@ -394,6 +406,10 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         rows.clear();
         setupTabs();
         boolean settings = currentTab == TAB_SETTINGS;
+        if (settings && searchItem != null && searchItem.isSearchFieldVisible() && actionBar != null) {
+            actionBar.closeSearchField();
+            return;
+        }
         boolean general = isGeneralPage();
         if (generalScroll != null) {
             generalScroll.setVisibility(general ? View.VISIBLE : View.GONE);
@@ -403,6 +419,13 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             if (settings) {
                 settingsPage.refresh();
             }
+        }
+        if (listView != null) {
+            listView.setVisibility(general || settings ? View.GONE : View.VISIBLE);
+            listView.setEmptyView(general || settings ? null : emptyView);
+        }
+        if (emptyView != null && (general || settings)) {
+            emptyView.setVisibility(View.GONE);
         }
         if (header != null) {
             header.setActivePage(activePage());
@@ -647,7 +670,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             kpis.add(percent(storedMine, storedTotal), "Your share", storedMine + " of " + storedTotal + " messages are yours", C_GREEN);
         }
         if (deleted > 0 && filterPeople.isEmpty() && storedTotal > 0) {
-            kpis.add(percent(deleted, storedTotal + deleted), "Deletion rate", "Deleted messages among all messages seen", C_RED);
+            boolean kept = gid != 0 && VeyraUIConfig.isAntiDeleteInScope(currentAccount, gid);
+            int denom = kept ? Math.max(storedTotal, deleted) : storedTotal + deleted;
+            kpis.add(percent(Math.min(deleted, denom), denom), "Deletion rate", "Deleted messages among messages seen", C_RED);
         }
         kpis.finish();
         generalLayout.addView(kpis, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 12, 12, 0));
@@ -973,7 +998,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             VeyraStatsViews.DonutView donut = new VeyraStatsViews.DonutView(context);
             donut.set(new String[]{"Deleted", "Edited", "Reactions", "Taken back", "Joined", "Left", "Removed", "Group changes"}, mix,
                     new int[]{red, orange, purple, 0xFFB39DDB, green, 0xFFF2C94C, 0xFFB71C1C, blue}, String.valueOf(sum(mix)), "events", null);
-            addChart(context, "Events by kind", "Share of each kind of event" + tap, donut, null, null);
+            addChart(context, "Events by kind", "Share of each kind of event  ·  tap for details", donut, null, null);
             if (sum(deleted) + sum(edited) > 0) {
                 bars(context, "Deleted & edited", b.per(), b.labels, new int[][]{deleted, edited},
                         new String[]{"Deleted", "Edited"}, new int[]{red, orange});
@@ -996,7 +1021,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                         int value = v - shift;
                         return (value > 0 ? "+" : "") + value;
                     });
-                    addChart(context, "Member trend", "Members gained or lost since the start of the period" + tap, line, null, null);
+                    addChart(context, "Member trend", "Members gained or lost since the start of the period  ·  tap for details", line, null, null);
                 }
             }
             if (sum(added) + sum(takenBack) > 0) {
@@ -1479,7 +1504,8 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             badgeView = new ImageView(context);
             badgeView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             badgeView.setPadding(AndroidUtilities.dp(3), AndroidUtilities.dp(3), AndroidUtilities.dp(3), AndroidUtilities.dp(3));
-            addView(badgeView, LayoutHelper.createFrame(18, 18, (rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, LINE_X + ICON_SIZE / 2 - 13, ICON_TOP + ICON_SIZE - 13, LINE_X + ICON_SIZE / 2 - 13, 0));
+            addView(badgeView, LayoutHelper.createFrame(18, 18, (rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP,
+                    rtl ? 0 : LINE_X + ICON_SIZE / 2 - 13, ICON_TOP + ICON_SIZE - 13, rtl ? LINE_X + ICON_SIZE / 2 - 13 : 0, 0));
 
             LinearLayout content = new LinearLayout(context);
             content.setOrientation(LinearLayout.VERTICAL);

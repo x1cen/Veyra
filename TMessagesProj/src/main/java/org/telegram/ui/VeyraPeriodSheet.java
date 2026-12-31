@@ -131,14 +131,18 @@ public final class VeyraPeriodSheet {
             int[] r = p == CUSTOM ? new int[]{state[1], state[2]} : range(p);
             month.setRange(r[0], p == ALL ? 0 : r[1] > 0 ? r[1] : (int) (System.currentTimeMillis() / 1000L), p == ALL);
             boolean waitingForEnd = p == CUSTOM && month.pendingStart != 0;
-            summary.setText(waitingForEnd ? "Now tap the last day" : p == ALL ? "Everything on this device" : label(p, r[0], r[1]));
+            if (waitingForEnd) {
+                summary.setText(shortDate(state[1]) + " · Tap another day for a range");
+            } else {
+                summary.setText(p == ALL ? "Everything on this device" : label(p, r[0], r[1]));
+            }
             chips.set(PRESETS, PRESET_TITLES, p == CUSTOM ? -2 : p, id -> {
                 state[0] = id;
                 month.pendingStart = 0;
                 month.showMonthOf(id == ALL ? (int) (System.currentTimeMillis() / 1000L) : range(id)[0]);
                 update[0].run();
             });
-            apply.setEnabled(!waitingForEnd);
+            apply.setEnabled(true);
         };
         month.onDay = day -> {
             if (month.pendingStart == 0) {
@@ -163,9 +167,6 @@ public final class VeyraPeriodSheet {
         }
         update[0].run();
         apply.setOnClickListener(v -> {
-            if (state[0] == CUSTOM && month.pendingStart != 0) {
-                return;
-            }
             sheet.dismiss();
             int[] r = state[0] == CUSTOM ? new int[]{state[1], state[2]} : range(state[0]);
             callback.onPeriod(state[0], r[0], r[1]);
@@ -263,25 +264,33 @@ public final class VeyraPeriodSheet {
         protected void onDraw(Canvas canvas) {
             int w = getMeasuredWidth();
             float cellW = w / 7f;
+            boolean rtl = LocaleController.isRTL;
             int accent = Theme.getColor(Theme.key_featuredStickers_addButton);
             int text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
             int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
 
-            // Month title with arrows.
+            // Month title with arrows (mirrored cleanly in RTL).
             Calendar c = first();
             String monthTitle = LocaleController.getInstance().getFormatterMonthYear().format(c.getTimeInMillis());
             titlePaint.setColor(text);
-            canvas.drawText(monthTitle, AndroidUtilities.dp(10), titleHeight / 2f + AndroidUtilities.dp(6), titlePaint);
-            drawArrow(canvas, w - AndroidUtilities.dp(70), titleHeight / 2f, true, canGoBack() ? accent : Theme.multAlpha(gray, 0.4f));
-            drawArrow(canvas, w - AndroidUtilities.dp(26), titleHeight / 2f, false, canGoForward() ? accent : Theme.multAlpha(gray, 0.4f));
+            titlePaint.setTextAlign(rtl ? Paint.Align.RIGHT : Paint.Align.LEFT);
+            canvas.drawText(monthTitle, rtl ? w - AndroidUtilities.dp(10) : AndroidUtilities.dp(10), titleHeight / 2f + AndroidUtilities.dp(6), titlePaint);
+            if (rtl) {
+                drawArrow(canvas, AndroidUtilities.dp(70), titleHeight / 2f, false, canGoBack() ? accent : Theme.multAlpha(gray, 0.4f));
+                drawArrow(canvas, AndroidUtilities.dp(26), titleHeight / 2f, true, canGoForward() ? accent : Theme.multAlpha(gray, 0.4f));
+            } else {
+                drawArrow(canvas, w - AndroidUtilities.dp(70), titleHeight / 2f, true, canGoBack() ? accent : Theme.multAlpha(gray, 0.4f));
+                drawArrow(canvas, w - AndroidUtilities.dp(26), titleHeight / 2f, false, canGoForward() ? accent : Theme.multAlpha(gray, 0.4f));
+            }
 
-            // Weekday letters.
+            // Weekday letters, aligned with the same column order as the day cells below.
             weekPaint.setColor(gray);
             Calendar wd = Calendar.getInstance();
             wd.set(Calendar.DAY_OF_WEEK, wd.getFirstDayOfWeek());
             for (int i = 0; i < 7; i++) {
                 String name = LocaleController.getInstance().getFormatterWeek().format(wd.getTimeInMillis());
-                canvas.drawText(name, cellW * i + cellW / 2f, titleHeight + AndroidUtilities.dp(17), weekPaint);
+                int col = rtl ? 6 - i : i;
+                canvas.drawText(name, cellW * col + cellW / 2f, titleHeight + AndroidUtilities.dp(17), weekPaint);
                 wd.add(Calendar.DAY_OF_WEEK, 1);
             }
 
@@ -294,7 +303,7 @@ public final class VeyraPeriodSheet {
                 c.set(Calendar.DAY_OF_MONTH, d);
                 int day = (int) (c.getTimeInMillis() / 1000L);
                 int index = start + d - 1;
-                int col = LocaleController.isRTL ? 6 - index % 7 : index % 7;
+                int col = rtl ? 6 - index % 7 : index % 7;
                 float cx = cellW * col + cellW / 2f;
                 float cy = top + cellHeight * (index / 7) + cellHeight / 2f;
                 boolean disabled = day > today || minDay != 0 && day < minDay;
@@ -304,8 +313,8 @@ public final class VeyraPeriodSheet {
                 boolean pending = pendingStart != 0 && day == pendingStart;
                 if (inRange && !(isStart && isEnd)) {
                     fill.setColor(Theme.multAlpha(accent, 0.16f));
-                    float left = isStart && !LocaleController.isRTL || isEnd && LocaleController.isRTL ? cx : cellW * col;
-                    float right = isEnd && !LocaleController.isRTL || isStart && LocaleController.isRTL ? cx : cellW * (col + 1);
+                    float left = isStart && !rtl || isEnd && rtl ? cx : cellW * col;
+                    float right = isEnd && !rtl || isStart && rtl ? cx : cellW * (col + 1);
                     rect.set(left, cy - radius, right, cy + radius);
                     canvas.drawRect(rect, fill);
                 }
@@ -352,14 +361,21 @@ public final class VeyraPeriodSheet {
             float x = event.getX();
             float y = event.getY();
             int w = getMeasuredWidth();
+            boolean rtl = LocaleController.isRTL;
             if (y < titleHeight) {
-                if (x > w - AndroidUtilities.dp(92) && x < w - AndroidUtilities.dp(48) && canGoBack()) {
+                boolean tappedBack = rtl
+                        ? (x >= AndroidUtilities.dp(48) && x < AndroidUtilities.dp(92))
+                        : (x > w - AndroidUtilities.dp(92) && x < w - AndroidUtilities.dp(48));
+                boolean tappedForward = rtl
+                        ? (x < AndroidUtilities.dp(48))
+                        : (x >= w - AndroidUtilities.dp(48));
+                if (tappedBack && canGoBack()) {
                     if (--monthIndex < 0) {
                         monthIndex = 11;
                         year--;
                     }
                     invalidate();
-                } else if (x >= w - AndroidUtilities.dp(48) && canGoForward()) {
+                } else if (tappedForward && canGoForward()) {
                     if (++monthIndex > 11) {
                         monthIndex = 0;
                         year++;
@@ -374,7 +390,7 @@ public final class VeyraPeriodSheet {
             }
             float cellW = w / 7f;
             int col = (int) (x / cellW);
-            if (LocaleController.isRTL) {
+            if (rtl) {
                 col = 6 - col;
             }
             int index = (int) ((y - top) / cellHeight) * 7 + col;

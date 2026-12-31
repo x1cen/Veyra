@@ -390,7 +390,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 () -> presentFragment(new VeyraActionLogDashboardActivity())
         ));
         r.add(VeyraSettingsRow.button("Clear All Action Logs", true, false, this::confirmClearActionLogs));
-        r.add(VeyraSettingsRow.info("Open it from the clock icon in a person's profile. Bots aren't logged."));
+        r.add(VeyraSettingsRow.info("Open it from ⋮ > Observation in a chat. Bots aren't logged."));
 
         r.add(VeyraSettingsRow.header("Group Action Log"));
         r.add(featureToggle(
@@ -403,7 +403,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
         ));
         r.add(retentionRow("Keep Group Entries For", "groupLogRetentionDays", "Keep Group Action Log Entries For"));
         r.add(VeyraSettingsRow.detail("All Groups' Logs", () -> "Every logged group in one timeline", false, () -> presentFragment(new VeyraGroupLogActivity(0))));
-        r.add(VeyraSettingsRow.info("Default: small private groups you don't manage. Open it from the clock icon in a group's profile."));
+        r.add(VeyraSettingsRow.info("Default: small private groups you don't manage. Open it from ⋮ > Observation in a group."));
     }
 
     private VeyraSettingsRow actionLogCategory(String title, String subtitle, String key, java.util.function.BooleanSupplier getter) {

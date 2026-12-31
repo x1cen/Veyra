@@ -103,16 +103,19 @@ public final class VeyraObservationSettings {
             }
             rows.add(VeyraSettingsRow.info("A local notification for each new event of the kinds you pick."));
         }
-        if (openDeleted != null || clearLog != null) {
-            rows.add(VeyraSettingsRow.header("This Chat"));
-            if (openDeleted != null) {
-                rows.add(VeyraSettingsRow.category(0xFFF2636A, 0xFFD94350, R.drawable.msg_delete, "Deleted Messages", openDeleted));
-            }
-            if (clearLog != null) {
-                rows.add(VeyraSettingsRow.button(clearTitle, true, true, clearLog));
+        boolean keptRemoved = VeyraRemovedChats.isKept(account, dialogId);
+        if (openDeleted != null || clearLog != null || keptRemoved) {
+            if (openDeleted != null || clearLog != null) {
+                rows.add(VeyraSettingsRow.header("This Chat"));
+                if (openDeleted != null) {
+                    rows.add(VeyraSettingsRow.category(0xFFF2636A, 0xFFD94350, R.drawable.msg_delete, "Deleted Messages", openDeleted));
+                }
+                if (clearLog != null) {
+                    rows.add(VeyraSettingsRow.button(clearTitle, true, true, clearLog));
+                }
             }
             String info = logInfo;
-            if (VeyraRemovedChats.isKept(account, dialogId)) {
+            if (keptRemoved) {
                 info = (info != null ? info + "\n\n" : "") + "You're no longer in this chat; it stays here read-only.";
             }
             rows.add(info != null ? VeyraSettingsRow.info(info) : VeyraSettingsRow.shadow());
@@ -150,11 +153,31 @@ public final class VeyraObservationSettings {
         refresh();
     }
 
-    // Rebuilds the rows (their states and subtitles), keeping the scroll position.
+    private List<VeyraSettingsRow> renderedRows;
+
+    // Updates row states/subtitles in place when structure is unchanged (preserving switch animations
+    // and scroll position), and rebuilds views only when rows are added or removed.
     public void refresh() {
+        ArrayList<VeyraSettingsRow> next = rows();
+        if (renderedRows != null && renderedRows.size() == next.size() && layout.getChildCount() == next.size()) {
+            boolean sameStructure = true;
+            for (int i = 0; i < next.size(); i++) {
+                if (renderedRows.get(i).type != next.get(i).type) {
+                    sameStructure = false;
+                    break;
+                }
+            }
+            if (sameStructure) {
+                List<VeyraSettingsRow> prev = renderedRows;
+                renderedRows = next;
+                updateInPlace(layout, prev, next);
+                return;
+            }
+        }
         int scroll = view.getScrollY();
+        renderedRows = next;
         layout.removeAllViews();
-        render(layout, rows());
+        render(layout, next);
         view.post(() -> view.scrollTo(0, scroll));
     }
 
@@ -162,11 +185,106 @@ public final class VeyraObservationSettings {
         return row.type == VeyraSettingsRow.Type.HEADER || row.type == VeyraSettingsRow.Type.SHADOW || row.type == VeyraSettingsRow.Type.INFO;
     }
 
+    private static void updateInPlace(LinearLayout into, List<VeyraSettingsRow> prevRows, List<VeyraSettingsRow> rows) {
+        for (int i = 0; i < rows.size(); i++) {
+            final VeyraSettingsRow row = rows.get(i);
+            final VeyraSettingsRow prev = prevRows != null && i < prevRows.size() ? prevRows.get(i) : null;
+            View cell = into.getChildAt(i);
+            boolean bottom = i == rows.size() - 1 || isBreak(rows.get(i + 1));
+            boolean divider = !isBreak(row) && !bottom;
+            switch (row.type) {
+                case HEADER:
+                    if (cell instanceof HeaderCell) ((HeaderCell) cell).setText(row.title);
+                    break;
+                case INFO:
+                    if (cell instanceof TextInfoPrivacyCell) ((TextInfoPrivacyCell) cell).setText(row.title);
+                    break;
+                case TOGGLE:
+                    if (cell instanceof TextCheckCell) {
+                        TextCheckCell check = (TextCheckCell) cell;
+                        boolean on = row.getter != null && row.getter.getAsBoolean();
+                        boolean sameLayout = prev != null
+                                && android.text.TextUtils.equals(prev.title, row.title)
+                                && ((prev.subtitle == null) == (row.subtitle == null));
+                        if (sameLayout) {
+                            if (row.subtitle != null) {
+                                check.getValueTextView().setText(row.subtitle);
+                            }
+                            if (check.isChecked() != on) {
+                                check.setChecked(on);
+                            }
+                        } else if (row.subtitle != null) {
+                            check.setTextAndValueAndCheck(row.title, row.subtitle, on, true, divider);
+                        } else {
+                            check.setTextAndCheck(row.title, on, divider);
+                        }
+                        check.setEnabled(row.isEnabled(), null);
+                        check.setOnClickListener(v -> {
+                            if (!row.isEnabled() || row.getter == null || row.setter == null) {
+                                return;
+                            }
+                            row.setter.accept(!row.getter.getAsBoolean());
+                            check.setChecked(row.getter.getAsBoolean());
+                            if (row.onToggled != null) {
+                                row.onToggled.run();
+                            }
+                        });
+                    }
+                    break;
+                case DETAIL:
+                    if (cell instanceof TextDetailSettingsCell) {
+                        TextDetailSettingsCell detail = (TextDetailSettingsCell) cell;
+                        detail.setTextAndValue(row.title, row.valueSupplier != null ? row.valueSupplier.get() : row.subtitle, divider);
+                        boolean enabled = row.isEnabled();
+                        detail.setEnabled(enabled);
+                        detail.getTextView().setAlpha(enabled ? 1f : 0.5f);
+                        detail.getValueTextView().setAlpha(enabled ? 1f : 0.5f);
+                        if (row.onClick != null) {
+                            detail.setOnClickListener(v -> {
+                                if (row.isEnabled()) row.onClick.run();
+                            });
+                        }
+                    }
+                    break;
+                case BUTTON:
+                    if (cell instanceof TextSettingsCell) {
+                        TextSettingsCell button = (TextSettingsCell) cell;
+                        button.setText(row.title, divider);
+                        button.setTextColor(Theme.getColor(row.redText ? Theme.key_text_RedRegular : Theme.key_windowBackgroundWhiteBlackText));
+                        if (row.onClick != null) {
+                            button.setOnClickListener(v -> {
+                                if (row.isEnabled()) row.onClick.run();
+                            });
+                        }
+                    }
+                    break;
+                case CATEGORY:
+                    if (cell instanceof VeyraSettingsBaseActivity.CategoryCell) {
+                        ((VeyraSettingsBaseActivity.CategoryCell) cell).set(
+                                row.iconColorTop != 0 ? row.iconColorTop : 0xFF4F85F6,
+                                row.iconColorBottom != 0 ? row.iconColorBottom : 0xFF3568E8,
+                                row.icon, row.title, row.subtitle, divider);
+                        if (row.onClick != null) {
+                            cell.setOnClickListener(v -> {
+                                if (row.isEnabled()) row.onClick.run();
+                            });
+                        }
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
     // The same look as VeyraSettingsBaseActivity's rows, in a plain LinearLayout.
     static void render(LinearLayout into, List<VeyraSettingsRow> rows) {
         Context context = into.getContext();
         for (int i = 0; i < rows.size(); i++) {
             final VeyraSettingsRow row = rows.get(i);
+            boolean top = !isBreak(row) && (i == 0 || isBreak(rows.get(i - 1)));
+            boolean bottom = !isBreak(row) && (i == rows.size() - 1 || isBreak(rows.get(i + 1)));
+            boolean divider = !isBreak(row) && !bottom;
             View cell;
             switch (row.type) {
                 case HEADER: {
@@ -193,9 +311,9 @@ public final class VeyraObservationSettings {
                     TextCheckCell check = new TextCheckCell(context);
                     boolean on = row.getter != null && row.getter.getAsBoolean();
                     if (row.subtitle != null) {
-                        check.setTextAndValueAndCheck(row.title, row.subtitle, on, true, false);
+                        check.setTextAndValueAndCheck(row.title, row.subtitle, on, true, divider);
                     } else {
-                        check.setTextAndCheck(row.title, on, false);
+                        check.setTextAndCheck(row.title, on, divider);
                     }
                     check.setEnabled(row.isEnabled(), null);
                     check.setOnClickListener(v -> {
@@ -216,7 +334,7 @@ public final class VeyraObservationSettings {
                     detail.setMultilineDetail(true);
                     detail.getValueTextView().setMaxLines(2);
                     detail.getValueTextView().setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    detail.setTextAndValue(row.title, row.valueSupplier != null ? row.valueSupplier.get() : row.subtitle, false);
+                    detail.setTextAndValue(row.title, row.valueSupplier != null ? row.valueSupplier.get() : row.subtitle, divider);
                     boolean enabled = row.isEnabled();
                     detail.setEnabled(enabled);
                     detail.getTextView().setAlpha(enabled ? 1f : 0.5f);
@@ -226,7 +344,7 @@ public final class VeyraObservationSettings {
                 }
                 case BUTTON: {
                     TextSettingsCell button = new TextSettingsCell(context);
-                    button.setText(row.title, false);
+                    button.setText(row.title, divider);
                     button.setTextColor(Theme.getColor(row.redText ? Theme.key_text_RedRegular : Theme.key_windowBackgroundWhiteBlackText));
                     cell = button;
                     break;
@@ -234,7 +352,7 @@ public final class VeyraObservationSettings {
                 case CATEGORY: {
                     VeyraSettingsBaseActivity.CategoryCell category = new VeyraSettingsBaseActivity.CategoryCell(context);
                     category.set(row.iconColorTop != 0 ? row.iconColorTop : 0xFF4F85F6, row.iconColorBottom != 0 ? row.iconColorBottom : 0xFF3568E8,
-                            row.icon, row.title, row.subtitle, false);
+                            row.icon, row.title, row.subtitle, divider);
                     cell = category;
                     break;
                 }
@@ -242,8 +360,6 @@ public final class VeyraObservationSettings {
                     continue;
             }
             if (!isBreak(row)) {
-                boolean top = i == 0 || isBreak(rows.get(i - 1));
-                boolean bottom = i == rows.size() - 1 || isBreak(rows.get(i + 1));
                 cell.setBackground(Theme.createRadSelectorDrawable(Theme.getColor(Theme.key_windowBackgroundWhite),
                         Theme.getColor(Theme.key_listSelector), top ? 14 : 0, bottom ? 14 : 0));
                 if (row.type != VeyraSettingsRow.Type.TOGGLE && row.onClick != null) {
