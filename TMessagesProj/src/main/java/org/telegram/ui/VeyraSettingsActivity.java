@@ -225,7 +225,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 false,
                 () -> presentFragment(new VeyraPrivacyAlertSettingsActivity())
         ));
-        r.add(VeyraSettingsRow.info("Detects exposed phone numbers, User IDs, mentions, forwarded messages, and phishing risks. Accessible anytime from the alert bell in the main top bar."));
+        r.add(VeyraSettingsRow.info("Detects exposed phone numbers, User IDs, mentions, forwarded messages, and phishing risks. Accessible from the main three-dot menu, with a dot indicator whenever unread alerts exist."));
     }
 
     private void showSyncWithTelegramAlert() {

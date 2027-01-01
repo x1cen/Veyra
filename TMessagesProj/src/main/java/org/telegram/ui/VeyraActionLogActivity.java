@@ -129,8 +129,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private static final int VIEW_CHAT_LABEL = 7;
     private static final int VIEW_CHAT_BUBBLE = 8;
     private static final int VIEW_CHAT_TOP_BAR = 9;
-    private static final int VIEW_CHAT_HEADER = 10;
-    private static final int VIEW_CHAT_EDIT_PREVIEW = 11;
+    private static final int VIEW_CHAT_FOOTER = 10;
 
     private static final int MSG_FILTER_ALL = 0;
     private static final int MSG_FILTER_DELETED = 1;
@@ -171,43 +170,30 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
     }
 
-    private static final class ChatHeaderRow {
-        final int accentColor;
-        final String badge;
+    private static final class ChatFooterRow {
+        final int dotColor;
+        final String status;
         final String meta;
         final String actionLabel;
-        final boolean firstAfterDay;
+        final boolean isOut;
         final int date;
-        final Runnable onHeaderClick;
+        final Runnable onStatusClick;
         final Runnable onActionClick;
 
-        ChatHeaderRow(int accentColor, String badge, String meta, String actionLabel,
-                      boolean firstAfterDay, int date, Runnable onHeaderClick, Runnable onActionClick) {
-            this.accentColor = accentColor;
-            this.badge = badge;
+        ChatFooterRow(int dotColor, String status, String meta, String actionLabel,
+                      boolean isOut, int date, Runnable onStatusClick, Runnable onActionClick) {
+            this.dotColor = dotColor;
+            this.status = status;
             this.meta = meta;
             this.actionLabel = actionLabel;
-            this.firstAfterDay = firstAfterDay;
+            this.isOut = isOut;
             this.date = date;
-            this.onHeaderClick = onHeaderClick;
+            this.onStatusClick = onStatusClick;
             this.onActionClick = onActionClick;
         }
     }
 
-    private static final class ChatEditPreviewRow {
-        final String beforeText;
-        final String hintLabel;
-        final int date;
-        final Runnable onToggle;
-
-        ChatEditPreviewRow(String beforeText, String hintLabel, int date, Runnable onToggle) {
-            this.beforeText = beforeText;
-            this.hintLabel = hintLabel;
-            this.date = date;
-            this.onToggle = onToggle;
-        }
-    }
-
+    // Centered frosted service pill used only for bulk non-bubble events (e.g. "Deleted 15 messages", "Chat cleared").
     private static final class ChatLabelRow {
         final int dotColor;
         final String badge;
@@ -228,21 +214,17 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
     private static final class ChatBubbleRow {
         final Item item;
-        final boolean isBefore;
         final boolean markDeleted;
         final byte[] blob;
         final String fallbackText;
-        final String prevTextForDiff;
         final int date;
         final String cacheKey;
 
-        ChatBubbleRow(Item item, boolean isBefore, boolean markDeleted, byte[] blob, String fallbackText, String prevTextForDiff, int date, String cacheKey) {
+        ChatBubbleRow(Item item, boolean markDeleted, byte[] blob, String fallbackText, int date, String cacheKey) {
             this.item = item;
-            this.isBefore = isBefore;
             this.markDeleted = markDeleted;
             this.blob = blob;
             this.fallbackText = fallbackText;
-            this.prevTextForDiff = prevTextForDiff;
             this.date = date;
             this.cacheKey = cacheKey;
         }
@@ -387,9 +369,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     // Chat-style Messages tab state (loaded off UI thread)
     private HashMap<Integer, byte[]> msgDeletedBlobs = new HashMap<>();
     private HashMap<Integer, ArrayList<VeyraEditHistoryManager.EditEntry>> msgEditHistories = new HashMap<>();
+    private HashMap<Integer, VeyraEditHistoryManager.EditEntry> msgEditCurrents = new HashMap<>();
     private HashMap<Integer, byte[]> msgStorageBlobs = new HashMap<>();
     private final HashMap<String, MessageObject> chatBubbleCache = new HashMap<>();
-    private final HashSet<String> expandedEdits = new HashSet<>();
     private int nextChatDisplayId = Integer.MAX_VALUE - 20;
     private TextSelectionHelper.ChatListTextSelectionHelper textSelectionHelper;
     private ChatMessageCell.ChatMessageCellDelegate messageDelegate;
@@ -471,10 +453,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         storage.getStorageQueue().postRunnable(() -> {
             HashMap<Integer, byte[]> delBlobs = VeyraDatabase.getInstance(account).loadDeletedMessageBlobs(did);
             HashMap<Integer, ArrayList<VeyraEditHistoryManager.EditEntry>> edits = VeyraEditHistoryManager.loadDialogEditHistories(account, did);
+            HashMap<Integer, VeyraEditHistoryManager.EditEntry> editCur = VeyraEditHistoryManager.loadDialogLatestCurrents(account, did);
             HashMap<Integer, byte[]> curBlobs = VeyraChatHistoryHelper.loadStorageBlobsForDialog(storage.getDatabase(), did, mids);
             AndroidUtilities.runOnUIThread(() -> {
                 msgDeletedBlobs = delBlobs;
                 msgEditHistories = edits;
+                msgEditCurrents = editCur;
                 msgStorageBlobs = curBlobs;
                 chatBubbleCache.clear();
                 if (isChatMessagesMode() && fragmentView != null) {
@@ -720,10 +704,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 rowDate = ((Item) o).date();
             } else if (o instanceof ChatBubbleRow) {
                 rowDate = ((ChatBubbleRow) o).date;
-            } else if (o instanceof ChatHeaderRow) {
-                rowDate = ((ChatHeaderRow) o).date;
-            } else if (o instanceof ChatEditPreviewRow) {
-                rowDate = ((ChatEditPreviewRow) o).date;
+            } else if (o instanceof ChatFooterRow) {
+                rowDate = ((ChatFooterRow) o).date;
             } else if (o instanceof ChatLabelRow) {
                 rowDate = ((ChatLabelRow) o).date;
             }
@@ -3219,57 +3201,61 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         String t = time(e.date);
         if (e.type == VeyraActionLog.TYPE_MESSAGE_DELETED) {
             String badge = e.extra == 1 ? "Deleted yours" : "Deleted";
+            boolean isOut = e.extra == 1;
             Runnable openChat = e.mid > 0 ? () -> openInChat(item) : null;
-            rows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_DELETED, badge, t,
-                    openChat != null ? "In Chat \u203A" : null, firstAfterDay, e.date, openChat, openChat));
             byte[] blob = e.mid > 0 ? msgDeletedBlobs.get(e.mid) : null;
             if (blob == null && e.mid > 0) blob = msgStorageBlobs.get(e.mid);
             String fallback = !isEmpty(e.oldValue) ? e.oldValue : "(message unavailable)";
-            rows.add(new ChatBubbleRow(item, false, true, blob, fallback, null, e.date, "del_" + e.id + "_" + e.mid));
+            rows.add(new ChatBubbleRow(item, true, blob, fallback, e.date, "del_" + e.id + "_" + e.mid));
+            ArrayList<VeyraEditHistoryManager.EditEntry> hist = e.mid > 0 ? msgEditHistories.get(e.mid) : null;
+            int editCount = hist != null ? hist.size() : 0;
+            Runnable openHistory = null;
+            String actionLabel = null;
+            if (e.mid > 0 && editCount > 0) {
+                VeyraEditHistoryManager.EditEntry savedCur = msgEditCurrents.get(e.mid);
+                byte[] curBlob = msgStorageBlobs.get(e.mid);
+                if (curBlob == null) curBlob = msgDeletedBlobs.get(e.mid);
+                if (curBlob == null && savedCur != null) curBlob = savedCur.data;
+                final byte[] finalCurBlob = curBlob;
+                final String finalCurText = savedCur != null && !isEmpty(savedCur.text) ? savedCur.text : e.oldValue;
+                final long sender = isOut ? UserConfig.getInstance(currentAccount).getClientUserId() : userId;
+                actionLabel = editCount > 1 ? editCount + " edits \u203A" : "1 edit \u203A";
+                openHistory = () -> VeyraChatHistoryHelper.openEditHistory(
+                        this, currentAccount, dialogId, e.mid, finalCurBlob, finalCurText, e.date, isOut, sender);
+            }
+            rows.add(new ChatFooterRow(VeyraChatHistoryHelper.COLOR_DELETED, badge, t,
+                    actionLabel, isOut, e.date, openChat, openHistory));
         } else if (e.type == VeyraActionLog.TYPE_MESSAGE_EDITED) {
             ArrayList<VeyraEditHistoryManager.EditEntry> hist = e.mid > 0 ? msgEditHistories.get(e.mid) : null;
+            VeyraEditHistoryManager.EditEntry savedCur = e.mid > 0 ? msgEditCurrents.get(e.mid) : null;
             int versions = Math.max(mergedEdits, hist != null ? hist.size() : 0);
-            String badge = versions > 1 ? "Edited \u00B7 " + versions + "x" : "Edited";
             String oldText = !isEmpty(earliestOld) ? earliestOld : e.oldValue;
             byte[] curBlob = e.mid > 0 ? msgStorageBlobs.get(e.mid) : null;
             if (curBlob == null && e.mid > 0) curBlob = msgDeletedBlobs.get(e.mid);
-            byte[] beforeBlob = VeyraChatHistoryHelper.findMatchingEditBlob(hist, oldText, e.date);
-            final byte[] histRefBlob = curBlob != null ? curBlob : beforeBlob;
-            final String editKey = e.mid > 0 ? ("mid_" + e.mid) : ("id_" + e.id);
-            final boolean expanded = expandedEdits.contains(editKey);
-            Runnable toggleExpand = () -> {
-                if (expandedEdits.contains(editKey)) {
-                    expandedEdits.remove(editKey);
-                } else {
-                    expandedEdits.add(editKey);
-                }
-                rebuild();
-            };
-            Runnable openHistory = e.mid > 0 ? () -> VeyraChatHistoryHelper.openEditHistory(this, currentAccount, dialogId, e.mid,
-                    histRefBlob, !isEmpty(e.newValue) ? e.newValue : oldText, e.date, false) : null;
-            rows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_EDITED, badge, t,
-                    expanded ? "Hide \u25B4" : "Original \u25BE", firstAfterDay, e.date, openHistory, toggleExpand));
-            if (expanded) {
-                rows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_BEFORE, "Before edit", null, true, e.date, null));
-                rows.add(new ChatBubbleRow(item, true, false, beforeBlob,
-                        !isEmpty(oldText) ? oldText : "(empty)", null, e.date, "ed_b_" + e.id + "_" + e.mid));
-                rows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_AFTER, "After edit", null, true, e.date, null));
-                rows.add(new ChatBubbleRow(item, false, false, curBlob,
-                        !isEmpty(e.newValue) ? e.newValue : "(empty)", oldText, e.date, "ed_a_" + e.id + "_" + e.mid));
-            } else {
-                rows.add(new ChatBubbleRow(item, false, false, curBlob,
-                        !isEmpty(e.newValue) ? e.newValue : "(empty)", oldText, e.date, "ed_a_" + e.id + "_" + e.mid));
-                rows.add(new ChatEditPreviewRow(oldText,
-                        versions > 1 ? "Compare (" + versions + ") \u25BE" : "Show bubble \u25BE",
-                        e.date, toggleExpand));
+            if (curBlob == null && savedCur != null) curBlob = savedCur.data;
+            String curText = !isEmpty(e.newValue) ? e.newValue : (savedCur != null ? savedCur.text : null);
+            byte[] displayBlob = curBlob;
+            if (displayBlob == null && isEmpty(curText)) {
+                displayBlob = VeyraChatHistoryHelper.findMatchingEditBlob(hist, oldText, e.date);
             }
+            String displayText = !isEmpty(curText) ? curText : "(empty)";
+            final byte[] finalCurBlob = curBlob;
+            final String finalCurText = curText;
+            Runnable openChat = e.mid > 0 ? () -> openInChat(item) : null;
+            Runnable openHistory = e.mid > 0 ? () -> VeyraChatHistoryHelper.openEditHistory(
+                    this, currentAccount, dialogId, e.mid, finalCurBlob, finalCurText, e.date, false, userId) : null;
+            String actionLabel = openHistory != null
+                    ? (versions > 1 ? versions + " edits \u203A" : "1 edit \u203A") : null;
+            rows.add(new ChatBubbleRow(item, false, displayBlob, displayText, e.date, "ed_a_" + e.id + "_" + e.mid));
+            rows.add(new ChatFooterRow(VeyraChatHistoryHelper.COLOR_EDITED, "Edited", t,
+                    actionLabel, false, e.date, openChat, openHistory));
         } else if (e.type == VeyraActionLog.TYPE_MESSAGES_DELETED) {
             String badge = e.extra > 0 ? "Deleted " + e.extra + " messages" : "Deleted messages";
-            rows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_DELETED, badge, t,
-                    "Archive \u203A", firstAfterDay, e.date, this::openDeletedMessages, this::openDeletedMessages));
+            rows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_DELETED, badge, t + " \u00B7 Archive \u203A",
+                    false, e.date, this::openDeletedMessages));
         } else if (e.type == VeyraActionLog.TYPE_CHAT_WIPED) {
-            rows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_DELETED, "Chat cleared", t,
-                    "Archive \u203A", firstAfterDay, e.date, this::openDeletedMessages, this::openDeletedMessages));
+            rows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_DELETED, "Chat cleared", t + " \u00B7 Archive \u203A",
+                    false, e.date, this::openDeletedMessages));
         } else {
             rows.add(item);
         }
@@ -3285,9 +3271,6 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         MessageObject obj = VeyraChatHistoryHelper.buildMessageObject(
                 currentAccount, dialogId, e.mid, displayId,
                 br.blob, br.fallbackText, br.date, out, sender, br.markDeleted, false);
-        if (!br.isBefore && !TextUtils.isEmpty(br.prevTextForDiff) && obj.messageOwner != null && !TextUtils.isEmpty(obj.messageOwner.message)) {
-            VeyraChatHistoryHelper.applyDiffHighlight(obj, br.prevTextForDiff, obj.messageOwner.message);
-        }
         chatBubbleCache.put(br.cacheKey, obj);
         return obj;
     }
@@ -3312,13 +3295,19 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (br != null && br.item.entry.mid > 0) {
             VeyraActionLog.Entry e = br.item.entry;
             options.add(R.drawable.msg_message, "Open in Chat", () -> openInChat(br.item));
-            if (e.type == VeyraActionLog.TYPE_MESSAGE_EDITED) {
+            ArrayList<VeyraEditHistoryManager.EditEntry> hist = msgEditHistories.get(e.mid);
+            if (e.type == VeyraActionLog.TYPE_MESSAGE_EDITED || (hist != null && !hist.isEmpty())) {
+                VeyraEditHistoryManager.EditEntry savedCur = msgEditCurrents.get(e.mid);
                 byte[] ref = msgStorageBlobs.get(e.mid);
                 if (ref == null) ref = msgDeletedBlobs.get(e.mid);
+                if (ref == null && savedCur != null) ref = savedCur.data;
                 final byte[] finalRef = ref;
-                options.add(R.drawable.msg_edit, "Full Edit History", () ->
+                final String curText = !isEmpty(e.newValue) ? e.newValue : (savedCur != null ? savedCur.text : null);
+                final boolean isOut = e.type == VeyraActionLog.TYPE_MESSAGE_DELETED && e.extra == 1;
+                final long sender = isOut ? UserConfig.getInstance(currentAccount).getClientUserId() : userId;
+                options.add(R.drawable.msg_edit, "Edit History", () ->
                         VeyraChatHistoryHelper.openEditHistory(this, currentAccount, dialogId, e.mid,
-                                finalRef, !isEmpty(e.newValue) ? e.newValue : e.oldValue, e.date, false));
+                                finalRef, curText, e.date, isOut, sender));
             }
         }
         VeyraChatHistoryHelper.addStandardMessageActions(this, currentAccount, options, cell, textSelectionHelper, () -> {
@@ -3361,8 +3350,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             if (o instanceof FilterChips) return VIEW_FILTERS;
             if (o instanceof ChatTopBarRow) return VIEW_CHAT_TOP_BAR;
             if (o instanceof ChatDayRow) return VIEW_CHAT_DAY;
-            if (o instanceof ChatHeaderRow) return VIEW_CHAT_HEADER;
-            if (o instanceof ChatEditPreviewRow) return VIEW_CHAT_EDIT_PREVIEW;
+            if (o instanceof ChatFooterRow) return VIEW_CHAT_FOOTER;
             if (o instanceof ChatLabelRow) return VIEW_CHAT_LABEL;
             if (o instanceof ChatBubbleRow) return VIEW_CHAT_BUBBLE;
             return VIEW_DAY;
@@ -3397,10 +3385,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 ChatActionCell actionCell = new ChatActionCell(context);
                 actionCell.setDelegate(new ChatActionCell.ChatActionCellDelegate() {});
                 view = actionCell;
-            } else if (viewType == VIEW_CHAT_HEADER) {
-                view = new VeyraChatHistoryHelper.EventHeaderCell(context);
-            } else if (viewType == VIEW_CHAT_EDIT_PREVIEW) {
-                view = new VeyraChatHistoryHelper.EditPreviewCell(context);
+            } else if (viewType == VIEW_CHAT_FOOTER) {
+                view = new VeyraChatHistoryHelper.MessageFooterCell(context);
             } else if (viewType == VIEW_CHAT_LABEL) {
                 view = new VeyraChatHistoryHelper.EventLabelCell(context);
             } else if (viewType == VIEW_CHAT_BUBBLE) {
@@ -3462,14 +3448,11 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                         }, tb.archiveLabel, tb.onOpenArchive);
             } else if (type == VIEW_CHAT_DAY) {
                 ((ChatActionCell) holder.itemView).setCustomText(((ChatDayRow) o).title);
-            } else if (type == VIEW_CHAT_HEADER) {
-                ChatHeaderRow hr = (ChatHeaderRow) o;
-                ((VeyraChatHistoryHelper.EventHeaderCell) holder.itemView).set(
-                        hr.accentColor, hr.badge, hr.meta, hr.actionLabel, hr.firstAfterDay,
-                        hr.onHeaderClick, hr.onActionClick);
-            } else if (type == VIEW_CHAT_EDIT_PREVIEW) {
-                ChatEditPreviewRow pr = (ChatEditPreviewRow) o;
-                ((VeyraChatHistoryHelper.EditPreviewCell) holder.itemView).set(pr.beforeText, pr.hintLabel, pr.onToggle);
+            } else if (type == VIEW_CHAT_FOOTER) {
+                ChatFooterRow fr = (ChatFooterRow) o;
+                ((VeyraChatHistoryHelper.MessageFooterCell) holder.itemView).set(
+                        fr.dotColor, fr.status, fr.meta, fr.actionLabel, fr.isOut, false,
+                        fr.onStatusClick, fr.onActionClick);
             } else if (type == VIEW_CHAT_LABEL) {
                 ChatLabelRow lr = (ChatLabelRow) o;
                 ((VeyraChatHistoryHelper.EventLabelCell) holder.itemView).set(lr.dotColor, lr.badge, lr.meta, lr.compact, lr.onClick);

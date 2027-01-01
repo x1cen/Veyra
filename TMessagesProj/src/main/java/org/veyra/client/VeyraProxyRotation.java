@@ -44,7 +44,7 @@ public final class VeyraProxyRotation implements NotificationCenter.Notification
     private static final VeyraProxyRotation INSTANCE = new VeyraProxyRotation();
 
     private static final long FRESH_CHECK_MS = 20_000L;
-    private static final long DNS_MIN_GRACE_MS = 10_000L;
+    private static final long DNS_MIN_GRACE_MS = 20_000L;
     private static final long CANDIDATE_WAIT_WINDOW_MS = 1_500L;
     private static final long ROUND_MAX_WAIT_MS = 12_000L;
     private static final long BASE_COOLDOWN_MS = 30_000L;

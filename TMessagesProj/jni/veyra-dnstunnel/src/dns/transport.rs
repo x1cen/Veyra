@@ -28,8 +28,8 @@ impl DnsTransport {
         metrics: Arc<TunnelMetrics>,
         shutdown: watch::Receiver<bool>,
     ) -> Result<Self, String> {
-        let (tx_out, rx_out) = mpsc::channel::<Vec<u8>>(256);
-        let (tx_in, rx_in) = mpsc::channel::<Vec<u8>>(256);
+        let (tx_out, rx_out) = mpsc::channel::<Vec<u8>>(512);
+        let (tx_in, rx_in) = mpsc::channel::<Vec<u8>>(512);
         let (rebind_tx, rebind_rx) = watch::channel(0u64);
 
         match config.transport {
@@ -98,9 +98,19 @@ impl DnsTransport {
         self.rx_in.lock().await.recv().await
     }
 
+    /// Discards any stale responses queued from a previous session before a fresh handshake starts.
+    pub async fn drain_incoming(&self) {
+        let mut rx = self.rx_in.lock().await;
+        while rx.try_recv().is_ok() {}
+    }
+
     pub fn trigger_rebind(&self) {
         let next = self.rebind_tx.borrow().wrapping_add(1);
         let _ = self.rebind_tx.send(next);
+    }
+
+    pub fn subscribe_rebind(&self) -> watch::Receiver<u64> {
+        self.rebind_tx.subscribe()
     }
 }
 
@@ -142,11 +152,51 @@ async fn bind_udp_for(target: SocketAddr) -> Result<UdpSocket, String> {
 struct ResolverHealth {
     addr: SocketAddr,
     unanswered: u32,
+    first_unanswered_at: Option<Instant>,
     cooldown_until: Option<Instant>,
+    consecutive_cooldowns: u32,
 }
 
-const RESOLVER_FAIL_THRESHOLD: u32 = 6;
-const RESOLVER_COOLDOWN: Duration = Duration::from_secs(10);
+const RESOLVER_FAIL_THRESHOLD: u32 = 10;
+const RESOLVER_FAIL_WINDOW: Duration = Duration::from_secs(5);
+const RESOLVER_BASE_COOLDOWN: Duration = Duration::from_secs(10);
+const RESOLVER_MAX_COOLDOWN: Duration = Duration::from_secs(30);
+
+/// Lightweight fixed-size query timestamp tracker for accurate per-query DNS RTT measurement.
+struct QueryRttTracker {
+    slots: [Option<(u16, Instant)>; 64],
+}
+
+impl QueryRttTracker {
+    fn new() -> Self {
+        Self { slots: [None; 64] }
+    }
+
+    fn record_sent(&mut self, pkt: &[u8], now: Instant) {
+        if pkt.len() >= 2 {
+            let qid = u16::from_be_bytes([pkt[0], pkt[1]]);
+            self.slots[(qid as usize) & 63] = Some((qid, now));
+        }
+    }
+
+    fn take_rtt_ms(&mut self, pkt: &[u8], now: Instant) -> Option<u32> {
+        if pkt.len() < 2 {
+            return None;
+        }
+        let qid = u16::from_be_bytes([pkt[0], pkt[1]]);
+        let slot = &mut self.slots[(qid as usize) & 63];
+        if let Some((stored_id, sent_at)) = *slot {
+            if stored_id == qid {
+                *slot = None;
+                let rtt = now.duration_since(sent_at).as_millis().min(60_000) as u32;
+                if rtt > 0 && rtt < 15_000 {
+                    return Some(rtt);
+                }
+            }
+        }
+        None
+    }
+}
 
 fn mark_resolver_reply(health: &std::sync::Mutex<Vec<ResolverHealth>>, src: SocketAddr) {
     if let Ok(mut list) = health.lock() {
@@ -164,16 +214,19 @@ fn mark_resolver_reply(health: &std::sync::Mutex<Vec<ResolverHealth>>, src: Sock
                     })
             {
                 entry.unanswered = 0;
+                entry.first_unanswered_at = None;
                 entry.cooldown_until = None;
+                entry.consecutive_cooldowns = 0;
                 break;
             }
         }
     }
 }
 
-fn pick_round_robin_resolver(
+fn pick_round_robin_resolver_at(
     health: &std::sync::Mutex<Vec<ResolverHealth>>,
     rr_index: &AtomicUsize,
+    now: Instant,
 ) -> Option<SocketAddr> {
     let mut list = health.lock().ok()?;
     if list.is_empty() {
@@ -183,7 +236,6 @@ fn pick_round_robin_resolver(
     if len == 1 {
         return Some(list[0].addr);
     }
-    let now = Instant::now();
     let start = rr_index.fetch_add(1, Ordering::Relaxed) % len;
 
     // Prefer a resolver that is not currently on cooldown.
@@ -202,21 +254,43 @@ fn pick_round_robin_resolver(
     // If all resolvers are in cooldown (e.g. transient network outage), fall back to round-robin.
     let idx = chosen.unwrap_or(start);
     let addr = list[idx].addr;
+    if list[idx].first_unanswered_at.is_none() {
+        list[idx].first_unanswered_at = Some(now);
+    }
     list[idx].unanswered = list[idx].unanswered.saturating_add(1);
 
-    if list[idx].unanswered >= RESOLVER_FAIL_THRESHOLD {
+    // Require BOTH sufficient unanswered queries AND elapsed time before deprioritizing so normal
+    // multi-packet bursts over high-RTT links never falsely blacklist a healthy resolver.
+    let silent_long_enough = list[idx]
+        .first_unanswered_at
+        .map(|since| now.duration_since(since) >= RESOLVER_FAIL_WINDOW)
+        .unwrap_or(false);
+
+    if list[idx].unanswered >= RESOLVER_FAIL_THRESHOLD && silent_long_enough {
         let has_other_healthy = list.iter().enumerate().any(|(i, e)| {
-            i != idx
-                && e.unanswered < RESOLVER_FAIL_THRESHOLD
-                && e.cooldown_until.map(|until| now >= until).unwrap_or(true)
+            i != idx && e.cooldown_until.map(|until| now >= until).unwrap_or(true)
         });
         if has_other_healthy {
-            list[idx].cooldown_until = Some(now + RESOLVER_COOLDOWN);
+            let mult = 1u32 << list[idx].consecutive_cooldowns.min(2);
+            let cooldown = (RESOLVER_BASE_COOLDOWN * mult).min(RESOLVER_MAX_COOLDOWN);
+            list[idx].cooldown_until = Some(now + cooldown);
             list[idx].unanswered = 0;
-            log::info!("Deprioritizing unresponsive UDP DNS resolver {addr} for 10s");
+            list[idx].first_unanswered_at = None;
+            list[idx].consecutive_cooldowns = list[idx].consecutive_cooldowns.saturating_add(1);
+            log::info!(
+                "Deprioritizing unresponsive UDP DNS resolver {addr} for {}s",
+                cooldown.as_secs()
+            );
         }
     }
     Some(addr)
+}
+
+fn pick_round_robin_resolver(
+    health: &std::sync::Mutex<Vec<ResolverHealth>>,
+    rr_index: &AtomicUsize,
+) -> Option<SocketAddr> {
+    pick_round_robin_resolver_at(health, rr_index, Instant::now())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -255,14 +329,16 @@ async fn spawn_udp_transport(
     let active_v4 = Arc::new(tokio::sync::RwLock::new(sock_v4));
     let active_v6 = Arc::new(tokio::sync::RwLock::new(sock_v6));
     let rr_index = Arc::new(AtomicUsize::new(0));
-    let last_send = Arc::new(Mutex::new(Instant::now()));
+    let rtt_tracker = Arc::new(std::sync::Mutex::new(QueryRttTracker::new()));
     let health = Arc::new(std::sync::Mutex::new(
         resolvers
             .iter()
             .map(|&addr| ResolverHealth {
                 addr,
                 unanswered: 0,
+                first_unanswered_at: None,
                 cooldown_until: None,
+                consecutive_cooldowns: 0,
             })
             .collect::<Vec<_>>(),
     ));
@@ -271,7 +347,7 @@ async fn spawn_udp_transport(
     let spawn_recv = |sock: Arc<UdpSocket>,
                       tx_in: mpsc::Sender<Vec<u8>>,
                       metrics: Arc<TunnelMetrics>,
-                      last_send: Arc<Mutex<Instant>>,
+                      rtt_tracker: Arc<std::sync::Mutex<QueryRttTracker>>,
                       health: Arc<std::sync::Mutex<Vec<ResolverHealth>>>,
                       mut stop: watch::Receiver<bool>| {
         tokio::spawn(async move {
@@ -286,14 +362,17 @@ async fn spawn_udp_transport(
                             Ok((n, src)) if n >= 12 => {
                                 metrics.inc_responses_recv();
                                 mark_resolver_reply(&health, src);
-                                if let Ok(sent_at) = last_send.try_lock() {
-                                    let rtt = sent_at.elapsed().as_millis().min(60_000) as u32;
-                                    if rtt > 0 && rtt < 15_000 {
+                                if let Ok(mut tracker) = rtt_tracker.try_lock() {
+                                    if let Some(rtt) = tracker.take_rtt_ms(&buf[..n], Instant::now()) {
                                         metrics.set_rtt_ms(rtt);
                                     }
                                 }
-                                if tx_in.send(buf[..n].to_vec()).await.is_err() {
-                                    break;
+                                // Non-blocking try_send ensures a reconnecting session never stalls
+                                // the OS UDP socket reader loop.
+                                match tx_in.try_send(buf[..n].to_vec()) {
+                                    Ok(()) => {}
+                                    Err(mpsc::error::TrySendError::Full(_)) => {}
+                                    Err(mpsc::error::TrySendError::Closed(_)) => break,
                                 }
                             }
                             Ok(_) => {}
@@ -314,7 +393,7 @@ async fn spawn_udp_transport(
             s,
             tx_in.clone(),
             metrics.clone(),
-            last_send.clone(),
+            rtt_tracker.clone(),
             health.clone(),
             gen_stop_rx.clone(),
         );
@@ -324,7 +403,7 @@ async fn spawn_udp_transport(
             s,
             tx_in.clone(),
             metrics.clone(),
-            last_send.clone(),
+            rtt_tracker.clone(),
             health.clone(),
             gen_stop_rx.clone(),
         );
@@ -332,6 +411,24 @@ async fn spawn_udp_transport(
 
     tokio::spawn(async move {
         let active_count = resolvers.len().min(spread_count.max(1));
+        let mut consecutive_send_errors: u32 = 0;
+
+        let rebind_sockets = |gen_stop_tx: &mut watch::Sender<bool>,
+                              health: &Arc<std::sync::Mutex<Vec<ResolverHealth>>>| {
+            let _ = gen_stop_tx.send(true);
+            let (new_stop_tx, new_stop_rx) = watch::channel(false);
+            *gen_stop_tx = new_stop_tx;
+            if let Ok(mut list) = health.lock() {
+                for entry in list.iter_mut() {
+                    entry.unanswered = 0;
+                    entry.first_unanswered_at = None;
+                    entry.cooldown_until = None;
+                    entry.consecutive_cooldowns = 0;
+                }
+            }
+            new_stop_rx
+        };
+
         loop {
             tokio::select! {
                 _ = shutdown.changed() => {
@@ -341,15 +438,8 @@ async fn spawn_udp_transport(
                     }
                 }
                 Ok(()) = rebind_rx.changed() => {
-                    let _ = gen_stop_tx.send(true);
-                    let (new_stop_tx, new_stop_rx) = watch::channel(false);
-                    gen_stop_tx = new_stop_tx;
-                    if let Ok(mut list) = health.lock() {
-                        for entry in list.iter_mut() {
-                            entry.unanswered = 0;
-                            entry.cooldown_until = None;
-                        }
-                    }
+                    consecutive_send_errors = 0;
+                    let new_stop_rx = rebind_sockets(&mut gen_stop_tx, &health);
                     if has_v4 {
                         if let Ok(s) = UdpSocket::bind("0.0.0.0:0").await {
                             let arc = Arc::new(s);
@@ -358,7 +448,7 @@ async fn spawn_udp_transport(
                                 arc,
                                 tx_in.clone(),
                                 metrics.clone(),
-                                last_send.clone(),
+                                rtt_tracker.clone(),
                                 health.clone(),
                                 new_stop_rx.clone(),
                             );
@@ -372,7 +462,7 @@ async fn spawn_udp_transport(
                                 arc,
                                 tx_in.clone(),
                                 metrics.clone(),
-                                last_send.clone(),
+                                rtt_tracker.clone(),
                                 health.clone(),
                                 new_stop_rx.clone(),
                             );
@@ -384,23 +474,66 @@ async fn spawn_udp_transport(
                         let _ = gen_stop_tx.send(true);
                         break;
                     };
-                    if let Ok(mut guard) = last_send.try_lock() {
-                        *guard = Instant::now();
+                    if let Ok(mut tracker) = rtt_tracker.try_lock() {
+                        tracker.record_sent(&pkt, Instant::now());
                     }
+                    let mut had_err = false;
                     match mode {
                         ResolverMode::Fanout => {
                             let targets = &resolvers[..active_count];
                             for &target in targets {
-                                send_udp_one(&active_v4, &active_v6, target, &pkt).await;
+                                if !send_udp_one(&active_v4, &active_v6, target, &pkt).await {
+                                    had_err = true;
+                                }
                                 metrics.inc_queries_sent();
                             }
                         }
                         ResolverMode::RoundRobin => {
                             if let Some(target) = pick_round_robin_resolver(&health, &rr_index) {
-                                send_udp_one(&active_v4, &active_v6, target, &pkt).await;
+                                if !send_udp_one(&active_v4, &active_v6, target, &pkt).await {
+                                    had_err = true;
+                                }
                                 metrics.inc_queries_sent();
                             }
                         }
+                    }
+                    if had_err {
+                        consecutive_send_errors = consecutive_send_errors.saturating_add(1);
+                        if consecutive_send_errors >= 5 {
+                            consecutive_send_errors = 0;
+                            log::info!("Auto-rebinding UDP DNS sockets after consecutive send errors");
+                            let new_stop_rx = rebind_sockets(&mut gen_stop_tx, &health);
+                            if has_v4 {
+                                if let Ok(s) = UdpSocket::bind("0.0.0.0:0").await {
+                                    let arc = Arc::new(s);
+                                    *active_v4.write().await = Some(arc.clone());
+                                    spawn_recv(
+                                        arc,
+                                        tx_in.clone(),
+                                        metrics.clone(),
+                                        rtt_tracker.clone(),
+                                        health.clone(),
+                                        new_stop_rx.clone(),
+                                    );
+                                }
+                            }
+                            if has_v6 {
+                                if let Ok(s) = UdpSocket::bind("[::]:0").await {
+                                    let arc = Arc::new(s);
+                                    *active_v6.write().await = Some(arc.clone());
+                                    spawn_recv(
+                                        arc,
+                                        tx_in.clone(),
+                                        metrics.clone(),
+                                        rtt_tracker.clone(),
+                                        health.clone(),
+                                        new_stop_rx.clone(),
+                                    );
+                                }
+                            }
+                        }
+                    } else {
+                        consecutive_send_errors = 0;
                     }
                 }
             }
@@ -415,16 +548,22 @@ async fn send_udp_one(
     v6: &tokio::sync::RwLock<Option<Arc<UdpSocket>>>,
     target: SocketAddr,
     pkt: &[u8],
-) {
+) -> bool {
     let sock = if target.is_ipv6() {
         v6.read().await.clone()
     } else {
         v4.read().await.clone()
     };
     if let Some(s) = sock {
-        if let Err(e) = s.send_to(pkt, target).await {
-            log::debug!("UDP send_to {target} error: {e}");
+        match s.send_to(pkt, target).await {
+            Ok(_) => true,
+            Err(e) => {
+                log::debug!("UDP send_to {target} error: {e}");
+                false
+            }
         }
+    } else {
+        false
     }
 }
 
@@ -477,8 +616,9 @@ fn spawn_tcp_transport(
                         break;
                     }
                     metrics_r.inc_responses_recv();
-                    if tx_in_clone.send(body).await.is_err() {
-                        break;
+                    match tx_in_clone.try_send(body) {
+                        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
                     }
                 }
             });
@@ -612,8 +752,9 @@ fn spawn_dot_transport(
                         break;
                     }
                     metrics_r.inc_responses_recv();
-                    if tx_in_clone.send(body).await.is_err() {
-                        break;
+                    match tx_in_clone.try_send(body) {
+                        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
                     }
                 }
             });
@@ -876,8 +1017,9 @@ fn spawn_doh_transport(
                         if rtt > 0 {
                             metrics.set_rtt_ms(rtt);
                         }
-                        if tx_in.send(resp).await.is_err() {
-                            break;
+                        match tx_in.try_send(resp) {
+                            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                            Err(mpsc::error::TrySendError::Closed(_)) => break,
                         }
                     }
                     Ok(DohOutcome::RateLimited(retry_secs)) => {
@@ -1308,27 +1450,48 @@ mod tests {
             ResolverHealth {
                 addr: dead,
                 unanswered: 0,
+                first_unanswered_at: None,
                 cooldown_until: None,
+                consecutive_cooldowns: 0,
             },
             ResolverHealth {
                 addr: good,
                 unanswered: 0,
+                first_unanswered_at: None,
                 cooldown_until: None,
+                consecutive_cooldowns: 0,
             },
         ]);
         let rr = AtomicUsize::new(0);
+        let t0 = Instant::now();
 
-        // Simulate queries where `good` always replies and `dead` never replies.
-        for _ in 0..(RESOLVER_FAIL_THRESHOLD * 2 + 2) {
-            let picked = pick_round_robin_resolver(&health, &rr).unwrap();
+        // Short multi-packet burst (before RESOLVER_FAIL_WINDOW elapses) must NOT blacklist either resolver.
+        let mut dead_burst_picks = 0usize;
+        let mut good_burst_picks = 0usize;
+        for _ in 0..(RESOLVER_FAIL_THRESHOLD * 4) {
+            let picked = pick_round_robin_resolver_at(&health, &rr, t0 + Duration::from_millis(200)).unwrap();
+            if picked == dead {
+                dead_burst_picks += 1;
+            } else if picked == good {
+                good_burst_picks += 1;
+            }
+        }
+        assert!(dead_burst_picks >= RESOLVER_FAIL_THRESHOLD as usize);
+        assert!(good_burst_picks >= RESOLVER_FAIL_THRESHOLD as usize);
+
+        // Once `good` replies and RESOLVER_FAIL_WINDOW elapses with `dead` still silent,
+        // `dead` must enter cooldown and subsequent picks go exclusively to `good`.
+        mark_resolver_reply(&health, good);
+        let t_after = t0 + RESOLVER_FAIL_WINDOW + Duration::from_secs(1);
+        for _ in 0..4 {
+            let picked = pick_round_robin_resolver_at(&health, &rr, t_after).unwrap();
             if picked == good {
                 mark_resolver_reply(&health, good);
             }
         }
 
-        // Now `dead` must be on cooldown and all subsequent picks should go to `good`.
         for _ in 0..10 {
-            let picked = pick_round_robin_resolver(&health, &rr).unwrap();
+            let picked = pick_round_robin_resolver_at(&health, &rr, t_after + Duration::from_millis(50)).unwrap();
             assert_eq!(picked, good);
             mark_resolver_reply(&health, good);
         }

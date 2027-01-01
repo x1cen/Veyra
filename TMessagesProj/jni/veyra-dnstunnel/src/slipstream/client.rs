@@ -6,18 +6,99 @@ use crate::slipstream::dns_codec::{
     SLIPSTREAM_DEFAULT_EDNS0, SLIPSTREAM_SNI,
 };
 use crate::slipstream::ffi::{PicoquicClientParams, PicoquicHandle, QuicEvent};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{lookup_host, UdpSocket};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 const MAX_DNS_UDP_BUF: usize = 4096;
-const STREAM_RECV_CHANNEL_CAP: usize = 64;
-const STREAM_MAX_QUEUED_RX_BYTES: usize = 1024 * 1024;
+/// Byte ceiling for each QUIC stream's local receive buffer (2x QUIC's 1 MiB stream window).
+/// Because picoquic runs in stream_data_consumption_mode, QUIC flow control natively bounds
+/// unread bytes to 1 MiB; this cap guarantees zero silent packet drops and never spuriously
+/// resets streams on small-packet bursts.
+const STREAM_MAX_QUEUED_RX_BYTES: usize = 2 * 1024 * 1024;
 const STREAM_MAX_QUEUED_TX_BYTES: usize = 256 * 1024;
+const REBIND_VERIFY_TIMEOUT: Duration = Duration::from_secs(6);
+
+struct SlipstreamRecvInner {
+    chunks: VecDeque<Vec<u8>>,
+    buffered_bytes: usize,
+    eof: bool,
+}
+
+/// Non-blocking byte-bounded receive queue per Slipstream QUIC stream.
+struct SlipstreamRecvQueue {
+    inner: std::sync::Mutex<SlipstreamRecvInner>,
+    notify: Notify,
+}
+
+impl SlipstreamRecvQueue {
+    fn new() -> Self {
+        Self {
+            inner: std::sync::Mutex::new(SlipstreamRecvInner {
+                chunks: VecDeque::new(),
+                buffered_bytes: 0,
+                eof: false,
+            }),
+            notify: Notify::new(),
+        }
+    }
+
+    fn push(&self, data: Vec<u8>) -> bool {
+        if data.is_empty() {
+            return true;
+        }
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        if guard.eof {
+            return false;
+        }
+        if guard.buffered_bytes.saturating_add(data.len()) > STREAM_MAX_QUEUED_RX_BYTES {
+            log::warn!(
+                "Slipstream stream recv buffer overflow ({} bytes), closing stream recv",
+                guard.buffered_bytes
+            );
+            guard.eof = true;
+            drop(guard);
+            self.notify.notify_waiters();
+            return false;
+        }
+        guard.buffered_bytes += data.len();
+        guard.chunks.push_back(data);
+        drop(guard);
+        self.notify.notify_one();
+        true
+    }
+
+    fn close_rx(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.eof = true;
+        }
+        self.notify.notify_waiters();
+    }
+
+    async fn pop(&self) -> Option<Vec<u8>> {
+        loop {
+            let notified = self.notify.notified();
+            {
+                let mut guard = self.inner.lock().ok()?;
+                if let Some(chunk) = guard.chunks.pop_front() {
+                    guard.buffered_bytes = guard.buffered_bytes.saturating_sub(chunk.len());
+                    return Some(chunk);
+                }
+                if guard.eof {
+                    return None;
+                }
+            }
+            notified.await;
+        }
+    }
+}
 
 enum DriverCmd {
     OpenStream {
@@ -27,7 +108,7 @@ enum DriverCmd {
         stream_id: u64,
         data: Vec<u8>,
         fin: bool,
-        ack: Option<oneshot::Sender<()>>,
+        ack: Option<oneshot::Sender<Result<(), String>>>,
     },
     Consumed {
         stream_id: u64,
@@ -66,7 +147,7 @@ impl SlipstreamSession {
 pub struct SlipstreamStream {
     stream_id: u64,
     cmd_tx: mpsc::Sender<DriverCmd>,
-    rx: mpsc::Receiver<Vec<u8>>,
+    rx: Arc<SlipstreamRecvQueue>,
     rx_offset: u64,
     read_buf: Vec<u8>,
     read_pos: usize,
@@ -96,7 +177,7 @@ impl SlipstreamStream {
 pub struct SlipstreamReader {
     stream_id: u64,
     cmd_tx: mpsc::Sender<DriverCmd>,
-    rx: mpsc::Receiver<Vec<u8>>,
+    rx: Arc<SlipstreamRecvQueue>,
     rx_offset: u64,
     read_buf: Vec<u8>,
     read_pos: usize,
@@ -122,7 +203,7 @@ impl SlipstreamReader {
         if self.eof {
             return Ok(0);
         }
-        match self.rx.recv().await {
+        match self.rx.pop().await {
             Some(chunk) if !chunk.is_empty() => {
                 self.rx_offset = self.rx_offset.saturating_add(chunk.len() as u64);
                 let _ = self.cmd_tx.try_send(DriverCmd::Consumed {
@@ -153,7 +234,10 @@ pub struct SlipstreamWriter {
 
 impl SlipstreamWriter {
     pub async fn write_all(&self, data: &[u8]) -> Result<(), String> {
-        if self.closed || data.is_empty() {
+        if self.closed {
+            return Err("Slipstream stream writer closed".to_string());
+        }
+        if data.is_empty() {
             return Ok(());
         }
         for chunk in data.chunks(16_384) {
@@ -167,7 +251,8 @@ impl SlipstreamWriter {
                 })
                 .await
                 .map_err(|_| "Slipstream driver closed".to_string())?;
-            let _ = rx.await;
+            rx.await
+                .map_err(|_| "Slipstream driver closed while writing".to_string())??;
         }
         Ok(())
     }
@@ -200,15 +285,17 @@ impl Drop for SlipstreamWriter {
 }
 
 struct StreamRxState {
-    tx: mpsc::Sender<Vec<u8>>,
+    rx_queue: Arc<SlipstreamRecvQueue>,
     received_offset: u64,
     consumed_offset: u64,
     overflowed: bool,
+    write_closed: bool,
+    read_closed: bool,
 }
 
 struct PendingWriteAck {
     stream_id: u64,
-    ack: oneshot::Sender<()>,
+    ack: oneshot::Sender<Result<(), String>>,
 }
 
 /// Spawns a Slipstream QUIC-over-DNS client session on a dedicated OS thread
@@ -217,7 +304,7 @@ struct PendingWriteAck {
 pub fn spawn_slipstream_session(
     config: TunnelConfig,
     metrics: Arc<TunnelMetrics>,
-    background: Arc<AtomicBool>,
+    background_rx: watch::Receiver<bool>,
     rebind_rx: watch::Receiver<u64>,
     shutdown_rx: watch::Receiver<bool>,
 ) -> (SlipstreamSession, oneshot::Receiver<Result<(), String>>) {
@@ -249,7 +336,7 @@ pub fn spawn_slipstream_session(
             rt.block_on(run_slipstream_loop(
                 config,
                 metrics,
-                background,
+                background_rx,
                 rebind_rx,
                 shutdown_rx,
                 cmd_tx,
@@ -321,7 +408,7 @@ async fn bind_udp_sockets(
 async fn run_slipstream_loop(
     config: TunnelConfig,
     metrics: Arc<TunnelMetrics>,
-    background: Arc<AtomicBool>,
+    mut background_rx: watch::Receiver<bool>,
     mut rebind_rx: watch::Receiver<u64>,
     mut shutdown_rx: watch::Receiver<bool>,
     cmd_tx: mpsc::Sender<DriverCmd>,
@@ -407,17 +494,28 @@ async fn run_slipstream_loop(
         client_mtu
     };
     let base_idle_poll_ms = config.idle_poll_ms.clamp(50, 10_000);
+    let dead_rx_timeout = Duration::from_millis(config.idle_timeout_ms.clamp(30_000, 90_000));
 
     let mut next_stream_id: u64 = 0;
     let mut streams: HashMap<u64, StreamRxState> = HashMap::new();
     let mut pending_acks: Vec<PendingWriteAck> = Vec::new();
-    let mut multi_stream_mode = false;
     let mut secondary_paths_probed = false;
     let mut last_tx_at = Instant::now();
     let mut last_poll_at = Instant::now();
+    let mut last_valid_rx_at = Instant::now();
     let mut handshake_started = Instant::now();
+    let mut rebind_verify_deadline: Option<Instant> = None;
+    let mut consecutive_send_errors: u32 = 0;
     let mut recv_buf_v4 = vec![0u8; MAX_DNS_UDP_BUF];
     let mut recv_buf_v6 = vec![0u8; MAX_DNS_UDP_BUF];
+
+    let is_authoritative_target = |target: SocketAddr| -> bool {
+        resolvers
+            .iter()
+            .find(|(addr, _)| *addr == target)
+            .map(|(_, auth)| *auth)
+            .unwrap_or(primary_auth)
+    };
 
     let local_addr_for = |target: SocketAddr,
                           v4: &Option<UdpSocket>,
@@ -439,7 +537,8 @@ async fn run_slipstream_loop(
                     v4: &Option<UdpSocket>,
                     v6: &Option<UdpSocket>,
                     metrics: &TunnelMetrics,
-                    last_tx_at: &mut Instant| {
+                    last_tx_at: &mut Instant,
+                    consecutive_send_errors: &mut u32| {
         let mut sent_queries = 0usize;
         let now_us = PicoquicHandle::current_time_us();
         for _ in 0..32 {
@@ -459,16 +558,25 @@ async fn run_slipstream_loop(
             let Some(sock) = sock else {
                 continue;
             };
+            let rd = !is_authoritative_target(target);
             for seg in prepared.segments() {
                 if seg.is_empty() {
                     continue;
                 }
                 let qid: u16 = rand::random();
-                if let Ok(wire) = encode_slipstream_query(qid, seg, &domain, edns0_size) {
-                    if sock.try_send_to(&wire, target).is_ok() {
-                        metrics.inc_queries_sent();
-                        sent_queries += 1;
-                        *last_tx_at = Instant::now();
+                if let Ok(wire) = encode_slipstream_query(qid, seg, &domain, edns0_size, rd) {
+                    match sock.try_send_to(&wire, target) {
+                        Ok(_) => {
+                            metrics.inc_queries_sent();
+                            sent_queries += 1;
+                            *last_tx_at = Instant::now();
+                            *consecutive_send_errors = 0;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(e) => {
+                            log::debug!("Slipstream UDP send_to {target} error: {e}");
+                            *consecutive_send_errors = consecutive_send_errors.saturating_add(1);
+                        }
                     }
                 }
             }
@@ -477,24 +585,41 @@ async fn run_slipstream_loop(
     };
 
     // Send initial ClientHello packets immediately.
-    flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+    flush_tx(
+        &mut pq,
+        &sock_v4,
+        &sock_v6,
+        &metrics,
+        &mut last_tx_at,
+        &mut consecutive_send_errors,
+    );
 
     loop {
         if *shutdown_rx.borrow() {
             pq.close(0);
-            flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+            flush_tx(
+                &mut pq,
+                &sock_v4,
+                &sock_v6,
+                &metrics,
+                &mut last_tx_at,
+                &mut consecutive_send_errors,
+            );
             break;
         }
 
-        // Release pending write backpressure ACKs once stream send queues have room.
-        pending_acks.retain_mut(|item| {
-            if pq.stream_send_queued_bytes(item.stream_id) < STREAM_MAX_QUEUED_TX_BYTES {
-                // Take ownership by swapping with a dummy channel isn't needed; handle below.
-                false
+        // Release pending write backpressure ACKs cleanly once stream send queues have room.
+        let mut still_pending = Vec::with_capacity(pending_acks.len());
+        for item in pending_acks.drain(..) {
+            if !streams.contains_key(&item.stream_id) {
+                let _ = item.ack.send(Err("Slipstream stream closed".to_string()));
+            } else if pq.stream_send_queued_bytes(item.stream_id) < STREAM_MAX_QUEUED_TX_BYTES {
+                let _ = item.ack.send(Ok(()));
             } else {
-                true
+                still_pending.push(item);
             }
-        });
+        }
+        pending_acks = still_pending;
 
         // Handshake timeout check (20s).
         if !pq.is_ready() && handshake_started.elapsed() > Duration::from_secs(20) {
@@ -503,11 +628,52 @@ async fn run_slipstream_loop(
             break;
         }
 
+        // If a network switch rebind did not produce any valid QUIC reply within 6s, reconnect cleanly.
+        if let Some(deadline) = rebind_verify_deadline {
+            if Instant::now() >= deadline {
+                let msg = "Slipstream path unresponsive after network change, reconnecting".to_string();
+                log::info!("{msg}");
+                metrics.set_error(msg);
+                break;
+            }
+        }
+
+        // Detect silent dead peer after handshake (e.g. NAT expiration without ICMP/QUIC close).
+        if pq.is_ready() && last_valid_rx_at.elapsed() >= dead_rx_timeout {
+            let msg = "Slipstream session silent beyond idle timeout, reconnecting".to_string();
+            log::warn!("{msg}");
+            metrics.set_error(msg);
+            break;
+        }
+
+        // Auto-rebind UDP sockets if OS reports repeated send failures (e.g. VPN/interface change).
+        if consecutive_send_errors >= 5 {
+            consecutive_send_errors = 0;
+            log::info!("Slipstream auto-rebinding UDP sockets after consecutive send errors");
+            if let Ok((new_v4, new_v6)) = bind_udp_sockets(&resolvers).await {
+                sock_v4 = new_v4;
+                sock_v6 = new_v6;
+                if pq.is_ready() {
+                    rebind_verify_deadline = Some(Instant::now() + REBIND_VERIFY_TIMEOUT);
+                    pq.request_poll();
+                }
+                flush_tx(
+                    &mut pq,
+                    &sock_v4,
+                    &sock_v6,
+                    &metrics,
+                    &mut last_tx_at,
+                    &mut consecutive_send_errors,
+                );
+            }
+        }
+
         // Process all queued picoquic events.
         let mut got_closed = false;
         for ev in pq.drain_events() {
             match ev {
                 QuicEvent::Ready => {
+                    last_valid_rx_at = Instant::now();
                     metrics.clear_error();
                     metrics.set_state(TunnelState::Connected);
                     if let Some(tx) = ready_tx.take() {
@@ -542,51 +708,41 @@ async fn run_slipstream_loop(
                     data,
                     fin,
                 } => {
+                    let mut remove_stream = false;
                     if let Some(st) = streams.get_mut(&stream_id) {
                         if !data.is_empty() {
                             st.received_offset = st.received_offset.saturating_add(data.len() as u64);
-                            let queued = st.received_offset.saturating_sub(st.consumed_offset);
-                            if multi_stream_mode && queued as usize > STREAM_MAX_QUEUED_RX_BYTES {
-                                if !st.overflowed {
-                                    st.overflowed = true;
-                                    pq.stop_sending(stream_id, 1);
-                                }
+                            if !st.overflowed && !st.rx_queue.push(data) {
+                                st.overflowed = true;
+                                pq.stop_sending(stream_id, 1);
                                 st.consumed_offset = st.received_offset;
                                 pq.stream_data_consumed(stream_id, st.consumed_offset);
-                            } else if !st.overflowed {
-                                match st.tx.try_send(data) {
-                                    Ok(()) => {}
-                                    Err(mpsc::error::TrySendError::Full(d)) => {
-                                        // Under multi-stream cap, shed stream; under single-stream, backpressure holds.
-                                        if multi_stream_mode {
-                                            st.overflowed = true;
-                                            pq.stop_sending(stream_id, 1);
-                                            st.consumed_offset = st.received_offset;
-                                            pq.stream_data_consumed(stream_id, st.consumed_offset);
-                                        } else {
-                                            let _ = st.tx.try_send(d);
-                                        }
-                                    }
-                                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                                        pq.stop_sending(stream_id, 0);
-                                        st.consumed_offset = st.received_offset;
-                                        pq.stream_data_consumed(stream_id, st.consumed_offset);
-                                    }
-                                }
+                            } else if st.overflowed {
+                                st.consumed_offset = st.received_offset;
+                                pq.stream_data_consumed(stream_id, st.consumed_offset);
                             }
                         }
                         if fin {
+                            st.read_closed = true;
                             st.consumed_offset = st.received_offset;
                             pq.stream_data_consumed(stream_id, st.consumed_offset);
-                            streams.remove(&stream_id);
+                            st.rx_queue.close_rx();
+                            if st.write_closed {
+                                remove_stream = true;
+                            }
                         }
                     } else {
                         // Data for an unknown or closed stream: consume to avoid blocking connection.
                         pq.stop_sending(stream_id, 0);
                     }
+                    if remove_stream {
+                        streams.remove(&stream_id);
+                    }
                 }
                 QuicEvent::StreamReset(stream_id) | QuicEvent::StopSending(stream_id) => {
-                    streams.remove(&stream_id);
+                    if let Some(st) = streams.remove(&stream_id) {
+                        st.rx_queue.close_rx();
+                    }
                 }
                 QuicEvent::PathEvent { .. } => {}
             }
@@ -602,11 +758,11 @@ async fn run_slipstream_loop(
         }
 
         // Compute adaptive poll interval (faster with open streams, slower in background).
-        let is_bg = background.load(Ordering::Relaxed);
+        let is_bg = *background_rx.borrow();
         let effective_poll_ms = if is_bg {
             base_idle_poll_ms.saturating_mul(3).max(3000)
         } else if !streams.is_empty() {
-            base_idle_poll_ms.min(80)
+            base_idle_poll_ms.min(60)
         } else {
             base_idle_poll_ms
         };
@@ -617,7 +773,14 @@ async fn run_slipstream_loop(
         {
             pq.request_poll();
             last_poll_at = Instant::now();
-            flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+            flush_tx(
+                &mut pq,
+                &sock_v4,
+                &sock_v6,
+                &metrics,
+                &mut last_tx_at,
+                &mut consecutive_send_errors,
+            );
         }
 
         let now_us = PicoquicHandle::current_time_us();
@@ -646,43 +809,114 @@ async fn run_slipstream_loop(
                     continue;
                 }
             }
+            Ok(()) = background_rx.changed() => {
+                if !*background_rx.borrow() && pq.is_ready() {
+                    pq.request_poll();
+                    last_poll_at = Instant::now();
+                    flush_tx(
+                        &mut pq,
+                        &sock_v4,
+                        &sock_v6,
+                        &metrics,
+                        &mut last_tx_at,
+                        &mut consecutive_send_errors,
+                    );
+                }
+            }
             Ok(()) = rebind_rx.changed() => {
+                consecutive_send_errors = 0;
                 if let Ok((new_v4, new_v6)) = bind_udp_sockets(&resolvers).await {
                     sock_v4 = new_v4;
                     sock_v6 = new_v6;
-                    handshake_started = Instant::now();
                     if pq.is_ready() {
+                        // Verify path survives the new socket/network; otherwise trigger fast reconnect.
+                        rebind_verify_deadline = Some(Instant::now() + REBIND_VERIFY_TIMEOUT);
                         pq.request_poll();
+                    } else {
+                        handshake_started = Instant::now();
                     }
-                    flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+                    flush_tx(
+                        &mut pq,
+                        &sock_v4,
+                        &sock_v6,
+                        &metrics,
+                        &mut last_tx_at,
+                        &mut consecutive_send_errors,
+                    );
                 }
             }
             Some((n, src)) = recv_v4 => {
                 metrics.inc_responses_recv();
                 if let Some(mut quic_pkt) = decode_slipstream_response(&recv_buf_v4[..n]) {
+                    last_valid_rx_at = Instant::now();
+                    rebind_verify_deadline = None;
                     let local = local_addr_for(src, &sock_v4, &sock_v6);
                     let now_us = PicoquicHandle::current_time_us();
                     pq.incoming_packet(&mut quic_pkt, src, local, now_us);
-                    let sent = flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+                    let sent = flush_tx(
+                        &mut pq,
+                        &sock_v4,
+                        &sock_v6,
+                        &metrics,
+                        &mut last_tx_at,
+                        &mut consecutive_send_errors,
+                    );
                     // Burst-drain: server replied with data and might have more queued packets.
-                    if sent == 0 && pq.is_ready() && (!pq.has_ready_stream() || pq.is_flow_blocked()) {
-                        pq.request_poll();
-                        last_poll_at = Instant::now();
-                        flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+                    if pq.is_ready() && (!pq.has_ready_stream() || pq.is_flow_blocked()) {
+                        let extra_polls = if sent == 0 {
+                            if !streams.is_empty() { 2 } else { 1 }
+                        } else {
+                            0
+                        };
+                        for _ in 0..extra_polls {
+                            pq.request_poll();
+                            last_poll_at = Instant::now();
+                            flush_tx(
+                                &mut pq,
+                                &sock_v4,
+                                &sock_v6,
+                                &metrics,
+                                &mut last_tx_at,
+                                &mut consecutive_send_errors,
+                            );
+                        }
                     }
                 }
             }
             Some((n, src)) = recv_v6 => {
                 metrics.inc_responses_recv();
                 if let Some(mut quic_pkt) = decode_slipstream_response(&recv_buf_v6[..n]) {
+                    last_valid_rx_at = Instant::now();
+                    rebind_verify_deadline = None;
                     let local = local_addr_for(src, &sock_v4, &sock_v6);
                     let now_us = PicoquicHandle::current_time_us();
                     pq.incoming_packet(&mut quic_pkt, src, local, now_us);
-                    let sent = flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
-                    if sent == 0 && pq.is_ready() && (!pq.has_ready_stream() || pq.is_flow_blocked()) {
-                        pq.request_poll();
-                        last_poll_at = Instant::now();
-                        flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+                    let sent = flush_tx(
+                        &mut pq,
+                        &sock_v4,
+                        &sock_v6,
+                        &metrics,
+                        &mut last_tx_at,
+                        &mut consecutive_send_errors,
+                    );
+                    if pq.is_ready() && (!pq.has_ready_stream() || pq.is_flow_blocked()) {
+                        let extra_polls = if sent == 0 {
+                            if !streams.is_empty() { 2 } else { 1 }
+                        } else {
+                            0
+                        };
+                        for _ in 0..extra_polls {
+                            pq.request_poll();
+                            last_poll_at = Instant::now();
+                            flush_tx(
+                                &mut pq,
+                                &sock_v4,
+                                &sock_v6,
+                                &metrics,
+                                &mut last_tx_at,
+                                &mut consecutive_send_errors,
+                            );
+                        }
                     }
                 }
             }
@@ -691,20 +925,19 @@ async fn run_slipstream_loop(
                     DriverCmd::OpenStream { reply } => {
                         let sid = next_stream_id;
                         next_stream_id += 4;
-                        let (st_tx, st_rx) = mpsc::channel(STREAM_RECV_CHANNEL_CAP);
+                        let rx_queue = Arc::new(SlipstreamRecvQueue::new());
                         streams.insert(sid, StreamRxState {
-                            tx: st_tx,
+                            rx_queue: rx_queue.clone(),
                             received_offset: 0,
                             consumed_offset: 0,
                             overflowed: false,
+                            write_closed: false,
+                            read_closed: false,
                         });
-                        if streams.len() > 1 {
-                            multi_stream_mode = true;
-                        }
                         let stream = SlipstreamStream {
                             stream_id: sid,
                             cmd_tx: cmd_tx.clone(),
-                            rx: st_rx,
+                            rx: rx_queue,
                             rx_offset: 0,
                             read_buf: Vec::new(),
                             read_pos: 0,
@@ -713,13 +946,45 @@ async fn run_slipstream_loop(
                         let _ = reply.send(Ok(stream));
                     }
                     DriverCmd::Write { stream_id, data, fin, ack } => {
-                        let _ = pq.queue_stream_write(stream_id, &data, fin);
-                        flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
-                        if let Some(ack_tx) = ack {
-                            if pq.stream_send_queued_bytes(stream_id) < STREAM_MAX_QUEUED_TX_BYTES {
-                                let _ = ack_tx.send(());
+                        let is_open = streams.contains_key(&stream_id);
+                        if !is_open {
+                            if let Some(ack_tx) = ack {
+                                let _ = ack_tx.send(Err("Slipstream stream closed".to_string()));
+                            }
+                            continue;
+                        }
+                        let qres = pq.queue_stream_write(stream_id, &data, fin);
+                        if fin {
+                            let should_remove = if let Some(st) = streams.get_mut(&stream_id) {
+                                st.write_closed = true;
+                                st.read_closed
                             } else {
-                                pending_acks.push(PendingWriteAck { stream_id, ack: ack_tx });
+                                false
+                            };
+                            if should_remove {
+                                streams.remove(&stream_id);
+                            }
+                        }
+                        flush_tx(
+                            &mut pq,
+                            &sock_v4,
+                            &sock_v6,
+                            &metrics,
+                            &mut last_tx_at,
+                            &mut consecutive_send_errors,
+                        );
+                        if let Some(ack_tx) = ack {
+                            match qres {
+                                Err(e) => {
+                                    let _ = ack_tx.send(Err(e));
+                                }
+                                Ok(()) => {
+                                    if pq.stream_send_queued_bytes(stream_id) < STREAM_MAX_QUEUED_TX_BYTES {
+                                        let _ = ack_tx.send(Ok(()));
+                                    } else {
+                                        pending_acks.push(PendingWriteAck { stream_id, ack: ack_tx });
+                                    }
+                                }
                             }
                         }
                     }
@@ -730,27 +995,77 @@ async fn run_slipstream_loop(
                                 pq.stream_data_consumed(stream_id, new_offset);
                             }
                         }
-                        flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+                        flush_tx(
+                            &mut pq,
+                            &sock_v4,
+                            &sock_v6,
+                            &metrics,
+                            &mut last_tx_at,
+                            &mut consecutive_send_errors,
+                        );
                     }
                     DriverCmd::Reset { stream_id } => {
-                        streams.remove(&stream_id);
+                        if let Some(st) = streams.remove(&stream_id) {
+                            st.rx_queue.close_rx();
+                        }
                         pq.reset_stream(stream_id, 0);
-                        flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+                        flush_tx(
+                            &mut pq,
+                            &sock_v4,
+                            &sock_v6,
+                            &metrics,
+                            &mut last_tx_at,
+                            &mut consecutive_send_errors,
+                        );
                     }
                 }
             }
             _ = tokio::time::sleep(Duration::from_micros(wake_us)) => {
-                flush_tx(&mut pq, &sock_v4, &sock_v6, &metrics, &mut last_tx_at);
+                flush_tx(
+                    &mut pq,
+                    &sock_v4,
+                    &sock_v6,
+                    &metrics,
+                    &mut last_tx_at,
+                    &mut consecutive_send_errors,
+                );
             }
         }
     }
 
-    // Drain any waiting write ACKs cleanly so writers don't hang.
+    // Close all stream queues and drain waiting write ACKs cleanly so callers don't hang.
+    for (_, st) in streams.drain() {
+        st.rx_queue.close_rx();
+    }
     for item in pending_acks.drain(..) {
-        let _ = item.ack.send(());
+        let _ = item.ack.send(Err("Slipstream session closed".to_string()));
     }
     if let Some(tx) = ready_tx.take() {
         let _ = tx.send(Err("Slipstream session stopped".to_string()));
     }
     closed.store(true, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn slipstream_recv_queue_handles_small_packet_bursts_without_dropping() {
+        let q = Arc::new(SlipstreamRecvQueue::new());
+        // Push 300 small QUIC stream chunks (previously overflowed 64-slot mpsc channel and dropped/killed stream).
+        let mut expected = Vec::new();
+        for i in 0u32..300 {
+            let chunk = vec![(i % 251) as u8; 256];
+            expected.extend_from_slice(&chunk);
+            assert!(q.push(chunk), "chunk {i} should never be dropped");
+        }
+        q.close_rx();
+
+        let mut got = Vec::new();
+        while let Some(c) = q.pop().await {
+            got.extend_from_slice(&c);
+        }
+        assert_eq!(got, expected);
+    }
 }

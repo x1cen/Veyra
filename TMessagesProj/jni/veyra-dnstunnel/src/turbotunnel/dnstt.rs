@@ -5,7 +5,7 @@ use crate::dns::wire::{
     RR_TXT,
 };
 use rand::RngCore;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -191,15 +191,19 @@ fn apply_jitter(base: Duration, enabled: bool) -> Duration {
 }
 
 /// Spawns the adaptive DNS polling send/recv loops connecting KCP packet channels to `DnsTransport`.
+/// Returns `(kcp_out_tx, kcp_in_rx, kcp_rx_packets)` where `kcp_rx_packets` increments on each
+/// DNS response carrying at least one valid decoded KCP packet.
 pub fn spawn_dns_packet_loop(
     transport: Arc<DnsTransport>,
     codec: Arc<dyn DnsPacketCodec>,
     config: &TunnelConfig,
-    background: Arc<AtomicBool>,
+    mut background_rx: watch::Receiver<bool>,
+    mut rebind_rx: watch::Receiver<u64>,
     shutdown: watch::Receiver<bool>,
-) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
-    let (kcp_out_tx, mut kcp_out_rx) = mpsc::channel::<Vec<u8>>(256);
-    let (kcp_in_tx, kcp_in_rx) = mpsc::channel::<Vec<u8>>(256);
+) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>, Arc<AtomicU64>) {
+    let (kcp_out_tx, mut kcp_out_rx) = mpsc::channel::<Vec<u8>>(1024);
+    let (kcp_in_tx, kcp_in_rx) = mpsc::channel::<Vec<u8>>(512);
+    let kcp_rx_packets = Arc::new(AtomicU64::new(0));
 
     let poll_limit = config.poll_limit.clamp(1, 32);
     let (poll_tx, mut poll_rx) = mpsc::channel::<()>(poll_limit);
@@ -207,6 +211,7 @@ pub fn spawn_dns_packet_loop(
     // Recv loop: transport -> decode -> kcp_in_tx + immediate poll trigger
     let transport_r = transport.clone();
     let codec_r = codec.clone();
+    let kcp_rx_packets_r = kcp_rx_packets.clone();
     let mut shutdown_r = shutdown.clone();
     tokio::spawn(async move {
         loop {
@@ -231,6 +236,7 @@ pub fn spawn_dns_packet_loop(
                 }
             }
             if got_any {
+                kcp_rx_packets_r.fetch_add(1, Ordering::Relaxed);
                 // Match upstream dnstt-client: queue up to 2 polls when data arrives so
                 // downstream concurrency ramps to poll_limit and survives single drops.
                 let _ = poll_tx.try_send(());
@@ -246,15 +252,16 @@ pub fn spawn_dns_packet_loop(
 
     tokio::spawn(async move {
         let mut poll_delay = init_delay;
-        let mut burst_remaining: u8 = 0;
+        let mut burst_remaining: u8 = 3;
         // Soft micro-burst pacing: allow 8 immediate queries, then space sustained bursts by 2ms
         // so resolver/NAT UDP queues don't drop packets during multi-connection surges.
         let mut burst_tokens: u32 = 8;
         let mut last_send_at = std::time::Instant::now();
 
         loop {
-            let effective_max = if background.load(Ordering::Relaxed) {
-                max_delay.max(Duration::from_secs(6))
+            let is_bg = *background_rx.borrow();
+            let effective_max = if is_bg {
+                max_delay.max(Duration::from_secs(4))
             } else {
                 max_delay
             };
@@ -273,6 +280,22 @@ pub fn spawn_dns_packet_loop(
                         _ = shutdown_s.changed() => {
                             if *shutdown_s.borrow() { break; }
                             continue;
+                        }
+                        Ok(()) = rebind_rx.changed() => {
+                            // Network/VPN socket rebound: wake immediately and poll on the fresh socket.
+                            poll_delay = init_delay;
+                            burst_remaining = 3;
+                            Vec::new()
+                        }
+                        Ok(()) = background_rx.changed() => {
+                            // Immediately wake up and poll when returning from background to foreground.
+                            if !*background_rx.borrow() {
+                                poll_delay = init_delay;
+                                burst_remaining = 3;
+                                Vec::new()
+                            } else {
+                                continue;
+                            }
                         }
                         maybe_data = kcp_out_rx.recv() => {
                             match maybe_data {
@@ -301,16 +324,19 @@ pub fn spawn_dns_packet_loop(
                             + apply_jitter(Duration::from_millis(80), true);
                         burst_remaining -= 1;
                     } else {
-                        poll_delay = Duration::from_secs(2)
-                            + apply_jitter(Duration::from_secs(3), true);
-                        burst_remaining = 2 + (rand::random::<u8>() % 4);
+                        let slow_pause = Duration::from_millis(1500)
+                            + apply_jitter(Duration::from_millis(1500), true);
+                        poll_delay = slow_pause.min(effective_max.max(Duration::from_secs(3)));
+                        burst_remaining = 2 + (rand::random::<u8>() % 3);
                     }
                 } else {
                     poll_delay = (poll_delay * 2).min(effective_max);
                 }
             } else {
                 poll_delay = init_delay;
-                burst_remaining = 0;
+                // Keep rapid follow-up polls armed right after active traffic so server responses
+                // aren't delayed by a multi-second NoizDNS slow-poll window.
+                burst_remaining = 3;
             }
 
             if let Some(delay) = codec.pre_send_delay() {
@@ -343,7 +369,7 @@ pub fn spawn_dns_packet_loop(
         }
     });
 
-    (kcp_out_tx, kcp_in_rx)
+    (kcp_out_tx, kcp_in_rx, kcp_rx_packets)
 }
 
 #[cfg(test)]

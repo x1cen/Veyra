@@ -6,7 +6,10 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -16,6 +19,9 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.CharacterStyle;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StrikethroughSpan;
+import android.text.style.StyleSpan;
 import android.text.style.URLSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -24,6 +30,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -36,6 +43,7 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.DialogObject;
+import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageReceiver;
@@ -226,31 +234,11 @@ public final class VeyraChatHistoryHelper {
         return out;
     }
 
-    /** Word-level LCS diff highlight applied onto an "After edit" MessageObject. */
-    public static void applyDiffHighlight(MessageObject messageObject, String prevText, String curText) {
-        if (messageObject == null || messageObject.messageOwner == null || TextUtils.isEmpty(curText)) {
-            return;
-        }
-        ArrayList<int[]> ranges = findChangedRanges(prevText != null ? prevText : "", curText);
-        if (ranges.isEmpty()) {
-            return;
-        }
-        int color = Theme.getColor(messageObject.isOutOwner()
-                ? Theme.key_chat_outTextSelectionHighlight
-                : Theme.key_chat_inTextSelectionHighlight);
-        try {
-            if (messageObject.type == MessageObject.TYPE_TEXT && curText.equals(messageObject.messageOwner.message)) {
-                SpannableStringBuilder text = new SpannableStringBuilder(curText);
-                addHighlightSpans(text, ranges, color);
-                messageObject.applyNewText(text);
-            } else if (messageObject.caption != null && curText.equals(messageObject.caption.toString())) {
-                SpannableStringBuilder caption = new SpannableStringBuilder(messageObject.caption);
-                addHighlightSpans(caption, ranges, color);
-                messageObject.caption = caption;
-            }
-        } catch (Throwable e) {
-            FileLog.e(e);
-        }
+    private static boolean isWordChar(char c) {
+        return Character.isLetterOrDigit(c)
+                || c == '\u200C'
+                || c == '\u200D'
+                || Character.getType(c) == Character.NON_SPACING_MARK;
     }
 
     private static ArrayList<int[]> tokenize(String text) {
@@ -259,8 +247,8 @@ public final class VeyraChatHistoryHelper {
         int n = text.length();
         while (i < n) {
             int start = i;
-            if (Character.isLetterOrDigit(text.charAt(i))) {
-                while (i < n && Character.isLetterOrDigit(text.charAt(i))) i++;
+            if (isWordChar(text.charAt(i))) {
+                while (i < n && isWordChar(text.charAt(i))) i++;
             } else {
                 i++;
             }
@@ -269,87 +257,177 @@ public final class VeyraChatHistoryHelper {
         return tokens;
     }
 
-    private static ArrayList<int[]> findChangedRanges(String prev, String cur) {
-        ArrayList<int[]> ranges = new ArrayList<>();
-        if (TextUtils.isEmpty(cur) || cur.equals(prev)) return ranges;
-        if (TextUtils.isEmpty(prev)) {
-            ranges.add(new int[]{0, cur.length()});
-            return ranges;
+    public static final int DIFF_EQUAL = 0;
+    public static final int DIFF_REMOVED = 1;
+    public static final int DIFF_ADDED = 2;
+
+    public static final class DiffSegment {
+        public final int op;
+        public final String text;
+
+        public DiffSegment(int op, String text) {
+            this.op = op;
+            this.text = text;
         }
-        ArrayList<int[]> a = tokenize(prev);
-        ArrayList<int[]> b = tokenize(cur);
+    }
+
+    public static final class DiffResult {
+        public final ArrayList<DiffSegment> segments = new ArrayList<>();
+        public int addedWords;
+        public int removedWords;
+
+        public boolean hasChanges() {
+            return addedWords > 0 || removedWords > 0 || hasNonEqualSegment();
+        }
+
+        private boolean hasNonEqualSegment() {
+            for (int i = 0; i < segments.size(); i++) {
+                if (segments.get(i).op != DIFF_EQUAL) return true;
+            }
+            return false;
+        }
+    }
+
+    private static void appendDiffSegment(DiffResult res, int op, String text) {
+        if (TextUtils.isEmpty(text)) return;
+        if (!res.segments.isEmpty()) {
+            DiffSegment last = res.segments.get(res.segments.size() - 1);
+            if (last.op == op) {
+                res.segments.set(res.segments.size() - 1, new DiffSegment(op, last.text + text));
+                return;
+            }
+        }
+        res.segments.add(new DiffSegment(op, text));
+    }
+
+    private static int countWords(String s) {
+        if (TextUtils.isEmpty(s)) return 0;
+        int count = 0;
+        boolean inWord = false;
+        for (int i = 0; i < s.length(); i++) {
+            boolean w = isWordChar(s.charAt(i));
+            if (w && !inWord) count++;
+            inWord = w;
+        }
+        if (count == 0 && !s.trim().isEmpty()) return 1;
+        return count;
+    }
+
+    /** Computes a word-level inline diff between {@code prev} and {@code cur}, preserving Persian ZWNJ words. */
+    public static DiffResult computeWordDiff(String prev, String cur) {
+        DiffResult res = new DiffResult();
+        String aStr = prev != null ? prev : "";
+        String bStr = cur != null ? cur : "";
+        if (aStr.equals(bStr)) {
+            if (!aStr.isEmpty()) appendDiffSegment(res, DIFF_EQUAL, aStr);
+            return res;
+        }
+        if (aStr.isEmpty()) {
+            appendDiffSegment(res, DIFF_ADDED, bStr);
+            res.addedWords = countWords(bStr);
+            return res;
+        }
+        if (bStr.isEmpty()) {
+            appendDiffSegment(res, DIFF_REMOVED, aStr);
+            res.removedWords = countWords(aStr);
+            return res;
+        }
+
+        ArrayList<int[]> a = tokenize(aStr);
+        ArrayList<int[]> b = tokenize(bStr);
         int n = a.size();
         int m = b.size();
         if ((long) n * m > 2_000_000L) {
             int start = 0;
-            int minLen = Math.min(prev.length(), cur.length());
-            while (start < minLen && prev.charAt(start) == cur.charAt(start)) start++;
-            int endPrev = prev.length();
-            int endCur = cur.length();
-            while (endCur > start && endPrev > start && prev.charAt(endPrev - 1) == cur.charAt(endCur - 1)) {
-                endPrev--;
-                endCur--;
+            int minLen = Math.min(aStr.length(), bStr.length());
+            while (start < minLen && aStr.charAt(start) == bStr.charAt(start)) start++;
+            int endA = aStr.length();
+            int endB = bStr.length();
+            while (endA > start && endB > start && aStr.charAt(endA - 1) == bStr.charAt(endB - 1)) {
+                endA--;
+                endB--;
             }
-            if (start < endCur) ranges.add(new int[]{start, endCur});
-            return ranges;
+            if (start > 0) appendDiffSegment(res, DIFF_EQUAL, aStr.substring(0, start));
+            if (start < endA) {
+                String rem = aStr.substring(start, endA);
+                appendDiffSegment(res, DIFF_REMOVED, rem);
+                res.removedWords += countWords(rem);
+            }
+            if (start < endB) {
+                String add = bStr.substring(start, endB);
+                appendDiffSegment(res, DIFF_ADDED, add);
+                res.addedWords += countWords(add);
+            }
+            if (endB < bStr.length()) appendDiffSegment(res, DIFF_EQUAL, bStr.substring(endB));
+            return res;
         }
+
         String[] at = new String[n];
         String[] bt = new String[m];
-        for (int i = 0; i < n; i++) at[i] = prev.substring(a.get(i)[0], a.get(i)[1]);
-        for (int j = 0; j < m; j++) bt[j] = cur.substring(b.get(j)[0], b.get(j)[1]);
+        for (int i = 0; i < n; i++) at[i] = aStr.substring(a.get(i)[0], a.get(i)[1]);
+        for (int j = 0; j < m; j++) bt[j] = bStr.substring(b.get(j)[0], b.get(j)[1]);
+
         int[][] lcs = new int[n + 1][m + 1];
         for (int i = n - 1; i >= 0; i--) {
             for (int j = m - 1; j >= 0; j--) {
                 lcs[i][j] = at[i].equals(bt[j]) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
             }
         }
-        boolean[] changed = new boolean[m];
+
         int i = 0, j = 0;
-        while (j < m) {
-            if (i < n && at[i].equals(bt[j])) {
+        while (i < n || j < m) {
+            if (i < n && j < m && at[i].equals(bt[j])) {
+                appendDiffSegment(res, DIFF_EQUAL, bt[j]);
                 i++;
                 j++;
-            } else if (i < n && lcs[i + 1][j] >= lcs[i][j + 1]) {
+            } else if (i < n && (j == m || lcs[i + 1][j] >= lcs[i][j + 1])) {
+                appendDiffSegment(res, DIFF_REMOVED, at[i]);
+                if (!at[i].trim().isEmpty()) res.removedWords++;
                 i++;
             } else {
-                changed[j] = true;
+                appendDiffSegment(res, DIFF_ADDED, bt[j]);
+                if (!bt[j].trim().isEmpty()) res.addedWords++;
                 j++;
             }
         }
-        for (int k = 0; k < m; k++) {
-            if (changed[k] && bt[k].trim().isEmpty()) changed[k] = false;
-        }
-        for (int k = 0; k < m; k++) {
-            if (changed[k] || !bt[k].trim().isEmpty()) continue;
-            int l = k - 1;
-            int r = k + 1;
-            while (r < m && !changed[r] && bt[r].trim().isEmpty()) r++;
-            if (l >= 0 && changed[l] && r < m && changed[r]) {
-                for (int x = k; x < r; x++) changed[x] = true;
-                k = r - 1;
-            }
-        }
-        int k = 0;
-        while (k < m) {
-            if (!changed[k]) {
-                k++;
-                continue;
-            }
-            int startToken = k;
-            while (k < m && changed[k]) k++;
-            ranges.add(new int[]{b.get(startToken)[0], b.get(k - 1)[1]});
-        }
-        return ranges;
+        return res;
     }
 
-    private static void addHighlightSpans(SpannableStringBuilder text, ArrayList<int[]> ranges, int color) {
-        for (int[] r : ranges) {
-            int start = Math.max(0, Math.min(r[0], text.length()));
-            int end = Math.max(start, Math.min(r[1], text.length()));
-            if (start < end) {
-                text.setSpan(new BackgroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    /** Formats a {@link DiffResult} as rich styled text: green highlight for added words, red strikethrough for removed words. */
+    public static CharSequence buildMarkedDiffSpan(DiffResult diff, boolean isDark, Paint.FontMetricsInt fm) {
+        if (diff == null || diff.segments.isEmpty()) return "";
+        int remBg = isDark ? 0x48FF5252 : 0x2CE53935;
+        int remFg = isDark ? 0xFFFF8A80 : 0xFFC62828;
+        int addBg = isDark ? 0x424CAF50 : 0x2A2E7D32;
+        int addFg = isDark ? 0xFF81C784 : 0xFF1B5E20;
+
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        int prevOp = DIFF_EQUAL;
+        for (int i = 0; i < diff.segments.size(); i++) {
+            DiffSegment seg = diff.segments.get(i);
+            String txt = seg.text;
+            if (TextUtils.isEmpty(txt)) continue;
+            // Insert a tiny visual gap between immediately adjacent removed and added blocks.
+            if ((prevOp == DIFF_REMOVED && seg.op == DIFF_ADDED) || (prevOp == DIFF_ADDED && seg.op == DIFF_REMOVED)) {
+                if (sb.length() > 0 && !Character.isWhitespace(sb.charAt(sb.length() - 1)) && !Character.isWhitespace(txt.charAt(0))) {
+                    sb.append(' ');
+                }
             }
+            int start = sb.length();
+            sb.append(txt);
+            int end = sb.length();
+            if (seg.op == DIFF_REMOVED && !txt.trim().isEmpty()) {
+                sb.setSpan(new BackgroundColorSpan(remBg), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new ForegroundColorSpan(remFg), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if (seg.op == DIFF_ADDED && !txt.trim().isEmpty()) {
+                sb.setSpan(new BackgroundColorSpan(addBg), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new ForegroundColorSpan(addFg), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            prevOp = seg.op;
         }
+        return Emoji.replaceEmoji(sb, fm, false);
     }
 
     /** Creates a Telegram chat-wallpaper container with tap-outside text-selection dismissal. */
@@ -638,247 +716,6 @@ public final class VeyraChatHistoryHelper {
     }
 
     /**
-     * Structured frosted event header strip for Observation Messages tabs.
-     * Visually distinct from centered Telegram date pills: inset rounded surface with a tinted
-     * status pill ("Deleted", "Edited · 3x"), muted time/group metadata, optional right action chip
-     * ("Original ▾" / "Hide ▴" / "In Chat ›"), and clear vertical separation between events.
-     */
-    public static final class EventHeaderCell extends FrameLayout {
-        private final LinearLayout card;
-        private final LinearLayout statusPill;
-        private final View dotView;
-        private final TextView badgeView;
-        private final TextView metaView;
-        private final TextView actionView;
-
-        public EventHeaderCell(Context context) {
-            super(context);
-            boolean rtl = LocaleController.isRTL;
-
-            card = new LinearLayout(context);
-            card.setOrientation(LinearLayout.HORIZONTAL);
-            card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setPadding(AndroidUtilities.dp(10), AndroidUtilities.dp(7), AndroidUtilities.dp(10), AndroidUtilities.dp(7));
-
-            statusPill = new LinearLayout(context);
-            statusPill.setOrientation(LinearLayout.HORIZONTAL);
-            statusPill.setGravity(Gravity.CENTER_VERTICAL);
-            statusPill.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3), AndroidUtilities.dp(9), AndroidUtilities.dp(3));
-
-            dotView = new View(context);
-
-            badgeView = new TextView(context);
-            badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-            badgeView.setTypeface(AndroidUtilities.bold());
-            badgeView.setSingleLine(true);
-
-            if (rtl) {
-                statusPill.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-                statusPill.addView(dotView, LayoutHelper.createLinear(6, 6, Gravity.CENTER_VERTICAL, 5, 0, 0, 0));
-            } else {
-                statusPill.addView(dotView, LayoutHelper.createLinear(6, 6, Gravity.CENTER_VERTICAL, 0, 0, 5, 0));
-                statusPill.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-            }
-
-            metaView = new TextView(context);
-            metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-            metaView.setSingleLine(true);
-            metaView.setEllipsize(TextUtils.TruncateAt.END);
-            metaView.setGravity((rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
-
-            actionView = new TextView(context);
-            actionView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-            actionView.setTypeface(AndroidUtilities.bold());
-            actionView.setSingleLine(true);
-            actionView.setPadding(AndroidUtilities.dp(9), AndroidUtilities.dp(4), AndroidUtilities.dp(9), AndroidUtilities.dp(4));
-
-            if (rtl) {
-                card.addView(actionView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
-                card.addView(metaView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 8, 0, 8, 0));
-                card.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-            } else {
-                card.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-                card.addView(metaView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 8, 0, 8, 0));
-                card.addView(actionView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
-            }
-
-            addView(card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
-                    Gravity.TOP, 12, 12, 12, 2));
-        }
-
-        public void set(int accentColor, String badge, String meta, String actionLabel,
-                        boolean firstAfterDay, Runnable onHeaderClick, Runnable onActionClick) {
-            int surface = Theme.getColor(Theme.key_windowBackgroundWhite);
-            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4);
-
-            GradientDrawable cardBg = new GradientDrawable();
-            cardBg.setCornerRadius(AndroidUtilities.dp(12));
-            cardBg.setColor(Theme.multAlpha(surface, 0.93f));
-            cardBg.setStroke(AndroidUtilities.dp(0.75f), Theme.multAlpha(gray, 0.16f));
-            card.setBackground(cardBg);
-
-            GradientDrawable dotBg = new GradientDrawable();
-            dotBg.setShape(GradientDrawable.OVAL);
-            dotBg.setColor(accentColor);
-            dotView.setBackground(dotBg);
-
-            GradientDrawable pillBg = new GradientDrawable();
-            pillBg.setCornerRadius(AndroidUtilities.dp(10));
-            pillBg.setColor(Theme.multAlpha(accentColor, Theme.isCurrentThemeDark() ? 0.22f : 0.13f));
-            statusPill.setBackground(pillBg);
-
-            badgeView.setTextColor(accentColor);
-            badgeView.setText(badge != null ? badge : "");
-
-            metaView.setTextColor(gray);
-            if (!TextUtils.isEmpty(meta)) {
-                metaView.setText(meta);
-                metaView.setVisibility(VISIBLE);
-            } else {
-                metaView.setText("");
-                metaView.setVisibility(INVISIBLE);
-            }
-
-            if (!TextUtils.isEmpty(actionLabel) && onActionClick != null) {
-                actionView.setVisibility(VISIBLE);
-                actionView.setText(actionLabel);
-                actionView.setTextColor(blue);
-                GradientDrawable actBg = new GradientDrawable();
-                actBg.setCornerRadius(AndroidUtilities.dp(10));
-                actBg.setColor(Theme.multAlpha(blue, Theme.isCurrentThemeDark() ? 0.18f : 0.10f));
-                actionView.setBackground(actBg);
-                actionView.setOnClickListener(v -> onActionClick.run());
-            } else {
-                actionView.setVisibility(GONE);
-                actionView.setOnClickListener(null);
-            }
-
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) card.getLayoutParams();
-            lp.topMargin = AndroidUtilities.dp(firstAfterDay ? 5 : 14);
-            lp.bottomMargin = AndroidUtilities.dp(3);
-            card.setLayoutParams(lp);
-
-            if (onHeaderClick != null) {
-                card.setClickable(true);
-                card.setOnClickListener(v -> onHeaderClick.run());
-            } else {
-                card.setClickable(false);
-                card.setOnClickListener(null);
-            }
-        }
-    }
-
-    /**
-     * Compact inline "Before edit" preview strip shown beneath an edited bubble when collapsed.
-     * Lets the user immediately read what changed without doubling every bubble on screen;
-     * tapping expands the full original {@link ChatMessageCell} inline.
-     */
-    public static final class EditPreviewCell extends FrameLayout {
-        private final LinearLayout card;
-        private final View accentBar;
-        private final TextView labelView;
-        private final TextView hintView;
-        private final TextView textView;
-
-        public EditPreviewCell(Context context) {
-            super(context);
-            boolean rtl = LocaleController.isRTL;
-
-            card = new LinearLayout(context);
-            card.setOrientation(LinearLayout.HORIZONTAL);
-            card.setPadding(AndroidUtilities.dp(10), AndroidUtilities.dp(8), AndroidUtilities.dp(12), AndroidUtilities.dp(8));
-
-            accentBar = new View(context);
-
-            LinearLayout body = new LinearLayout(context);
-            body.setOrientation(LinearLayout.VERTICAL);
-
-            LinearLayout topRow = new LinearLayout(context);
-            topRow.setOrientation(LinearLayout.HORIZONTAL);
-            topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-            labelView = new TextView(context);
-            labelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            labelView.setTypeface(AndroidUtilities.bold());
-            labelView.setSingleLine(true);
-
-            hintView = new TextView(context);
-            hintView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            hintView.setTypeface(AndroidUtilities.bold());
-            hintView.setSingleLine(true);
-
-            if (rtl) {
-                topRow.addView(hintView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
-                topRow.addView(labelView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-            } else {
-                topRow.addView(labelView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-                topRow.addView(hintView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
-            }
-
-            textView = new TextView(context);
-            textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
-            textView.setMaxLines(2);
-            textView.setEllipsize(TextUtils.TruncateAt.END);
-            textView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
-
-            body.addView(topRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            body.addView(textView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 3, 0, 0));
-
-            if (rtl) {
-                card.addView(body, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 9, 0));
-                card.addView(accentBar, LayoutHelper.createLinear(3, LayoutHelper.MATCH_PARENT));
-            } else {
-                card.addView(accentBar, LayoutHelper.createLinear(3, LayoutHelper.MATCH_PARENT));
-                card.addView(body, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 9, 0, 0, 0));
-            }
-
-            addView(card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
-                    Gravity.TOP, 12, 3, 12, 2));
-        }
-
-        public void set(String beforeText, String hintLabel, Runnable onToggleExpand) {
-            int surface = Theme.getColor(Theme.key_windowBackgroundWhite);
-            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
-            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4);
-
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(AndroidUtilities.dp(10));
-            bg.setColor(Theme.multAlpha(surface, 0.88f));
-            bg.setStroke(AndroidUtilities.dp(0.75f), Theme.multAlpha(gray, 0.14f));
-            card.setBackground(bg);
-
-            GradientDrawable barBg = new GradientDrawable();
-            barBg.setCornerRadius(AndroidUtilities.dp(2));
-            barBg.setColor(COLOR_BEFORE);
-            accentBar.setBackground(barBg);
-
-            labelView.setTextColor(gray);
-            labelView.setText("Before edit");
-            labelView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-
-            hintView.setTextColor(blue);
-            hintView.setText(!TextUtils.isEmpty(hintLabel) ? hintLabel : "Show bubble \u25BE");
-
-            textView.setTextColor(Theme.multAlpha(black, 0.82f));
-            String preview = !TextUtils.isEmpty(beforeText)
-                    ? beforeText.replace('\n', ' ').replace('\r', ' ').trim()
-                    : "(media or empty)";
-            textView.setText(org.telegram.messenger.Emoji.replaceEmoji(
-                    preview, textView.getPaint().getFontMetricsInt(), false));
-
-            if (onToggleExpand != null) {
-                card.setClickable(true);
-                card.setOnClickListener(v -> onToggleExpand.run());
-            } else {
-                card.setClickable(false);
-                card.setOnClickListener(null);
-            }
-        }
-    }
-
-    /**
      * Compact unified top filter & archive bar for Observation Messages tabs.
      * Replaces stacked full-width "Deleted & Edited Messages" banners + separate filter bars
      * with one crisp frosted strip of filter pills and an optional "Archive ›" shortcut.
@@ -972,6 +809,143 @@ public final class VeyraChatHistoryHelper {
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             canvas.drawLine(0, getMeasuredHeight() - 1, getMeasuredWidth(), getMeasuredHeight() - 1, dividerPaint);
+        }
+    }
+
+    /**
+     * Compact status strip rendered directly UNDER a message bubble (eliminating bulky above-message
+     * "Deleted" / "Edited" sections). Aligned with its parent bubble (indented past the avatar gutter
+     * on incoming chat bubbles, right-aligned on outgoing bubbles), showing a crisp "Deleted" or
+     * "Edited" pill and, for edited messages, an interactive button right beside it to inspect prior
+     * edits with marked word-level diffs.
+     */
+    public static final class MessageFooterCell extends FrameLayout {
+        private final LinearLayout row;
+        private final LinearLayout statusPill;
+        private final View dotView;
+        private final TextView statusView;
+        private final TextView metaView;
+        private final LinearLayout actionBtn;
+        private final ImageView actionIcon;
+        private final TextView actionView;
+
+        public MessageFooterCell(Context context) {
+            super(context);
+            row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+
+            statusPill = new LinearLayout(context);
+            statusPill.setOrientation(LinearLayout.HORIZONTAL);
+            statusPill.setGravity(Gravity.CENTER_VERTICAL);
+            statusPill.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3.5f), AndroidUtilities.dp(9), AndroidUtilities.dp(3.5f));
+
+            dotView = new View(context);
+            statusPill.addView(dotView, LayoutHelper.createLinear(6, 6, Gravity.CENTER_VERTICAL, 0, 0, 5, 0));
+
+            statusView = new TextView(context);
+            statusView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            statusView.setTypeface(AndroidUtilities.bold());
+            statusView.setSingleLine(true);
+            statusPill.addView(statusView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+            metaView = new TextView(context);
+            metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
+            metaView.setSingleLine(true);
+            metaView.setEllipsize(TextUtils.TruncateAt.END);
+            statusPill.addView(metaView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 4, 0, 0, 0));
+
+            actionBtn = new LinearLayout(context);
+            actionBtn.setOrientation(LinearLayout.HORIZONTAL);
+            actionBtn.setGravity(Gravity.CENTER_VERTICAL);
+            actionBtn.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3.5f), AndroidUtilities.dp(9), AndroidUtilities.dp(3.5f));
+
+            actionIcon = new ImageView(context);
+            actionIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            actionIcon.setImageResource(R.drawable.msg_edit);
+            actionBtn.addView(actionIcon, LayoutHelper.createLinear(13, 13, Gravity.CENTER_VERTICAL, 0, 0, 4, 0));
+
+            actionView = new TextView(context);
+            actionView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            actionView.setTypeface(AndroidUtilities.bold());
+            actionView.setSingleLine(true);
+            actionBtn.addView(actionView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+            row.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            row.addView(actionBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 6, 0, 0, 0));
+
+            addView(row, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
+                    Gravity.LEFT | Gravity.TOP, 12, 2, 12, 9));
+        }
+
+        public void set(int dotColor, String status, String meta,
+                        String actionLabel, boolean isOut, boolean hasAvatar,
+                        Runnable onStatusClick, Runnable onActionClick) {
+            int serviceBg = Theme.getColor(Theme.key_chat_serviceBackground);
+            if (serviceBg == 0) serviceBg = 0x77000000;
+            int serviceText = Theme.getColor(Theme.key_chat_serviceText);
+            if (serviceText == 0) serviceText = 0xFFFFFFFF;
+
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setCornerRadius(AndroidUtilities.dp(11));
+            pillBg.setColor(serviceBg);
+            statusPill.setBackground(pillBg);
+
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(dotColor);
+            dotView.setBackground(dotBg);
+
+            statusView.setTextColor(serviceText);
+            statusView.setText(status != null ? status : "");
+
+            boolean hasAction = !TextUtils.isEmpty(actionLabel) && onActionClick != null;
+            metaView.setTextColor(Theme.multAlpha(serviceText, 0.84f));
+            metaView.setMaxWidth(AndroidUtilities.dp(hasAction ? 132 : 220));
+            if (!TextUtils.isEmpty(meta)) {
+                metaView.setText("\u00B7 " + meta);
+                metaView.setVisibility(VISIBLE);
+            } else {
+                metaView.setVisibility(GONE);
+            }
+
+            if (onStatusClick != null) {
+                statusPill.setClickable(true);
+                statusPill.setOnClickListener(v -> onStatusClick.run());
+            } else {
+                statusPill.setClickable(false);
+                statusPill.setOnClickListener(null);
+            }
+
+            if (hasAction) {
+                int accentBg = Theme.getColor(Theme.key_featuredStickers_addButton);
+                if (accentBg == 0) accentBg = 0xFF3390EC;
+                int accentFg = Theme.getColor(Theme.key_featuredStickers_buttonText);
+                if (accentFg == 0) accentFg = 0xFFFFFFFF;
+
+                GradientDrawable btnBg = new GradientDrawable();
+                btnBg.setCornerRadius(AndroidUtilities.dp(11));
+                btnBg.setColor(accentBg);
+                actionBtn.setBackground(btnBg);
+                actionIcon.setColorFilter(new PorterDuffColorFilter(accentFg, PorterDuff.Mode.SRC_IN));
+                actionView.setTextColor(accentFg);
+                actionView.setText(actionLabel);
+                actionBtn.setVisibility(VISIBLE);
+                actionBtn.setClickable(true);
+                actionBtn.setOnClickListener(v -> onActionClick.run());
+            } else {
+                actionBtn.setVisibility(GONE);
+                actionBtn.setClickable(false);
+                actionBtn.setOnClickListener(null);
+            }
+
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) row.getLayoutParams();
+            lp.gravity = (isOut ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP;
+            lp.leftMargin = AndroidUtilities.dp(isOut ? 44 : (hasAvatar ? 54 : 12));
+            lp.rightMargin = AndroidUtilities.dp(isOut ? 12 : 16);
+            lp.topMargin = AndroidUtilities.dp(2);
+            lp.bottomMargin = AndroidUtilities.dp(9);
+            row.setLayoutParams(lp);
         }
     }
 
@@ -1178,11 +1152,16 @@ public final class VeyraChatHistoryHelper {
         fragment.presentFragment(new ProfileActivity(args));
     }
 
-    /** Opens VeyraMessageHistoryActivity for a message, restoring its real message id first. */
-    public static void openEditHistory(BaseFragment fragment, int account, long dialogId, int realMid, byte[] currentOrFallbackBlob, String fallbackText, int fallbackDate, boolean fallbackOut) {
+    /** Opens VeyraMessageHistoryActivity for a message, letting it resolve the authoritative Current Version. */
+    public static void openEditHistory(BaseFragment fragment, int account, long dialogId, int realMid, byte[] currentBlob, String fallbackCurrentText, int fallbackDate, boolean fallbackOut) {
+        openEditHistory(fragment, account, dialogId, realMid, currentBlob, fallbackCurrentText, fallbackDate, fallbackOut, 0);
+    }
+
+    /** Opens VeyraMessageHistoryActivity with explicit sender fallback and nullable current blob (never pass an old pre-edit blob here). */
+    public static void openEditHistory(BaseFragment fragment, int account, long dialogId, int realMid, byte[] currentBlob, String fallbackCurrentText, int fallbackDate, boolean fallbackOut, long fallbackSenderId) {
         if (fragment == null || fragment.getParentActivity() == null || dialogId == 0 || realMid <= 0) return;
-        MessageObject msg = buildMessageObject(account, dialogId, realMid, realMid, currentOrFallbackBlob, fallbackText, fallbackDate, fallbackOut, 0, false, false);
-        fragment.presentFragment(new VeyraMessageHistoryActivity(dialogId, msg, VeyraMessageHistoryActivity.MODE_ALL));
+        fragment.presentFragment(new VeyraMessageHistoryActivity(
+                dialogId, realMid, currentBlob, fallbackCurrentText, fallbackDate, fallbackOut, fallbackSenderId, VeyraMessageHistoryActivity.MODE_ALL));
     }
 
     public static CharSequence shownText(ChatMessageCell cell) {

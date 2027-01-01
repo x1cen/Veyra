@@ -982,6 +982,47 @@ public final class VeyraDatabase {
         return out;
     }
 
+    /** Loads the serialized deleted message payload for a single message (or null if not kept). */
+    public byte[] loadDeletedMessageBlob(long dialogId, int mid) {
+        if (dialogId == 0 || mid <= 0 || VeyraProtection.isProtectedDialog(currentAccount, dialogId)) return null;
+        synchronized (lock) {
+            if (database == null) return null;
+            SQLiteCursor c = null;
+            byte[] fallback = null;
+            try {
+                String sql = dialogId < 0
+                        ? String.format(Locale.US, "SELECT uid, data FROM veyra_deleted_messages WHERE (uid = %d OR uid = %d) AND mid = %d AND data IS NOT NULL", dialogId, -dialogId, mid)
+                        : String.format(Locale.US, "SELECT uid, data FROM veyra_deleted_messages WHERE uid = %d AND mid = %d AND data IS NOT NULL", dialogId, mid);
+                c = database.queryFinalized(sql);
+                while (c.next()) {
+                    long rowUid = c.longValue(0);
+                    NativeByteBuffer data = c.byteBufferValue(1);
+                    if (data != null) {
+                        try {
+                            if (data.limit() > 0) {
+                                byte[] bytes = new byte[data.limit()];
+                                data.readBytes(bytes, false);
+                                if (rowUid == dialogId) {
+                                    return bytes;
+                                }
+                                if (fallback == null) {
+                                    fallback = bytes;
+                                }
+                            }
+                        } finally {
+                            data.reuse();
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            } finally {
+                if (c != null) c.dispose();
+            }
+            return fallback;
+        }
+    }
+
     private static boolean isAppOwnedMediaFile(File file) {
         if (file == null) return false;
         String path;

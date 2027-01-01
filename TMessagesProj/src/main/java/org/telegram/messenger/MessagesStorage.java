@@ -13063,7 +13063,7 @@ public class MessagesStorage extends BaseController {
                 if (old.edit_date != 0 && message.edit_date != 0 && old.edit_date >= message.edit_date) {
                     continue;
                 }
-                org.veyra.client.VeyraEditHistoryManager.logEdit(currentAccount, did, message.id, old.edit_date > 0 ? old.edit_date : old.date, old.message, old);
+                org.veyra.client.VeyraEditHistoryManager.logEdit(currentAccount, did, message.id, old.edit_date > 0 ? old.edit_date : old.date, old.message, old, message);
                 org.veyra.client.VeyraActionLog.onMessageEdited(currentAccount, did, message.id, old.message, message.message); // Veyra: Action Log
                 org.veyra.client.VeyraGroupLog.onMessageEdited(currentAccount, did, old, message.message); // Veyra: Group Action Log
             } catch (Throwable e) {
