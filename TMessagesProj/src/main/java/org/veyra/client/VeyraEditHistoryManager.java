@@ -529,6 +529,134 @@ public final class VeyraEditHistoryManager {
         return map;
     }
 
+    /** Summary of one message's saved edit history for the unified Deleted & Edited Messages hub. */
+    public static final class AllEditSummary {
+        public final long dialogId;
+        public final int messageId;
+        public final int loggedAt;
+        public final int versionCount;
+        public final int latestOldDate;
+        public final String latestOldText;
+        public final byte[] latestOldData;
+
+        public AllEditSummary(long dialogId, int messageId, int loggedAt, int versionCount, int latestOldDate, String latestOldText, byte[] latestOldData) {
+            this.dialogId = dialogId;
+            this.messageId = messageId;
+            this.loggedAt = loggedAt;
+            this.versionCount = versionCount;
+            this.latestOldDate = latestOldDate;
+            this.latestOldText = latestOldText;
+            this.latestOldData = latestOldData;
+        }
+    }
+
+    /** Loads all messages with saved edit versions across all chats (or one chat if onlyDialogId != 0), newest edit first. */
+    public static ArrayList<AllEditSummary> loadAllEditedMessages(int account, long onlyDialogId) {
+        ArrayList<AllEditSummary> result = new ArrayList<>();
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        if (!hasAnyHistory(acc)) {
+            return result;
+        }
+        java.util.LinkedHashMap<String, AllEditSummary> byKey = new java.util.LinkedHashMap<>();
+        java.util.HashMap<String, Integer> counts = new java.util.HashMap<>();
+        java.util.HashMap<String, Integer> maxLogged = new java.util.HashMap<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getHelper(acc).getReadableDatabase();
+            String sql;
+            String[] args;
+            if (onlyDialogId != 0) {
+                if (onlyDialogId < 0) {
+                    sql = "SELECT dialog_id, message_id, date, text, data, logged_at FROM " + TABLE_NAME
+                            + " WHERE (dialog_id = ? OR dialog_id = ?) AND account = ? ORDER BY id DESC";
+                    args = new String[]{String.valueOf(onlyDialogId), String.valueOf(-onlyDialogId), String.valueOf(acc)};
+                } else {
+                    sql = "SELECT dialog_id, message_id, date, text, data, logged_at FROM " + TABLE_NAME
+                            + " WHERE dialog_id = ? AND account = ? ORDER BY id DESC";
+                    args = new String[]{String.valueOf(onlyDialogId), String.valueOf(acc)};
+                }
+            } else {
+                sql = "SELECT dialog_id, message_id, date, text, data, logged_at FROM " + TABLE_NAME
+                        + " WHERE account = ? ORDER BY id DESC";
+                args = new String[]{String.valueOf(acc)};
+            }
+            c = db.rawQuery(sql, args);
+            while (c != null && c.moveToNext()) {
+                long did = c.getLong(0);
+                int mid = c.getInt(1);
+                if (mid <= 0 || VeyraProtection.isProtectedDialog(acc, did)) continue;
+                int date = c.getInt(2);
+                String text = c.isNull(3) ? "" : c.getString(3);
+                byte[] data = c.isNull(4) ? null : c.getBlob(4);
+                int logged = c.getInt(5);
+                if (logged <= 0) logged = date;
+                long normDid = onlyDialogId != 0 ? onlyDialogId : did;
+                String key = normDid + "_" + mid;
+                Integer curCount = counts.get(key);
+                counts.put(key, curCount == null ? 1 : curCount + 1);
+                Integer curMax = maxLogged.get(key);
+                if (curMax == null || logged > curMax) {
+                    maxLogged.put(key, logged);
+                }
+                if (!byKey.containsKey(key)) {
+                    byKey.put(key, new AllEditSummary(normDid, mid, logged, 1, date, text, data));
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        } finally {
+            if (c != null) c.close();
+        }
+        for (java.util.Map.Entry<String, AllEditSummary> e : byKey.entrySet()) {
+            AllEditSummary s = e.getValue();
+            Integer cnt = counts.get(e.getKey());
+            Integer maxL = maxLogged.get(e.getKey());
+            result.add(new AllEditSummary(s.dialogId, s.messageId, maxL != null ? maxL : s.loggedAt,
+                    cnt != null ? cnt : 1, s.latestOldDate, s.latestOldText, s.latestOldData));
+        }
+        java.util.Collections.sort(result, (a, b) -> {
+            int cmp = Integer.compare(b.loggedAt, a.loggedAt);
+            return cmp != 0 ? cmp : Integer.compare(b.messageId, a.messageId);
+        });
+        return result;
+    }
+
+    /** Loads all saved edit versions for one dialog in a single query, grouped by message id (oldest version first). */
+    public static java.util.HashMap<Integer, ArrayList<EditEntry>> loadDialogEditHistories(int account, long dialogId) {
+        java.util.HashMap<Integer, ArrayList<EditEntry>> out = new java.util.HashMap<>();
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        if (dialogId == 0 || VeyraProtection.isProtectedDialog(acc, dialogId) || !hasAnyHistory(acc)) {
+            return out;
+        }
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getHelper(acc).getReadableDatabase();
+            String sql = dialogId < 0
+                    ? "SELECT message_id, date, text, data FROM " + TABLE_NAME + " WHERE (dialog_id = ? OR dialog_id = ?) AND account = ? ORDER BY id ASC"
+                    : "SELECT message_id, date, text, data FROM " + TABLE_NAME + " WHERE dialog_id = ? AND account = ? ORDER BY id ASC";
+            String[] args = dialogId < 0
+                    ? new String[]{String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(acc)}
+                    : new String[]{String.valueOf(dialogId), String.valueOf(acc)};
+            c = db.rawQuery(sql, args);
+            while (c != null && c.moveToNext()) {
+                int mid = c.getInt(0);
+                int date = c.getInt(1);
+                String text = c.isNull(2) ? "" : c.getString(2);
+                byte[] data = c.isNull(3) ? null : c.getBlob(3);
+                ArrayList<EditEntry> list = out.get(mid);
+                if (list == null) {
+                    out.put(mid, list = new ArrayList<>());
+                }
+                list.add(new EditEntry(dialogId, mid, date, text, data));
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        } finally {
+            if (c != null) c.close();
+        }
+        return out;
+    }
+
     public static boolean hasHistory(long dialogId, int messageId) {
         return hasHistory(ACCOUNT_ANY, dialogId, messageId);
     }

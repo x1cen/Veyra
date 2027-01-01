@@ -164,7 +164,7 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     private void buildMain(List<VeyraSettingsRow> r) {
         r.add(VeyraSettingsRow.shadow());
         r.add(category(IconBackgroundColors.GREEN, R.drawable.settings_privacy, "Privacy & Security", "Ghost Mode, hidden phone number", SECTION_PRIVACY));
-        r.add(category(IconBackgroundColors.ORANGE_DEEP, R.drawable.msg_recent, "Message History", "Deleted messages, edits, Action Log", SECTION_HISTORY));
+        r.add(category(IconBackgroundColors.ORANGE_DEEP, R.drawable.msg_recent, "Message History", "Deleted & edited messages, Action Log", SECTION_HISTORY));
         VeyraSettingsRow scopes = VeyraSettingsRow.category(IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_folders, "Chat Scopes", () -> presentFragment(new VeyraScopesActivity()));
         scopes.subtitle = "Where each feature works";
         r.add(scopes);
@@ -316,69 +316,13 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     }
 
     private void buildHistory(List<VeyraSettingsRow> r) {
-        r.add(VeyraSettingsRow.header("Deleted Messages"));
-        r.add(featureToggle(
-                "Keep Deleted Messages",
-                "Messages others delete stay, marked as deleted",
-                () -> VeyraUIConfig.antiDeleteEnabled,
-                VeyraUIConfig::toggleAntiDelete,
-                VeyraScope.SCOPE_ANTI_DELETE,
-                false
+        r.add(VeyraSettingsRow.header("History & Logs"));
+        r.add(VeyraSettingsRow.detail(
+                "Deleted & Edited Messages",
+                () -> "Unified chat-style history with chat type and event filters",
+                true,
+                () -> presentFragment(new VeyraDeletedMessagesActivity())
         ));
-        r.add(VeyraSettingsRow.toggle(
-                "Keep Chats I Was Removed From",
-                "Stay in your list, read-only, after a ban, removal or deletion",
-                () -> VeyraUIConfig.keepRemovedChats,
-                val -> VeyraUIConfig.toggleKeepRemovedChats(),
-                true
-        ));
-        r.add(VeyraSettingsRow.detail("All Deleted Messages", () -> "Every kept message, by deletion date", true, () -> presentFragment(new VeyraDeletedMessagesActivity())));
-        r.add(retentionRow("Keep Deleted Messages For", "deletedRetentionDays", "Keep Deleted Messages For"));
-        r.add(VeyraSettingsRow.info("Stored only on this device. Forever = never removed automatically."));
-
-        r.add(VeyraSettingsRow.header("Edits & Reactions"));
-        r.add(featureToggle(
-                "Edit History",
-                "Keep earlier versions of edited messages",
-                () -> VeyraUIConfig.editHistoryEnabled,
-                VeyraUIConfig::toggleEditHistory,
-                VeyraScope.SCOPE_HISTORY,
-                true
-        ));
-        r.add(featureToggle(
-                "Reaction History",
-                "Keep reactions people take back",
-                () -> VeyraUIConfig.reactionHistoryEnabled,
-                VeyraUIConfig::toggleReactionHistory,
-                VeyraScope.SCOPE_REACTIONS,
-                false
-        ));
-        r.add(retentionRow("Keep Edit History For", "editRetentionDays", "Keep Edit History For"));
-        r.add(retentionRow("Keep Reaction History For", "reactionRetentionDays", "Keep Reaction History For"));
-        r.add(VeyraSettingsRow.info("Long-press a message to see its history."));
-
-        r.add(VeyraSettingsRow.header("Action Log"));
-        r.add(VeyraSettingsRow.toggle(
-                "Action Log for Private Chats",
-                "Deletions, edits, reactions and profile changes of people you chat with",
-                () -> VeyraUIConfig.actionLogEnabled,
-                val -> { VeyraUIConfig.toggleActionLog(); reloadRows(); },
-                true
-        ));
-        r.add(actionLogCategory("Deleted & Edited Messages", "Also when they delete the whole chat", "actionLogMessages", () -> VeyraUIConfig.actionLogMessages));
-        r.add(actionLogCategory("Reactions", "Reactions they add or take back", "actionLogReactions", () -> VeyraUIConfig.actionLogReactions));
-        r.add(actionLogCategory("Profile Changes", "Name, username, photo, bio, phone and more", "actionLogProfile", () -> VeyraUIConfig.actionLogProfile));
-        r.add(actionLogCategory("Typing Without Sending", "They typed or recorded but sent nothing", "actionLogTyping", () -> VeyraUIConfig.actionLogTyping));
-        r.add(actionLogCategory("Last Seen Hidden or Shown", "They hid or showed their last seen", "actionLogLastSeen", () -> VeyraUIConfig.actionLogLastSeen));
-        r.add(actionLogCategory("New Stories", "When they post stories", "actionLogStories", () -> VeyraUIConfig.actionLogStories));
-        r.add(VeyraSettingsRow.toggle(
-                "Online Status",
-                "Each time they come online. Logs a lot",
-                () -> VeyraUIConfig.actionLogOnline,
-                val -> VeyraUIConfig.toggleActionLogOnline(),
-                true
-        ).enabledWhen(() -> VeyraUIConfig.actionLogEnabled));
-        r.add(retentionRow("Keep Entries For", "actionLogRetentionDays", "Keep Action Log Entries For"));
         r.add(VeyraSettingsRow.detail(
                 "Everyone's Action Log",
                 () -> {
@@ -406,6 +350,76 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 true,
                 () -> presentFragment(new VeyraActionLogDashboardActivity(VeyraActionLogDashboardActivity.TAB_WATCHLIST))
         ));
+        r.add(VeyraSettingsRow.detail(
+                "All Groups' Logs",
+                () -> "Every logged group in one timeline",
+                false,
+                () -> presentFragment(new VeyraGroupLogActivity(0))
+        ));
+        r.add(VeyraSettingsRow.info("Browse all kept deleted and edited messages, private Action Logs, Watcher alerts, and group logs from one place."));
+
+        r.add(VeyraSettingsRow.header("Deleted Messages"));
+        r.add(featureToggle(
+                "Keep Deleted Messages",
+                "Messages others delete stay, marked as deleted",
+                () -> VeyraUIConfig.antiDeleteEnabled,
+                VeyraUIConfig::toggleAntiDelete,
+                VeyraScope.SCOPE_ANTI_DELETE,
+                false
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "Keep Chats I Was Removed From",
+                "Stay in your list, read-only, after a ban, removal or deletion",
+                () -> VeyraUIConfig.keepRemovedChats,
+                val -> VeyraUIConfig.toggleKeepRemovedChats(),
+                true
+        ));
+        r.add(retentionRow("Keep Deleted Messages For", "deletedRetentionDays", "Keep Deleted Messages For"));
+        r.add(VeyraSettingsRow.info("Stored only on this device. Forever = never removed automatically."));
+
+        r.add(VeyraSettingsRow.header("Edits & Reactions"));
+        r.add(featureToggle(
+                "Edit History",
+                "Keep earlier versions of edited messages",
+                () -> VeyraUIConfig.editHistoryEnabled,
+                VeyraUIConfig::toggleEditHistory,
+                VeyraScope.SCOPE_HISTORY,
+                true
+        ));
+        r.add(featureToggle(
+                "Reaction History",
+                "Keep reactions people take back",
+                () -> VeyraUIConfig.reactionHistoryEnabled,
+                VeyraUIConfig::toggleReactionHistory,
+                VeyraScope.SCOPE_REACTIONS,
+                false
+        ));
+        r.add(retentionRow("Keep Edit History For", "editRetentionDays", "Keep Edit History For"));
+        r.add(retentionRow("Keep Reaction History For", "reactionRetentionDays", "Keep Reaction History For"));
+        r.add(VeyraSettingsRow.info("Long-press a message to see its full edit or reaction history."));
+
+        r.add(VeyraSettingsRow.header("Action Log"));
+        r.add(VeyraSettingsRow.toggle(
+                "Action Log for Private Chats",
+                "Deletions, edits, reactions and profile changes of people you chat with",
+                () -> VeyraUIConfig.actionLogEnabled,
+                val -> { VeyraUIConfig.toggleActionLog(); reloadRows(); },
+                true
+        ));
+        r.add(actionLogCategory("Deleted & Edited Messages", "Also when they delete the whole chat", "actionLogMessages", () -> VeyraUIConfig.actionLogMessages));
+        r.add(actionLogCategory("Reactions", "Reactions they add or take back", "actionLogReactions", () -> VeyraUIConfig.actionLogReactions));
+        r.add(actionLogCategory("Profile Changes", "Name, username, photo, bio, phone and more", "actionLogProfile", () -> VeyraUIConfig.actionLogProfile));
+        r.add(actionLogCategory("Typing Without Sending", "They typed or recorded but sent nothing", "actionLogTyping", () -> VeyraUIConfig.actionLogTyping));
+        r.add(actionLogCategory("Last Seen Hidden or Shown", "They hid or showed their last seen", "actionLogLastSeen", () -> VeyraUIConfig.actionLogLastSeen));
+        r.add(actionLogCategory("New Stories", "When they post stories", "actionLogStories", () -> VeyraUIConfig.actionLogStories));
+        r.add(VeyraSettingsRow.toggle(
+                "Online Status",
+                "Each time they come online. Logs a lot",
+                () -> VeyraUIConfig.actionLogOnline,
+                val -> VeyraUIConfig.toggleActionLogOnline(),
+                true
+        ).enabledWhen(() -> VeyraUIConfig.actionLogEnabled));
+        r.add(retentionRow("Keep Entries For", "actionLogRetentionDays", "Keep Action Log Entries For"));
         r.add(VeyraSettingsRow.button("Clear All Action Logs", true, false, this::confirmClearActionLogs));
         r.add(VeyraSettingsRow.info("Open it from ⋮ > Observation in a chat. Bots aren't logged."));
 
@@ -419,7 +433,6 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 true
         ));
         r.add(retentionRow("Keep Group Entries For", "groupLogRetentionDays", "Keep Group Action Log Entries For"));
-        r.add(VeyraSettingsRow.detail("All Groups' Logs", () -> "Every logged group in one timeline", false, () -> presentFragment(new VeyraGroupLogActivity(0))));
         r.add(VeyraSettingsRow.info("Default: small private groups you don't manage. Open it from ⋮ > Observation in a group."));
     }
 
