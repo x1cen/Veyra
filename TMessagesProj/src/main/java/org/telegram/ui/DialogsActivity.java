@@ -506,6 +506,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private DownloadProgressIcon downloadProgressIcon;
     private boolean downloadsItemVisible;
     public ActionBarMenuItem searchItem;
+    private ActionBarMenuItem veyraAlertItem; // Veyra: conditional Security & Privacy Alert icon next to 3-dot menu (hidden by default)
+    private final org.veyra.client.VeyraPrivacyRadar.Listener veyraAlertListener = account -> {
+        if (account == currentAccount) {
+            checkUi_itemVeyraAlertVisibility();
+        }
+    };
     private ActionBarMenuItem optionsItem;
     private ActionBarMenuItem speedItem;
     public static boolean switchingTheme;
@@ -2736,6 +2742,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     @Override
     public boolean onFragmentCreate() {
         super.onFragmentCreate();
+        org.veyra.client.VeyraPrivacyRadar.addListener(veyraAlertListener); // Veyra: listen for security/privacy alerts
 
         if (arguments != null) {
             onlySelect = arguments.getBoolean("onlySelect", false);
@@ -2981,6 +2988,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         AndroidUtilities.cancelRunOnUIThread(resortAfterTopicsLoaded);
         endListViews();
         super.onFragmentDestroy();
+        org.veyra.client.VeyraPrivacyRadar.removeListener(veyraAlertListener); // Veyra: stop listening for security/privacy alerts
         if (observersGroup != null) {
             observersGroup.removeAllObservers();
             observersGroup = null;
@@ -3366,6 +3374,16 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         fragmentSearchFieldWatcher.setDoNotCloseAfterFieldEmpty();
 
         if (initialDialogsType == DIALOGS_TYPE_DEFAULT) {
+            // Veyra: conditional Security & Privacy Alert button right next to 3-dot menu (hidden until an unreviewed alert is detected)
+            veyraAlertItem = menu.addItem(991, org.veyra.client.VeyraPrivacyRadar.createAlertDrawable(context, currentAccount));
+            veyraAlertItem.setContentDescription("Security Alerts");
+            veyraAlertItem.setVisibility(View.GONE);
+            veyraAlertItem.setOnClickListener(v -> presentFragment(new VeyraPrivacyAlertsActivity()));
+            veyraAlertItem.setOnLongClickListener(v -> {
+                presentFragment(new VeyraPrivacyAlertSettingsActivity());
+                return true;
+            });
+
             optionsItem = menu.addItem(4, R.drawable.ic_ab_other);
             optionsItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));
             optionsItem.setOnClickListener(v -> {
@@ -7038,6 +7056,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     @Override
     public void onResume() {
         super.onResume();
+        checkUi_itemVeyraAlertVisibility(); // Veyra: sync conditional security alert icon on resume
         listViewTick();
         if (dialogStoriesCell != null) {
             dialogStoriesCell.onResume();
@@ -14046,11 +14065,27 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     private void checkUi_menuItems() {
         checkUi_itemBackButtonVisibility();
+        checkUi_itemVeyraAlertVisibility(); // Veyra: show alert icon next to 3-dot menu only when unread alerts exist
         checkUi_itemOptionsVisibility();
         checkUi_itemDownloadsVisibility();
         checkUi_itemSpeedVisibility();
         checkUi_itemPasscodeVisibility();
         checkUi_itemSearchVisibility();
+    }
+
+    private void checkUi_itemVeyraAlertVisibility() {
+        if (veyraAlertItem == null) {
+            return;
+        }
+        final boolean hasAlerts = org.veyra.client.VeyraPrivacyRadar.isEnabled(currentAccount)
+                && org.veyra.client.VeyraPrivacyRadar.getUnreadCount(currentAccount) > 0;
+        final float factor0 = hasAlerts ? 1 : 0;
+        final float factor1 = 1f - animatorSearchVisible.getFloatValue();
+        final float factor2 = 1f - getRightSlidingProgress();
+        final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
+        final float factor = factor0 * factor1 * factor2 * factor3;
+        org.veyra.client.VeyraPrivacyRadar.updateAlertMenuItem(veyraAlertItem, currentAccount);
+        FragmentFloatingButton.setAnimatedVisibility(veyraAlertItem, factor);
     }
 
     private void checkUi_itemBackButtonVisibility() {

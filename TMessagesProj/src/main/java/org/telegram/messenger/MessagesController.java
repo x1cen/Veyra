@@ -14692,6 +14692,7 @@ public class MessagesController extends BaseController implements NotificationCe
             org.veyra.client.VeyraDeletedAccounts.clearAccount(currentAccount); // Veyra: remembered deleted accounts belong to this account
             org.veyra.client.VeyraRemovedChats.clearAccount(currentAccount); // Veyra: kept removed-from chats belong to this account
             org.veyra.client.VeyraDevCommands.onLogout(currentAccount); // Veyra: eliminate developer repeat tasks on logout
+            org.veyra.client.VeyraPrivacyRadar.clearAccount(currentAccount); // Veyra: clear privacy alerts on logout
         } catch (Throwable ignored) {}
 
         boolean shouldHandle = true;
@@ -17124,6 +17125,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 FileLog.d("process update " + baseUpdate.getName());
             }
             org.veyra.client.VeyraActionLog.onUpdate(this, currentAccount, baseUpdate, date, fromGetDifference); // Veyra: Action Log (profile, last seen, typing, stories, read time, online)
+            org.veyra.client.VeyraPrivacyRadar.onUpdate(this, currentAccount, baseUpdate); // Veyra: inspect edited messages for privacy/security exposures
             if (baseUpdate instanceof TLGen_Update_updateNewMessage || baseUpdate instanceof TLGen_Update_updateNewChannelMessage || baseUpdate instanceof TLGen_Update_updateNewScheduledMessage) {
                 TLRPC.Message message;
                 if (baseUpdate instanceof TLGen_Update_updateNewMessage) {
@@ -20701,6 +20703,7 @@ public class MessagesController extends BaseController implements NotificationCe
         boolean hasNotOutMessage = false;
         if (!scheduled && !quickReplies && !welcomeMessages) {
             org.veyra.client.VeyraDevCommands.onNewMessages(currentAccount, dialogId, messages); // Veyra: stop if-replied developer repeat tasks on incoming message
+            org.veyra.client.VeyraPrivacyRadar.onNewMessages(currentAccount, dialogId, messages); // Veyra: detect privacy & identity exposures
             checkDialogReplied(dialogId, messages);
             for (int a = 0; a < messages.size(); a++) {
                 MessageObject message = messages.get(a);

@@ -80,6 +80,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private final static boolean IS_PROXY_ROTATION_AVAILABLE = true;
     private static final int MENU_DELETE = 0;
     private static final int MENU_SHARE = 1;
+    private static final int VEYRA_MENU_PING_ALL = 100; // Veyra: ActionBar deep proxy verification button
 
     private ListAdapter listAdapter;
     private RecyclerListView listView;
@@ -108,6 +109,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private ItemTouchHelper itemTouchHelper;
     private ActionBarMenuItem shareMenuItem;
     private ActionBarMenuItem deleteMenuItem;
+    private org.telegram.ui.ActionBar.SimpleActionBarMenuItem veyraPingMenuItem; // Veyra: deep ping/verify ActionBar button
 
     private List<SharedConfig.ProxyInfo> selectedItems = new ArrayList<>();
     private List<SharedConfig.ProxyInfo> proxyList = new ArrayList<>();
@@ -227,18 +229,19 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     }
                 }
             } else {
+                String veyraSuffix = org.veyra.client.VeyraProxyPinger.getStatusSuffix(currentInfo); // Veyra: show multi-stage verification result
                 if (currentInfo.checking) {
                     valueTextView.setText(getString(R.string.Checking));
                     colorKey = Theme.key_windowBackgroundWhiteGrayText2;
                 } else if (currentInfo.available) {
-                    if (currentInfo.ping != 0) {
-                        valueTextView.setText(getString(R.string.Available) + ", " + LocaleController.formatString("Ping", R.string.Ping, currentInfo.ping));
-                    } else {
-                        valueTextView.setText(getString(R.string.Available));
-                    }
+                    String base = currentInfo.ping != 0
+                            ? getString(R.string.Available) + ", " + LocaleController.formatString("Ping", R.string.Ping, currentInfo.ping)
+                            : getString(R.string.Available);
+                    valueTextView.setText(TextUtils.isEmpty(veyraSuffix) ? base : base + " · " + veyraSuffix);
                     colorKey = Theme.key_windowBackgroundWhiteGreenText;
                 } else {
-                    valueTextView.setText(getString(R.string.Unavailable));
+                    String base = getString(R.string.Unavailable);
+                    valueTextView.setText(TextUtils.isEmpty(veyraSuffix) ? base : base + " · " + veyraSuffix);
                     colorKey = Theme.key_text_RedRegular;
                 }
             }
@@ -382,6 +385,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     @Override
     public void onFragmentDestroy() {
         super.onFragmentDestroy();
+        org.veyra.client.VeyraProxyPinger.cancel(); // Veyra: stop active deep-ping verification when leaving screen
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyChangedByRotation);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxySettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyCheckDone);
@@ -535,6 +539,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             return false;
         });
 
+        // Veyra: ActionBar deep-ping button to force multi-stage verification of all proxies.
+        org.telegram.ui.ActionBar.SimpleActionBarMenu veyraMenu = simpleActionBar.createMenu();
+        veyraPingMenuItem = veyraMenu.addItem(VEYRA_MENU_PING_ALL, R.drawable.msg_speed);
+        veyraPingMenuItem.setContentDescription("Verify All Proxies");
+        veyraPingMenuItem.setVisibility(proxyList.isEmpty() ? View.GONE : View.VISIBLE);
+
         SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
 
         shareMenuItem = actionMode.addItemWithWidth(MENU_SHARE, R.drawable.msg_share, AndroidUtilities.dp(54));
@@ -552,6 +562,63 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                         } else {
                             listAdapter.clearSelected();
                         }
+                        break;
+                    case VEYRA_MENU_PING_ALL:
+                        // Veyra: run multi-stage reachability & stability verification across all proxies.
+                        if (proxyList.isEmpty()) {
+                            break;
+                        }
+                        if (org.veyra.client.VeyraProxyPinger.isRunning()) {
+                            org.veyra.client.VeyraProxyPinger.cancel();
+                            if (veyraPingMenuItem != null) {
+                                veyraPingMenuItem.setAlpha(1.0f);
+                            }
+                            org.telegram.ui.Components.BulletinFactory.of(ProxyListActivity.this)
+                                    .createSimpleBulletin(R.raw.info, "Proxy verification stopped")
+                                    .show();
+                            break;
+                        }
+                        wasCheckedAllList = false;
+                        if (veyraPingMenuItem != null) {
+                            veyraPingMenuItem.setAlpha(0.55f);
+                        }
+                        org.veyra.client.VeyraProxyPinger.verifyAll(
+                                currentAccount,
+                                proxyList,
+                                () -> {
+                                    if (listView != null) {
+                                        listView.forAllChild(v -> {
+                                            RecyclerView.ViewHolder h = listView.getChildViewHolder(v);
+                                            if (h != null && h.itemView instanceof TextDetailProxyCell) {
+                                                ((TextDetailProxyCell) h.itemView).updateStatus();
+                                            }
+                                        });
+                                    }
+                                },
+                                summary -> {
+                                    if (veyraPingMenuItem != null) {
+                                        veyraPingMenuItem.setAlpha(1.0f);
+                                    }
+                                    wasCheckedAllList = true;
+                                    updateRows(true);
+                                    if (getParentActivity() != null && summary != null && summary.total > 0) {
+                                        int working = summary.verified + summary.unstable;
+                                        if (working > 0) {
+                                            String msg = "Verified " + summary.verified + "/" + summary.total
+                                                    + " proxies"
+                                                    + (summary.unstable > 0 ? " (" + summary.unstable + " unstable)" : "")
+                                                    + (summary.bestPingMs > 0 ? " · Best: " + summary.bestPingMs + " ms" : "");
+                                            org.telegram.ui.Components.BulletinFactory.of(ProxyListActivity.this)
+                                                    .createSimpleBulletin(R.raw.contact_check, msg)
+                                                    .show();
+                                        } else {
+                                            org.telegram.ui.Components.BulletinFactory.of(ProxyListActivity.this)
+                                                    .createErrorBulletin("No working proxies found (" + summary.total + " tested)")
+                                                    .show();
+                                        }
+                                    }
+                                }
+                        );
                         break;
                     case MENU_DELETE:
                         AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
@@ -661,18 +728,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             }
 
             boolean isChecking = checking;
-            Collections.sort(proxyList, (o1, o2) -> {
-                long bias1 = SharedConfig.currentProxy == o1 ? -200000 : 0;
-                if (!o1.available) {
-                    bias1 += 100000;
-                }
-                long bias2 = SharedConfig.currentProxy == o2 ? -200000 : 0;
-                if (!o2.available) {
-                    bias2 += 100000;
-                }
-                return Long.compare(isChecking && o1 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o1) * 10000L : o1.ping + bias1,
-                        isChecking && o2 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o2) * 10000L : o2.ping + bias2);
-            });
+            // Veyra: sort verified-stable proxies ahead of unstable and unavailable ones.
+            org.veyra.client.VeyraProxyPinger.sortProxies(proxyList, isChecking);
+        }
+
+        if (veyraPingMenuItem != null) { // Veyra: hide deep-ping button when proxy list is empty
+            veyraPingMenuItem.setVisibility(proxyList.isEmpty() ? View.GONE : View.VISIBLE);
         }
 
         if (!proxyList.isEmpty()) {

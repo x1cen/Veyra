@@ -395,12 +395,31 @@ public final class VeyraDnsTunnelManager {
         return enabled && activeLocalPort == 0 && Objects.equals(settings, activeSettings);
     }
 
-    private static long probeInactiveProxy(ProxySettings settings) {
+    public static final class DnsDeepProbeResult {
+        public final boolean reachable;
+        public final boolean verified;
+        public final long rttMs;
+        public final String reason;
+
+        public DnsDeepProbeResult(boolean reachable, boolean verified, long rttMs, String reason) {
+            this.reachable = reachable;
+            this.verified = verified;
+            this.rttMs = rttMs;
+            this.reason = reason != null ? reason : "";
+        }
+    }
+
+    public static DnsDeepProbeResult deepProbeInactiveProxy(ProxySettings settings) {
         try {
+            if (settings == null || !VeyraDnsProxy.isDnsType(settings.getType()) || !settings.isValid()) {
+                return new DnsDeepProbeResult(false, false, -1, "Invalid config");
+            }
             VeyraDnsProfile p = VeyraDnsProxy.toProfile(settings);
+            String domain = (p.domain != null && !p.domain.trim().isEmpty()) ? p.domain.trim() : "example.com";
             boolean isSlipstream = VeyraDnsProfile.PROTOCOL_SLIPSTREAM.equals(p.protocol);
+
             if (!isSlipstream && VeyraDnsProfile.TRANSPORT_DOH.equals(p.transport)) {
-                return probeDohEndpoint(p.dohUrl);
+                return probeDohDnsTxt(p.dohUrl, domain);
             }
 
             List<String> configured = new ArrayList<>();
@@ -412,69 +431,115 @@ public final class VeyraDnsTunnelManager {
                 }
             }
             if (configured.isEmpty()) {
-                return -1;
+                return new DnsDeepProbeResult(false, false, -1, "No resolvers");
             }
 
             if (!isSlipstream && (VeyraDnsProfile.TRANSPORT_TCP.equals(p.transport)
                     || VeyraDnsProfile.TRANSPORT_DOT.equals(p.transport))) {
-                int defaultPort = VeyraDnsProfile.TRANSPORT_DOT.equals(p.transport) ? 853 : 53;
+                boolean isDot = VeyraDnsProfile.TRANSPORT_DOT.equals(p.transport);
+                int defaultPort = isDot ? 853 : 53;
                 long best = Long.MAX_VALUE;
+                int workingCount = 0;
                 for (String addr : configured) {
-                    long rtt = probeTcpConnect(addr, defaultPort, 2500);
-                    if (rtt > 0 && rtt < best) {
-                        best = rtt;
+                    long rtt = probeStreamDnsTxt(addr, defaultPort, isDot, p.dotSni, domain, 2500);
+                    if (rtt > 0) {
+                        workingCount++;
+                        if (rtt < best) {
+                            best = rtt;
+                        }
                     }
                 }
-                return best < Long.MAX_VALUE ? best : -1;
+                if (workingCount > 0 && best < Long.MAX_VALUE) {
+                    return new DnsDeepProbeResult(true, true, best, "");
+                }
+                return new DnsDeepProbeResult(false, false, -1, isDot ? "DoT failed" : "TCP DNS failed");
             }
 
             VeyraDnsProber.AutoTuneResult res = VeyraDnsProber.probeAndAutoTune(
-                    configured, p.domain, p.protocol, 2500);
-            if (!res.workingResolvers.isEmpty()) {
-                return Math.max(1L, res.bestRttMs);
-            }
-            long bestReachable = Long.MAX_VALUE;
-            for (VeyraDnsBridge.ProbeResult r : res.allResults) {
-                if (r.reachable && r.rttMs > 0 && r.rttMs < bestReachable) {
-                    bestReachable = r.rttMs;
+                    null, configured, domain, p.protocol, 2500);
+            if (res.workingResolvers.isEmpty()) {
+                boolean anyReachable = false;
+                for (VeyraDnsBridge.ProbeResult r : res.allResults) {
+                    if (r.reachable) {
+                        anyReachable = true;
+                        break;
+                    }
                 }
+                return new DnsDeepProbeResult(false, false, -1, anyReachable ? "TXT blocked" : "Unreachable");
             }
-            return bestReachable < Long.MAX_VALUE ? bestReachable : -1;
+
+            VeyraDnsBridge.ProbeResult best = res.workingResolvers.get(0);
+            int reliability = best.successRatePercent();
+            int minQname = isSlipstream ? 120 : 101;
+            if (best.maxQnameLen > 0 && best.maxQnameLen < minQname) {
+                return new DnsDeepProbeResult(true, false, Math.max(1L, best.rttMs), "QNAME limited");
+            }
+            if (reliability < 66) {
+                return new DnsDeepProbeResult(true, false, Math.max(1L, best.rttMs), "Packet loss");
+            }
+            return new DnsDeepProbeResult(true, true, Math.max(1L, best.rttMs), "");
         } catch (Throwable ignore) {
-            return -1;
+            return new DnsDeepProbeResult(false, false, -1, "Probe error");
         }
     }
 
-    private static long probeDohEndpoint(String dohUrl) {
+    private static long probeInactiveProxy(ProxySettings settings) {
+        DnsDeepProbeResult res = deepProbeInactiveProxy(settings);
+        return res.reachable ? Math.max(1L, res.rttMs) : -1;
+    }
+
+    /** Sends two real RFC 8484 DNS TXT queries via POST application/dns-message and verifies DNS responses. */
+    private static DnsDeepProbeResult probeDohDnsTxt(String dohUrl, String domain) {
         if (dohUrl == null || dohUrl.trim().isEmpty()) {
-            return -1;
+            return new DnsDeepProbeResult(false, false, -1, "Invalid DoH URL");
         }
-        HttpURLConnection conn = null;
-        try {
-            long startNs = System.nanoTime();
-            URL url = java.net.URI.create(dohUrl.trim()).toURL();
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(2500);
-            conn.setRequestMethod("HEAD");
-            conn.setInstanceFollowRedirects(false);
-            int code = conn.getResponseCode();
-            if (code > 0 && code < 500) {
-                return Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
-            }
-        } catch (Throwable ignore) {
-        } finally {
-            if (conn != null) {
-                try {
-                    conn.disconnect();
-                } catch (Throwable ignore) {
+        long[] rtts = new long[2];
+        int passed = 0;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                int txId = (int) (Math.random() * 0xFFFF);
+                byte[] query = buildDnsTxtQueryWire(txId, "v" + Integer.toHexString(txId) + attempt + "." + domain);
+                long startNs = System.nanoTime();
+                URL url = java.net.URI.create(dohUrl.trim()).toURL();
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(2500);
+                conn.setReadTimeout(2500);
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("Content-Type", "application/dns-message");
+                conn.setRequestProperty("Accept", "application/dns-message");
+                try (java.io.OutputStream os = conn.getOutputStream()) {
+                    os.write(query);
+                    os.flush();
+                }
+                int code = conn.getResponseCode();
+                if (code == 200) {
+                    byte[] resp = readBounded(conn.getInputStream(), 2048);
+                    if (isValidDnsTxtReply(resp, resp.length, txId)) {
+                        rtts[passed++] = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+                    }
+                }
+            } catch (Throwable ignore) {
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignore) {
+                    }
                 }
             }
         }
-        return -1;
+        if (passed == 0) {
+            return new DnsDeepProbeResult(false, false, -1, "DoH failed");
+        }
+        long avg = passed == 2 ? (rtts[0] + rtts[1]) / 2L : rtts[0];
+        return new DnsDeepProbeResult(true, passed == 2, Math.max(1L, avg), passed == 2 ? "" : "Unstable");
     }
 
-    private static long probeTcpConnect(String raw, int defaultPort, int timeoutMs) {
+    /** Sends a real 2-byte length-prefixed DNS TXT query over TCP or DoT (TLS) and verifies the reply. */
+    private static long probeStreamDnsTxt(String raw, int defaultPort, boolean useTls, String dotSni, String domain, int timeoutMs) {
         try {
             String host = raw.trim();
             int port = defaultPort;
@@ -494,14 +559,133 @@ public final class VeyraDnsTunnelManager {
                     host = host.substring(0, lastColon);
                 }
             }
+            int txId = (int) (Math.random() * 0xFFFF);
+            byte[] query = buildDnsTxtQueryWire(txId, "t" + Integer.toHexString(txId) + "." + domain);
             long startNs = System.nanoTime();
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(host, port), timeoutMs);
-                return Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+            try (Socket rawSock = new Socket()) {
+                rawSock.connect(new InetSocketAddress(host, port), timeoutMs);
+                rawSock.setSoTimeout(timeoutMs);
+                Socket activeSock = rawSock;
+                if (useTls) {
+                    String sni = (dotSni != null && !dotSni.trim().isEmpty()) ? dotSni.trim() : host;
+                    javax.net.ssl.SSLSocket ssl = (javax.net.ssl.SSLSocket)
+                            javax.net.ssl.SSLSocketFactory.getDefault().createSocket(rawSock, sni, port, true);
+                    ssl.setSoTimeout(timeoutMs);
+                    ssl.startHandshake();
+                    activeSock = ssl;
+                }
+                java.io.OutputStream out = activeSock.getOutputStream();
+                out.write((query.length >> 8) & 0xFF);
+                out.write(query.length & 0xFF);
+                out.write(query);
+                out.flush();
+
+                java.io.InputStream in = activeSock.getInputStream();
+                int hi = in.read();
+                int lo = in.read();
+                if (hi < 0 || lo < 0) {
+                    return -1;
+                }
+                int len = ((hi & 0xFF) << 8) | (lo & 0xFF);
+                if (len < 12 || len > 4096) {
+                    return -1;
+                }
+                byte[] resp = new byte[len];
+                int off = 0;
+                while (off < len) {
+                    int n = in.read(resp, off, len - off);
+                    if (n <= 0) {
+                        return -1;
+                    }
+                    off += n;
+                }
+                if (isValidDnsTxtReply(resp, len, txId)) {
+                    return Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+                }
             }
         } catch (Throwable ignore) {
-            return -1;
         }
+        return -1;
+    }
+
+    private static byte[] buildDnsTxtQueryWire(int id, String fqdn) {
+        String clean = fqdn.trim();
+        while (clean.endsWith(".")) {
+            clean = clean.substring(0, clean.length() - 1);
+        }
+        String[] labels = clean.split("\\.");
+        int qnameLen = 1;
+        for (String l : labels) {
+            if (!l.isEmpty()) {
+                qnameLen += 1 + Math.min(63, l.length());
+            }
+        }
+        byte[] out = new byte[12 + qnameLen + 4 + 11];
+        int p = 0;
+        out[p++] = (byte) ((id >> 8) & 0xFF);
+        out[p++] = (byte) (id & 0xFF);
+        out[p++] = 0x01; // RD=1
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x01; // QDCOUNT=1
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x01; // ARCOUNT=1 (OPT)
+        for (String l : labels) {
+            if (l.isEmpty()) continue;
+            byte[] b = l.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            int take = Math.min(63, b.length);
+            out[p++] = (byte) take;
+            System.arraycopy(b, 0, out, p, take);
+            p += take;
+        }
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x10; // QTYPE=TXT
+        out[p++] = 0x00;
+        out[p++] = 0x01; // QCLASS=IN
+        // EDNS0 OPT pseudo-RR (1232 B)
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x29;
+        out[p++] = (byte) ((1232 >> 8) & 0xFF);
+        out[p++] = (byte) (1232 & 0xFF);
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p++] = 0x00;
+        out[p] = 0x00;
+        return out;
+    }
+
+    private static boolean isValidDnsTxtReply(byte[] buf, int len, int expectedId) {
+        if (buf == null || len < 12) {
+            return false;
+        }
+        int id = ((buf[0] & 0xFF) << 8) | (buf[1] & 0xFF);
+        if (id != (expectedId & 0xFFFF)) {
+            return false;
+        }
+        int flags = ((buf[2] & 0xFF) << 8) | (buf[3] & 0xFF);
+        boolean isResponse = (flags & 0x8000) != 0;
+        int rcode = flags & 0x0F;
+        return isResponse && (rcode == 0 || rcode == 3);
+    }
+
+    private static byte[] readBounded(java.io.InputStream in, int maxBytes) throws java.io.IOException {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] tmp = new byte[512];
+        int total = 0;
+        int n;
+        while (total < maxBytes && (n = in.read(tmp, 0, Math.min(tmp.length, maxBytes - total))) > 0) {
+            bos.write(tmp, 0, n);
+            total += n;
+        }
+        return bos.toByteArray();
     }
 
     /** Called from {@code ConnectionsManager.checkConnection}: rebinds sockets on network switch. */

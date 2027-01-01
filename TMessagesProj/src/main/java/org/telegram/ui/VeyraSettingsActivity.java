@@ -211,6 +211,21 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
                 false
         ));
         r.add(VeyraSettingsRow.shadow());
+
+        r.add(VeyraSettingsRow.header("Security Alerts"));
+        r.add(VeyraSettingsRow.detail(
+                "Privacy & Security Alerts",
+                () -> {
+                    if (!org.veyra.client.VeyraPrivacyRadar.isEnabled(currentAccount)) {
+                        return "Off";
+                    }
+                    int unread = org.veyra.client.VeyraPrivacyRadar.getUnreadCount(currentAccount);
+                    return unread > 0 ? unread + " unread" : "Active";
+                },
+                false,
+                () -> presentFragment(new VeyraPrivacyAlertSettingsActivity())
+        ));
+        r.add(VeyraSettingsRow.info("Detects exposed phone numbers, User IDs, mentions, forwarded messages, and phishing risks. The top-bar alert icon appears automatically only when something needs attention."));
     }
 
     private void showSyncWithTelegramAlert() {
