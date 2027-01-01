@@ -78,3 +78,9 @@
 [submodule "TMessagesProj/jni/mtproto-engine"]
 	path = TMessagesProj/jni/mtproto-engine
 	url = https://github.com/TelegramMessenger/mtproto-engine.git
+[submodule "TMessagesProj/jni/veyra-dnstunnel/vendor/picoquic"]
+	path = TMessagesProj/jni/veyra-dnstunnel/vendor/picoquic
+	url = https://github.com/Mygod/slipstream-picoquic.git
+[submodule "TMessagesProj/jni/veyra-dnstunnel/vendor/picotls"]
+	path = TMessagesProj/jni/veyra-dnstunnel/vendor/picotls
+	url = https://github.com/h2o/picotls.git

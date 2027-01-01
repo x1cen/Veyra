@@ -1,6 +1,7 @@
 use crate::config::{Protocol, TunnelConfig};
 use crate::dns::{probe_resolver_udp, DnsTransport, ResolverProbeResult};
 use crate::metrics::{TunnelMetrics, TunnelMetricsSnapshot, TunnelState};
+use crate::slipstream::{compute_slipstream_mtu, spawn_slipstream_session, SlipstreamSession};
 use crate::turbotunnel::dnstt::{spawn_dns_packet_loop, DnsPacketCodec, DnsttCodec};
 use crate::turbotunnel::kcp_conn::{spawn_kcp_stream, KcpConfig};
 use crate::turbotunnel::noise::client_handshake;
@@ -15,9 +16,26 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::sync::{watch, RwLock};
 
+enum RebindHandle {
+    DnsTransport(Arc<DnsTransport>),
+    Watch(watch::Sender<u64>),
+}
+
+impl RebindHandle {
+    fn trigger(&self) {
+        match self {
+            Self::DnsTransport(t) => t.trigger_rebind(),
+            Self::Watch(tx) => {
+                let next = tx.borrow().wrapping_add(1);
+                let _ = tx.send(next);
+            }
+        }
+    }
+}
+
 struct ActiveSession {
     shutdown_tx: watch::Sender<bool>,
-    transport: Arc<DnsTransport>,
+    rebind: RebindHandle,
     background: Arc<AtomicBool>,
     local_port: u16,
 }
@@ -56,7 +74,7 @@ impl TunnelEngine {
             Protocol::Dnstt | Protocol::Noizdns | Protocol::Vaydns => {
                 self.start_turbotunnel(config)
             }
-            Protocol::Slipstream => Err("Slipstream engine is scheduled for Phase 3".to_string()),
+            Protocol::Slipstream => self.start_slipstream(config),
         }
     }
 
@@ -253,7 +271,157 @@ impl TunnelEngine {
         if let Ok(mut guard) = self.active.lock() {
             *guard = Some(ActiveSession {
                 shutdown_tx,
-                transport,
+                rebind: RebindHandle::DnsTransport(transport),
+                background,
+                local_port,
+            });
+        }
+
+        Ok(local_port)
+    }
+
+    fn start_slipstream(&self, config: TunnelConfig) -> Result<u16, String> {
+        let mtu = compute_slipstream_mtu(&config.domain, config.max_payload)?;
+        self.metrics.set_effective_mtu(mtu);
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (rebind_tx, rebind_rx) = watch::channel(0u64);
+        let background = Arc::new(AtomicBool::new(false));
+
+        let (listener, local_port) = self.rt.block_on(async {
+            let listener = bind_local_tcp(&config.listen_host, config.listen_port).await?;
+            let port = listener
+                .local_addr()
+                .map_err(|e| format!("local_addr failed: {e}"))?
+                .port();
+            Ok::<_, String>((listener, port))
+        })?;
+
+        self.metrics.set_local_port(local_port);
+        self.metrics.set_state(TunnelState::Connecting);
+
+        let shared_session: Arc<RwLock<Option<SlipstreamSession>>> = Arc::new(RwLock::new(None));
+        let session_notify = Arc::new(tokio::sync::Notify::new());
+
+        let maint_session = shared_session.clone();
+        let maint_notify = session_notify.clone();
+        let maint_metrics = self.metrics.clone();
+        let maint_bg = background.clone();
+        let maint_cfg = config.clone();
+        let maint_rebind = rebind_rx;
+        let mut maint_shutdown = shutdown_rx.clone();
+
+        self.rt.spawn(async move {
+            let mut retry_delay = Duration::from_millis(400);
+            loop {
+                if *maint_shutdown.borrow() {
+                    break;
+                }
+                maint_metrics.set_state(TunnelState::Connecting);
+                let (sess_stop_tx, sess_stop_rx) = watch::channel(false);
+
+                let mut global_rx = maint_shutdown.clone();
+                let fwd_tx = sess_stop_tx.clone();
+                let fwd_task = tokio::spawn(async move {
+                    while global_rx.changed().await.is_ok() {
+                        if *global_rx.borrow() {
+                            let _ = fwd_tx.send(true);
+                            break;
+                        }
+                    }
+                });
+
+                let (session, ready_rx) = spawn_slipstream_session(
+                    maint_cfg.clone(),
+                    maint_metrics.clone(),
+                    maint_bg.clone(),
+                    maint_rebind.clone(),
+                    sess_stop_rx,
+                );
+
+                let hs_res = tokio::select! {
+                    _ = maint_shutdown.changed() => {
+                        let _ = sess_stop_tx.send(true);
+                        fwd_task.abort();
+                        break;
+                    }
+                    res = ready_rx => res,
+                };
+
+                match hs_res {
+                    Ok(Ok(())) => {
+                        retry_delay = Duration::from_millis(400);
+                        *maint_session.write().await = Some(session.clone());
+                        maint_metrics.clear_error();
+                        maint_metrics.set_state(TunnelState::Connected);
+                        maint_notify.notify_waiters();
+
+                        loop {
+                            if *maint_shutdown.borrow() || session.is_closed() {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                        }
+                        *maint_session.write().await = None;
+                    }
+                    Ok(Err(e)) => {
+                        maint_metrics.set_error(e);
+                        maint_metrics.set_state(TunnelState::Reconnecting);
+                    }
+                    Err(_) => {
+                        maint_metrics.set_error("Slipstream session terminated unexpectedly");
+                        maint_metrics.set_state(TunnelState::Reconnecting);
+                    }
+                }
+
+                let _ = sess_stop_tx.send(true);
+                fwd_task.abort();
+
+                if *maint_shutdown.borrow() {
+                    break;
+                }
+                tokio::select! {
+                    _ = maint_shutdown.changed() => {
+                        if *maint_shutdown.borrow() { break; }
+                    }
+                    _ = tokio::time::sleep(retry_delay) => {}
+                }
+                retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
+            }
+            *maint_session.write().await = None;
+            maint_metrics.set_state(TunnelState::Stopped);
+        });
+
+        let accept_session = shared_session;
+        let accept_notify = session_notify;
+        let accept_metrics = self.metrics.clone();
+        let mut accept_shutdown = shutdown_rx;
+
+        self.rt.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = accept_shutdown.changed() => {
+                        if *accept_shutdown.borrow() { break; }
+                    }
+                    res = listener.accept() => {
+                        let Ok((tcp, _peer)) = res else { break; };
+                        let _ = tcp.set_nodelay(true);
+                        let sess_lock = accept_session.clone();
+                        let notify = accept_notify.clone();
+                        let metrics = accept_metrics.clone();
+                        let stop = accept_shutdown.clone();
+                        tokio::spawn(async move {
+                            handle_local_tcp_slipstream(tcp, sess_lock, notify, metrics, stop).await;
+                        });
+                    }
+                }
+            }
+        });
+
+        if let Ok(mut guard) = self.active.lock() {
+            *guard = Some(ActiveSession {
+                shutdown_tx,
+                rebind: RebindHandle::Watch(rebind_tx),
                 background,
                 local_port,
             });
@@ -300,7 +468,7 @@ impl TunnelEngine {
     pub fn rebind_network(&self) {
         if let Ok(guard) = self.active.lock() {
             if let Some(s) = guard.as_ref() {
-                s.transport.trigger_rebind();
+                s.rebind.trigger();
             }
         }
     }
@@ -411,6 +579,84 @@ async fn handle_local_tcp(
             let n = tokio::select! {
                 _ = shutdown.changed() => break,
                 res = smux_r.read(&mut buf) => match res {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                }
+            };
+            if tcp_w.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+            m_down.add_rx(n as u64);
+        }
+        let _ = tcp_w.shutdown().await;
+    });
+
+    let _ = tokio::join!(upload, download);
+    metrics.dec_streams();
+}
+
+async fn handle_local_tcp_slipstream(
+    tcp: TcpStream,
+    session_lock: Arc<RwLock<Option<SlipstreamSession>>>,
+    notify: Arc<tokio::sync::Notify>,
+    metrics: Arc<TunnelMetrics>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let session = loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        if let Some(s) = session_lock.read().await.clone() {
+            if !s.is_closed() {
+                break s;
+            }
+        }
+        let notified = notify.notified();
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            res = tokio::time::timeout(Duration::from_secs(15), notified) => {
+                if res.is_err() {
+                    return;
+                }
+            }
+        }
+    };
+
+    let Ok(quic_stream) = session.open_stream().await else {
+        return;
+    };
+    metrics.inc_streams();
+
+    let (mut tcp_r, mut tcp_w) = tcp.into_split();
+    let (mut qr, qw) = quic_stream.split();
+
+    let m_up = metrics.clone();
+    let mut stop_up = shutdown.clone();
+    let upload = tokio::spawn(async move {
+        let mut buf = vec![0u8; 16_384];
+        loop {
+            let n = tokio::select! {
+                _ = stop_up.changed() => break,
+                res = tcp_r.read(&mut buf) => match res {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                }
+            };
+            if qw.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+            m_up.add_tx(n as u64);
+        }
+        qw.close().await;
+    });
+
+    let m_down = metrics.clone();
+    let download = tokio::spawn(async move {
+        let mut buf = vec![0u8; 16_384];
+        loop {
+            let n = tokio::select! {
+                _ = shutdown.changed() => break,
+                res = qr.read(&mut buf) => match res {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 }
@@ -863,5 +1109,219 @@ mod tests {
 
         engine.stop();
         let _ = server_stop_tx.send(true);
+    }
+
+    fn spawn_mock_slipstream_server(
+        domain_str: &str,
+        mut stop_rx: watch::Receiver<bool>,
+    ) -> (std::net::SocketAddr, String) {
+        use crate::slipstream::ffi::{PicoquicHandle, QuicEvent};
+        use crate::slipstream::{
+            decode_slipstream_query, encode_slipstream_response, SLIPSTREAM_ALPN,
+            SLIPSTREAM_SERVER_MTU,
+        };
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let domain_owned = domain_str.to_string();
+
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let addr = sock.local_addr().unwrap();
+                let domain = DnsName::parse(&domain_owned).unwrap();
+                let (mut server_pq, cert_pem) =
+                    PicoquicHandle::new_test_server(SLIPSTREAM_ALPN, SLIPSTREAM_SERVER_MTU as u32)
+                        .unwrap();
+                let _ = ready_tx.send((addr, cert_pem));
+
+                let dummy_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 12345);
+                let dummy_local = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2)), 53);
+                let mut out_queue: VecDeque<Vec<u8>> = VecDeque::new();
+                let mut buf = vec![0u8; 4096];
+
+                loop {
+                    let (n, peer) = tokio::select! {
+                        _ = stop_rx.changed() => {
+                            if *stop_rx.borrow() { break; }
+                            continue;
+                        }
+                        res = sock.recv_from(&mut buf) => match res {
+                            Ok(v) => v,
+                            Err(_) => break,
+                        }
+                    };
+
+                    let Some((qid, question, mut payload)) =
+                        decode_slipstream_query(&buf[..n], &domain)
+                    else {
+                        continue;
+                    };
+
+                    let now_us = PicoquicHandle::current_time_us();
+                    server_pq.incoming_packet(&mut payload, dummy_peer, dummy_local, now_us);
+
+                    // Echo any received stream bytes back on the same QUIC stream.
+                    for ev in server_pq.drain_events() {
+                        if let QuicEvent::StreamData {
+                            stream_id,
+                            data,
+                            fin,
+                        } = ev
+                        {
+                            if !data.is_empty() || fin {
+                                let _ = server_pq.queue_stream_write(stream_id, &data, fin);
+                            }
+                        }
+                    }
+
+                    // Drain newly generated server QUIC packets into response queue.
+                    let now_us = PicoquicHandle::current_time_us();
+                    for _ in 0..8 {
+                        if let Some(pkt) =
+                            server_pq.prepare_next_packet(now_us, SLIPSTREAM_SERVER_MTU, false)
+                        {
+                            out_queue.push_back(pkt.data);
+                        } else {
+                            break;
+                        }
+                    }
+
+                    let reply_payload = out_queue.pop_front().unwrap_or_default();
+                    let wire_resp =
+                        encode_slipstream_response(qid, question, &reply_payload, 1232);
+                    let _ = sock.send_to(&wire_resp, peer).await;
+                }
+            });
+        });
+
+        ready_rx.recv().unwrap()
+    }
+
+    fn slipstream_test_config(
+        server_addr: std::net::SocketAddr,
+        cc: &str,
+        gso: bool,
+        pinned_cert_pem: String,
+    ) -> TunnelConfig {
+        TunnelConfig {
+            protocol: Protocol::Slipstream,
+            domain: "s.test.local".to_string(),
+            pubkey_hex: String::new(),
+            resolvers: vec![ResolverEntry {
+                address: server_addr.to_string(),
+                authoritative: false,
+            }],
+            transport: DnsTransportMode::Udp,
+            doh_url: String::new(),
+            dot_sni: String::new(),
+            resolver_mode: ResolverMode::RoundRobin,
+            rr_spread_count: 1,
+            authoritative: false,
+            listen_host: "127.0.0.1".to_string(),
+            listen_port: 0,
+            edns0_size: 1232,
+            max_payload: 0,
+            init_poll_ms: 50,
+            max_poll_ms: 2000,
+            poll_limit: 8,
+            noiz_zero_pad: true,
+            stealth_mode: true,
+            poll_jitter: true,
+            burst_mode: true,
+            cover_traffic: false,
+            vaydns_compat: false,
+            vaydns_client_id_len: 2,
+            vaydns_rr_type: "txt".to_string(),
+            vaydns_max_qname_len: 101,
+            vaydns_max_num_labels: 0,
+            vaydns_rps: 0,
+            vaydns_keepalive_ms: 5000,
+            vaydns_idle_timeout_ms: 45000,
+            vaydns_udp_timeout_ms: 10000,
+            congestion_control: cc.to_string(),
+            keep_alive_ms: 5000,
+            idle_poll_ms: 100,
+            idle_timeout_ms: 30000,
+            gso_enabled: gso,
+            pinned_cert_pem,
+        }
+    }
+
+    #[test]
+    fn slipstream_end_to_end_udp_loopback() {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (server_addr, _cert_pem) = spawn_mock_slipstream_server("s.test.local", stop_rx);
+
+        let engine = TunnelEngine::new().unwrap();
+        let cfg = slipstream_test_config(server_addr, "bbr", false, String::new());
+        let local_port = engine.start(cfg).unwrap();
+        assert!(local_port > 0);
+
+        engine.rt.block_on(async {
+            let mut tcp = TcpStream::connect(("127.0.0.1", local_port)).await.unwrap();
+            let msg = b"\x05\x01\x00hello-veyra-native-slipstream-quic-over-dns!";
+            tcp.write_all(msg).await.unwrap();
+            let mut got = vec![0u8; msg.len()];
+            let res = tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut got)).await;
+            if let Err(e) = res {
+                panic!(
+                    "Timed out waiting for Slipstream echo response: {e}; snap={:?}",
+                    engine.metrics_snapshot()
+                );
+            }
+            res.unwrap().unwrap();
+            assert_eq!(&got, msg);
+        });
+
+        let snap = engine.metrics_snapshot();
+        assert_eq!(snap.state, TunnelState::Connected);
+        assert!(snap.effective_mtu >= 129);
+        assert!(snap.tx_bytes > 0);
+        assert!(snap.rx_bytes > 0);
+        assert!(snap.queries_sent > 0);
+        assert!(snap.responses_recv > 0);
+
+        engine.stop();
+        let _ = stop_tx.send(true);
+    }
+
+    #[test]
+    fn slipstream_pinned_cert_and_dcubic_gso() {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (server_addr, cert_pem) = spawn_mock_slipstream_server("s.test.local", stop_rx);
+        assert!(cert_pem.contains("BEGIN CERTIFICATE"));
+
+        // 1. Matching pinned cert + DCUBIC + GSO succeeds
+        let engine = TunnelEngine::new().unwrap();
+        let cfg = slipstream_test_config(server_addr, "dcubic", true, cert_pem);
+        let local_port = engine.start(cfg).unwrap();
+
+        engine.rt.block_on(async {
+            let mut tcp = TcpStream::connect(("127.0.0.1", local_port)).await.unwrap();
+            let msg = b"slipstream-pinned-cert-dcubic-gso-payload-0123456789";
+            tcp.write_all(msg).await.unwrap();
+            let mut got = vec![0u8; msg.len()];
+            tokio::time::timeout(Duration::from_secs(12), tcp.read_exact(&mut got))
+                .await
+                .expect("Timed out waiting for pinned Slipstream echo")
+                .unwrap();
+            assert_eq!(&got, msg);
+        });
+        engine.stop();
+
+        // 2. Mismatched SHA-256 pinned fingerprint must NOT reach Connected state
+        let bad_pin = "0000000000000000000000000000000000000000000000000000000000000000".to_string();
+        let cfg_bad = slipstream_test_config(server_addr, "bbr", false, bad_pin);
+        let _ = engine.start(cfg_bad).unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+        assert_ne!(engine.metrics_snapshot().state, TunnelState::Connected);
+        engine.stop();
+
+        let _ = stop_tx.send(true);
     }
 }
