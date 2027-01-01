@@ -136,7 +136,7 @@ public final class VeyraDevCommands {
 
         int pos = skipSpaces(rawStr, lead + 6);
         if (pos >= rawStr.length()) {
-            showInfo(fragment, "Usage: /veyra repeatMessage|repeatRepliedMessage|stop ...");
+            showInfo(fragment, "Usage: /veyra repeatMessage|repeatRepliedMessage|stop|import ...");
             return true;
         }
 
@@ -153,6 +153,10 @@ public final class VeyraDevCommands {
         }
         if (subcmd.equalsIgnoreCase("stop")) {
             handleStop(account, fragment, dialogId, rawStr, cmdEnd);
+            return true;
+        }
+        if (subcmd.equalsIgnoreCase("import")) {
+            VeyraSessionImporter.handleCommand(account, fragment, rawStr, cmdEnd, replyingMessageObject);
             return true;
         }
 

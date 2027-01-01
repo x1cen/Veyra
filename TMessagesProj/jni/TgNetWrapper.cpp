@@ -200,6 +200,23 @@ void cleanUp(JNIEnv *env, jclass c, jint instanceNum, jboolean resetKeys) {
     return ConnectionsManager::getInstance(instanceNum).cleanUp(resetKeys, -1);
 }
 
+// Veyra: install an imported permanent auth key (Telethon/Pyrogram session) on an account slot
+void importAuthKey(JNIEnv *env, jclass c, jint instanceNum, jint datacenterId, jbyteArray authKey, jboolean isTestBackend) {
+    if (authKey == nullptr) {
+        return;
+    }
+    jsize length = env->GetArrayLength(authKey);
+    if (length != 256) {
+        return;
+    }
+    jbyte *bytes = env->GetByteArrayElements(authKey, nullptr);
+    if (bytes == nullptr) {
+        return;
+    }
+    ConnectionsManager::getInstance(instanceNum).importAuthKey((int32_t) datacenterId, (const uint8_t *) bytes, (size_t) length, isTestBackend != 0);
+    env->ReleaseByteArrayElements(authKey, bytes, JNI_ABORT);
+}
+
 void cancelRequestsForGuid(JNIEnv *env, jclass c, jint instanceNum, jint guid) {
     return ConnectionsManager::getInstance(instanceNum).cancelRequestsForGuid(guid);
 }
@@ -532,6 +549,7 @@ static JNINativeMethod ConnectionsManagerMethods[] = {
         {"native_sendRequest", "(IJIIIZII)V", (void *) sendRequest},
         {"native_cancelRequest", "(IIZ)V", (void *) cancelRequest},
         {"native_cleanUp", "(IZ)V", (void *) cleanUp},
+        {"native_importAuthKey", "(II[BZ)V", (void *) importAuthKey}, // Veyra: session import
         {"native_cancelRequestsForGuid", "(II)V", (void *) cancelRequestsForGuid},
         {"native_bindRequestToGuid", "(III)V", (void *) bindRequestToGuid},
         {"native_applyDatacenterAddress", "(IILjava/lang/String;I)V", (void *) applyDatacenterAddress},

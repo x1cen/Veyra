@@ -1633,3 +1633,80 @@ void ConnectionsManager::onEngineRequestEvent(EngineSession &session, EngineEven
     delete data;
     processRequestQueue();
 }
+
+// Veyra: install an imported permanent auth key (Telethon/Pyrogram session) on an unused account slot
+void ConnectionsManager::importAuthKey(int32_t datacenterId, const uint8_t *authKey, size_t authKeyLen, bool isTestBackend) {
+    if (authKey == nullptr || authKeyLen != 256 || datacenterId < 1 || datacenterId > 5) {
+        return;
+    }
+    std::vector<uint8_t> keyCopy(authKey, authKey + 256);
+    scheduleTask([this, datacenterId, keyCopy, isTestBackend] {
+        for (auto iter = requestsQueue.begin(); iter != requestsQueue.end();) {
+            Request *request = iter->get();
+            if (request->onCompleteRequestCallback != nullptr) {
+                auto error = new TL_error();
+                error->code = -1000;
+                error->text = "";
+                int32_t dcId = request->datacenterId != DEFAULT_DATACENTER_ID ? request->datacenterId : currentDatacenterId;
+                request->onComplete(nullptr, error, 0, 0, request->messageId, dcId);
+                delete error;
+            }
+            iter = requestsQueue.erase(iter);
+        }
+        for (auto iter = runningRequests.begin(); iter != runningRequests.end();) {
+            Request *request = iter->get();
+            if (request->onCompleteRequestCallback != nullptr) {
+                auto error = new TL_error();
+                error->code = -1000;
+                error->text = "";
+                int32_t dcId = request->datacenterId != DEFAULT_DATACENTER_ID ? request->datacenterId : currentDatacenterId;
+                request->onComplete(nullptr, error, 0, 0, request->messageId, dcId);
+                delete error;
+            }
+            engineCancelRequest(request);
+            iter = runningRequests.erase(iter);
+        }
+        waitingLoginRequests.clear();
+
+        engineDestroySessions(-1);
+        if (engine != nullptr) {
+            engine->temporaryKeys.clear();
+            engine->temporaryKeysPending.clear();
+            engine->permanentKeysMadeAt.clear();
+            engine->refusedPermanentKeys.clear();
+            engine->workingAddresses.clear();
+            engineSaveTemporaryKeys();
+        }
+
+        currentUserId = 0;
+        currentUserPremium = false;
+        registeredForInternalPush = false;
+        simBindFrozen = false;
+        testBackend = isTestBackend;
+
+        for (auto &entry : datacenters) {
+            entry.second->clearAuthKey();
+            delete entry.second;
+        }
+        datacenters.clear();
+        initDatacenters();
+
+        Datacenter *dc = getDatacenterWithId((uint32_t) datacenterId);
+        if (dc != nullptr) {
+            dc->clearAuthKey();
+            dc->authKeyPerm = new ByteArray(const_cast<uint8_t *>(keyCopy.data()), 256);
+            dc->authKeyPermId = engineKeyId(keyCopy.data());
+            dc->authorized = true;
+            currentDatacenterId = (uint32_t) datacenterId;
+            movingToDatacenterId = DEFAULT_DATACENTER_ID;
+        }
+        if (pushSessionId == 0) {
+            RAND_bytes((uint8_t *) &pushSessionId, 8);
+        }
+        saveConfig();
+        if (LOGS_ENABLED && dc != nullptr) {
+            DEBUG_D("account%d: imported permanent key 0x%" PRIx64 " for dc%d (test=%d)", instanceNum, dc->authKeyPermId, datacenterId, (int) isTestBackend);
+        }
+    });
+}
+

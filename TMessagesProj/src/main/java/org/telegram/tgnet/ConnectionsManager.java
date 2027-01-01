@@ -719,6 +719,11 @@ public class ConnectionsManager extends BaseController {
         native_cleanUp(currentAccount, resetKeys);
     }
 
+    // Veyra: install an imported permanent auth key (Telethon/Pyrogram session) on this slot
+    public void importAuthKey(int datacenterId, byte[] authKey, boolean isTestBackend) {
+        native_importAuthKey(currentAccount, datacenterId, authKey, isTestBackend);
+    }
+
     public void cancelRequestsForGuid(int guid) {
         Utilities.stageQueue.postRunnable(() -> {
             native_cancelRequestsForGuid(currentAccount, guid);
@@ -1131,6 +1136,7 @@ public class ConnectionsManager extends BaseController {
     public static native void native_sendRequest(int currentAccount, long object, int flags, int datacenterId, int connectionType, boolean immediate, int requestToken, int downloadSize);
     public static native void native_cancelRequest(int currentAccount, int token, boolean notifyServer);
     public static native void native_cleanUp(int currentAccount, boolean resetKeys);
+    public static native void native_importAuthKey(int currentAccount, int datacenterId, byte[] authKey, boolean isTestBackend); // Veyra: import Telethon/Pyrogram session auth key
     public static native void native_cancelRequestsForGuid(int currentAccount, int guid);
     public static native void native_bindRequestToGuid(int currentAccount, int requestToken, int guid);
     public static native void native_applyDatacenterAddress(int currentAccount, int datacenterId, String ipAddress, int port);
