@@ -157,6 +157,7 @@ jobs:
                             ;;
                     esac
                     rustup target add ${TARGETS}
+                    echo "RUST_CACHE_ARCH=$(echo "${TARGET_ARCH}" | tr ',' '-')" >> "${GITHUB_ENV}"
                     rustc --version
                     cargo --version
 
@@ -168,9 +169,9 @@ jobs:
                         ~/.cargo/registry/cache
                         ~/.cargo/git/db
                         TMessagesProj/jni/veyra-dnstunnel/target
-                    key: ${{ runner.os }}-rust-dnstunnel-${{ env.TARGET_ARCH }}-${{ hashFiles('TMessagesProj/jni/veyra-dnstunnel/Cargo.toml', 'TMessagesProj/jni/veyra-dnstunnel/build.rs', 'TMessagesProj/jni/veyra-dnstunnel/csrc/**', 'TMessagesProj/jni/veyra-dnstunnel/src/**') }}
+                    key: ${{ runner.os }}-rust-dnstunnel-${{ env.RUST_CACHE_ARCH }}-${{ hashFiles('TMessagesProj/jni/veyra-dnstunnel/Cargo.toml', 'TMessagesProj/jni/veyra-dnstunnel/build.rs', 'TMessagesProj/jni/veyra-dnstunnel/csrc/**', 'TMessagesProj/jni/veyra-dnstunnel/src/**') }}
                     restore-keys: |
-                        ${{ runner.os }}-rust-dnstunnel-${{ env.TARGET_ARCH }}-
+                        ${{ runner.os }}-rust-dnstunnel-${{ env.RUST_CACHE_ARCH }}-
                         ${{ runner.os }}-rust-dnstunnel-
 
             -   name: Build native DNS tunnel library
