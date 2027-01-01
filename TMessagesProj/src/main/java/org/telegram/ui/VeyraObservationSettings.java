@@ -64,7 +64,7 @@ public final class VeyraObservationSettings {
     private String watchState() {
         int mask = VeyraActionWatch.getMask(account(), watchUserId);
         if (mask == 0) {
-            return "Local notifications for chosen events";
+            return "Local alerts for selected events";
         }
         return VeyraActionWatch.summary(account(), watchUserId);
     }
@@ -81,7 +81,7 @@ public final class VeyraObservationSettings {
                         () -> item.scope.isInScope(account, dialogId, true),
                         value -> item.scope.setIncluded(account, dialogId, value), true, this::changed));
             }
-            rows.add(VeyraSettingsRow.info("These switches change only this chat. Every chat follows Chat Scopes in Veyra Settings."));
+            rows.add(VeyraSettingsRow.info("These switches apply to this chat only. Global rules can be configured in Chat Scopes."));
         }
         if (watchUserId > 0 && org.veyra.client.VeyraUIConfig.actionLogEnabled) {
             rows.add(VeyraSettingsRow.header("Watcher & Alerts"));
@@ -94,16 +94,16 @@ public final class VeyraObservationSettings {
                         refresh();
                     }));
             if (onWatchRules != null) {
-                rows.add(VeyraSettingsRow.detail("Watcher Rules & Alerts", this::watchKinds, true, onWatchRules));
+                rows.add(VeyraSettingsRow.detail("Rules & Alerts", this::watchKinds, true, onWatchRules));
             }
-            rows.add(VeyraSettingsRow.info("Choose presets, alert priority, cooldown, snooze, live typing and quiet hours."));
+            rows.add(VeyraSettingsRow.info("Configure presets, alert style, cooldown, snooze, and quiet hours."));
         }
         boolean keptRemoved = VeyraRemovedChats.isKept(account, dialogId);
         if (openDeleted != null || clearLog != null || keptRemoved) {
             if (openDeleted != null || clearLog != null) {
                 rows.add(VeyraSettingsRow.header("This Chat"));
                 if (openDeleted != null) {
-                    rows.add(VeyraSettingsRow.category(0xFFF2636A, 0xFFD94350, R.drawable.msg_delete, "Deleted Messages", openDeleted));
+                    rows.add(VeyraSettingsRow.category(0xFFF2636A, 0xFFD94350, R.drawable.msg_delete, "Deleted & Edited Messages", openDeleted));
                 }
                 if (clearLog != null) {
                     rows.add(VeyraSettingsRow.button(clearTitle, true, true, clearLog));
@@ -111,16 +111,16 @@ public final class VeyraObservationSettings {
             }
             String info = logInfo;
             if (keptRemoved) {
-                info = (info != null ? info + "\n\n" : "") + "You're no longer in this chat; it stays here read-only.";
+                info = (info != null ? info + "\n\n" : "") + "You're no longer in this chat. Stored messages remain available read-only.";
             }
             rows.add(info != null ? VeyraSettingsRow.info(info) : VeyraSettingsRow.shadow());
         }
         rows.add(VeyraSettingsRow.header("All Chats"));
-        rows.add(VeyraSettingsRow.category(0xFF5BB3F0, 0xFF3A8FDB, R.drawable.msg_settings, "Observation Settings",
+        rows.add(VeyraSettingsRow.category(0xFF5BB3F0, 0xFF3A8FDB, R.drawable.msg_settings, "Message History",
                 () -> fragment.presentFragment(new VeyraSettingsActivity(VeyraSettingsActivity.SECTION_HISTORY))));
         rows.add(VeyraSettingsRow.category(0xFF9F7AEA, 0xFF7C5ACF, R.drawable.msg_folders, "Chat Scopes",
                 () -> fragment.presentFragment(new VeyraScopesActivity())));
-        rows.add(VeyraSettingsRow.info("These apply to every chat."));
+        rows.add(VeyraSettingsRow.info("Applies to all chats."));
         return rows;
     }
 
@@ -128,7 +128,7 @@ public final class VeyraObservationSettings {
         int account = account();
         int mask = VeyraActionWatch.getMask(account, watchUserId);
         if (mask == 0) {
-            return "Configure rules, presets & alert style";
+            return "Configure presets and alert style";
         }
         String preset = VeyraActionWatch.presetName(mask);
         StringBuilder sb = new StringBuilder(preset);

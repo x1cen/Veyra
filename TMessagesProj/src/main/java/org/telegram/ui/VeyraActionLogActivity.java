@@ -642,7 +642,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             return;
         }
         long min = all.get(all.size() - 1).date * 1000L;
-        org.telegram.ui.ActionBar.BottomSheet.Builder builder = AlertsCreator.createCalendarPickerDialog(getParentActivity(), min, this::jumpTo, null);
+        org.telegram.ui.ActionBar.BottomSheet.Builder builder = AlertsCreator.createCalendarPickerDialog(getParentActivity(), min, this::jumpTo, getResourceProvider());
         if (builder != null) {
             showDialog(builder.create());
         }
@@ -1875,7 +1875,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 rebuild();
             }
         });
-        searchItem.setSearchFieldHint("Search"); // on General: every category
+        searchItem.setSearchFieldHint(LocaleController.getString(R.string.Search)); // on General: every category
         VeyraLogHeader.styleSearchField(searchItem);
         rangeItem = menu.addItem(MENU_RANGE, R.drawable.msg_calendar2);
         rangeItem.setContentDescription("Period");
@@ -2296,11 +2296,11 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (getParentActivity() == null) {
             return;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
         builder.setTitle("Clear Log");
-        builder.setMessage("Delete the whole Action Log of " + userName() + "? This can't be undone.");
-        builder.setPositiveButton("Clear", (dialog, which) -> VeyraActionLog.clear(currentAccount, userId, null));
-        builder.setNegativeButton("Cancel", null);
+        builder.setMessage("Delete all Action Log entries for " + userName() + "? This can't be undone.");
+        builder.setPositiveButton(LocaleController.getString(R.string.Clear), (dialog, which) -> VeyraActionLog.clear(currentAccount, userId, null));
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog alert = builder.create();
         showDialog(alert);
         alert.redPositive();

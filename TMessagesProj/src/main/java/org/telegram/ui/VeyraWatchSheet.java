@@ -1,7 +1,6 @@
 package org.telegram.ui;
 
 import android.animation.ValueAnimator;
-import android.app.TimePickerDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
@@ -12,12 +11,14 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.text.InputFilter;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.animation.LinearInterpolator;
-import android.widget.EditText;
+import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -35,18 +36,23 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.NumberPicker;
 import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.Switch;
+import org.telegram.ui.Components.Text;
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
 import org.veyra.client.VeyraActionWatch;
 import org.veyra.client.VeyraScope;
 import org.veyra.client.VeyraUIConfig;
 
 import java.util.Calendar;
+import java.util.Locale;
 
 // Veyra: rich bottom sheet for configuring Watcher alerts for a person, plus global Quiet Hours
 // and Pause controls. Changes persist immediately; the hero radar ring reflects live watch state.
@@ -99,15 +105,18 @@ public final class VeyraWatchSheet {
         }
         final int account = fragment.getCurrentAccount();
         final boolean rtl = LocaleController.isRTL;
-        final BottomSheet sheet = new BottomSheet(context, false, fragment.getResourceProvider());
-        sheet.fixNavigationBar();
+        final Theme.ResourcesProvider rp = fragment.getResourceProvider();
+        final BottomSheet sheet = new BottomSheet(context, false, rp);
+        sheet.setBackgroundColorKey(Theme.key_windowBackgroundGray);
         sheet.setApplyBottomPadding(false);
 
-        int bgCard = Theme.getColor(Theme.key_windowBackgroundWhite);
-        int bgPage = Theme.getColor(Theme.key_windowBackgroundGray);
-        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
-        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
-        int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader);
+        int bgCard = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+        int bgPage = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
+        int dividerColor = Theme.getColor(Theme.key_divider, rp);
+        sheet.fixNavigationBar(bgCard);
 
         TLGen_User u = MessagesController.getInstance(account).getUser(userId);
         if (u == null) {
@@ -120,11 +129,15 @@ public final class VeyraWatchSheet {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(bgPage);
 
+        View handle = new View(context);
+        handle.setBackground(Theme.createRoundRectDrawable(dp(2), Theme.getColor(Theme.key_sheet_scrollUp, rp)));
+        root.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 6, 0, 4));
+
         ScrollView scroll = new ScrollView(context);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(14), dp(8), dp(14), dp(14));
+        content.setPadding(dp(14), dp(4), dp(14), dp(14));
         scroll.addView(content, new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
 
@@ -132,7 +145,7 @@ public final class VeyraWatchSheet {
         LinearLayout hero = new LinearLayout(context);
         hero.setOrientation(LinearLayout.HORIZONTAL);
         hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setBackground(roundedBg(bgCard, 16));
+        hero.setBackground(Theme.createRadSelectorDrawable(bgCard, Theme.getColor(Theme.key_listSelector, rp), 16, 16));
         hero.setPadding(dp(12), dp(12), dp(14), dp(12));
 
         RadarAvatarView radar = new RadarAvatarView(context);
@@ -163,7 +176,7 @@ public final class VeyraWatchSheet {
         heroMeta.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
                 rtl ? Gravity.RIGHT : Gravity.LEFT, 0, 5, 0, 0));
 
-        Switch masterSwitch = new Switch(context);
+        Switch masterSwitch = new Switch(context, rp);
         if (rtl) {
             hero.addView(masterSwitch, LayoutHelper.createLinear(37, 20, 0, 0, 10, 0));
             hero.addView(heroMeta, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 10, 0));
@@ -178,8 +191,8 @@ public final class VeyraWatchSheet {
         // ---- Notification Permission Banner ----
         if (!VeyraActionWatch.areNotificationsEnabled()) {
             content.addView(VeyraStatsViews.alertBanner(context, VeyraActionLogActivity.COLOR_ORANGE, R.drawable.msg_notifications,
-                    "Notifications are turned off",
-                    "Allow Veyra notifications in Android settings so Watcher alerts can appear.",
+                    "Notifications Disabled",
+                    "Allow notifications in Android settings to receive Watcher alerts.",
                     "Open Settings", () -> openAppNotificationSettings(context)),
                     LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 0));
         }
@@ -187,7 +200,7 @@ public final class VeyraWatchSheet {
         // ---- Presets ----
         content.addView(sectionTitle(context, "Quick Presets", blue),
                 LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 6, 14, 6, 6));
-        VeyraStatsViews.ChipsRow presetChips = new VeyraStatsViews.ChipsRow(context);
+        VeyraStatsViews.ChipsRow presetChips = new VeyraStatsViews.ChipsRow(context, rp);
         content.addView(presetChips, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 36));
 
         // ---- Events Card ----
@@ -232,14 +245,14 @@ public final class VeyraWatchSheet {
             tView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
             tView.setText(VeyraActionWatch.ALL_CATEGORY_TITLES[i]);
             TextView sView = new TextView(context);
-            sView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            sView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
             sView.setTextColor(gray);
             sView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
             sView.setText(subtitle);
             texts.addView(tView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             texts.addView(sView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
 
-            Switch sw = new Switch(context);
+            Switch sw = new Switch(context, rp);
             catSwitches[i] = sw;
 
             if (rtl) {
@@ -261,8 +274,9 @@ public final class VeyraWatchSheet {
             eventsCard.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             if (i < VeyraActionWatch.ALL_CATEGORIES.length - 1) {
                 View div = new View(context);
-                div.setBackgroundColor(Theme.multAlpha(gray, 0.14f));
+                div.setBackgroundColor(dividerColor);
                 eventsCard.addView(div, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, rtl ? 14 : 58, 0, rtl ? 58 : 14, 0));
+                div.getLayoutParams().height = Math.max(1, dp(0.5f));
             }
         }
         content.addView(eventsCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
@@ -299,7 +313,7 @@ public final class VeyraWatchSheet {
         // 2. Cooldown
         behaviorCard.addView(fieldLabel(context, "Alert Cooldown", gray),
                 LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 14, 0, 0));
-        VeyraStatsViews.ChipsRow cooldownChips = new VeyraStatsViews.ChipsRow(context);
+        VeyraStatsViews.ChipsRow cooldownChips = new VeyraStatsViews.ChipsRow(context, rp);
         if (cooldownChips.getChildCount() > 0) {
             cooldownChips.getChildAt(0).setPadding(0, 0, 0, 0);
         }
@@ -341,17 +355,17 @@ public final class VeyraWatchSheet {
 
         // 5. Custom Note / Label
         View noteDiv = new View(context);
-        noteDiv.setBackgroundColor(Theme.multAlpha(gray, 0.14f));
+        noteDiv.setBackgroundColor(dividerColor);
         behaviorCard.addView(noteDiv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 14, 0, 8));
+        noteDiv.getLayoutParams().height = Math.max(1, dp(0.5f));
 
         LinearLayout noteRow = new LinearLayout(context);
         noteRow.setOrientation(LinearLayout.HORIZONTAL);
         noteRow.setGravity(Gravity.CENTER_VERTICAL);
-        noteRow.setPadding(dp(4), dp(6), dp(4), dp(6));
+        noteRow.setPadding(dp(4), dp(8), dp(4), dp(8));
         noteRow.setBackground(Theme.getSelectorDrawable(false));
         TextView noteLabel = new TextView(context);
-        noteLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        noteLabel.setTypeface(AndroidUtilities.bold());
+        noteLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         noteLabel.setTextColor(black);
         noteLabel.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
         noteLabel.setText("Tag / Note");
@@ -366,7 +380,7 @@ public final class VeyraWatchSheet {
             noteRow.addView(noteLabel, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
             noteRow.addView(noteValue, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
         }
-        noteRow.setOnClickListener(v -> showNoteDialog(context, account, userId, () -> {
+        noteRow.setOnClickListener(v -> showNoteDialog(fragment, account, userId, () -> {
             refreshRef[0].run();
             if (onChanged != null) onChanged.run();
         }));
@@ -375,10 +389,15 @@ public final class VeyraWatchSheet {
         content.addView(behaviorCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         // ---- Sticky Footer Button ----
+        View footerDivider = new View(context);
+        footerDivider.setBackgroundColor(dividerColor);
+        root.addView(footerDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1));
+        footerDivider.getLayoutParams().height = Math.max(1, dp(0.5f));
+
         FrameLayout footer = new FrameLayout(context);
         footer.setBackgroundColor(bgCard);
         footer.setPadding(dp(16), dp(10), dp(16), dp(12));
-        ButtonWithCounterView doneBtn = new ButtonWithCounterView(context, fragment.getResourceProvider());
+        ButtonWithCounterView doneBtn = new ButtonWithCounterView(context, rp).setRound();
         footer.addView(doneBtn, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48));
         root.addView(footer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
@@ -434,7 +453,7 @@ public final class VeyraWatchSheet {
             behaviorCard.setAlpha(active ? 1f : 0.62f);
             int curMode = VeyraActionWatch.getAlertMode(account, userId);
             for (int i = 0; i < 3; i++) {
-                styleSegmentPill(modeBtns[i], curMode == modeValues[i], modeAccents[i], gray);
+                styleSegmentPill(modeBtns[i], curMode == modeValues[i], modeAccents[i], black);
             }
 
             // Cooldown
@@ -447,14 +466,14 @@ public final class VeyraWatchSheet {
 
             // Tap target
             int tap = VeyraActionWatch.getTapTarget(account, userId);
-            styleSegmentPill(tapObsBtn, tap == VeyraActionWatch.TAP_OBSERVATION, blue, gray);
-            styleSegmentPill(tapChatBtn, tap == VeyraActionWatch.TAP_CHAT, blue, gray);
+            styleSegmentPill(tapObsBtn, tap == VeyraActionWatch.TAP_OBSERVATION, blue, black);
+            styleSegmentPill(tapChatBtn, tap == VeyraActionWatch.TAP_CHAT, blue, black);
 
             // Snooze buttons
             snoozeRow.removeAllViews();
             if (snoozed) {
                 TextView resumeBtn = segmentPill(context, "Resume Alerts");
-                styleSegmentPill(resumeBtn, true, VeyraActionLogActivity.COLOR_GREEN, gray);
+                styleSegmentPill(resumeBtn, true, VeyraActionLogActivity.COLOR_GREEN, black);
                 resumeBtn.setOnClickListener(v -> {
                     VeyraActionWatch.setSnoozeUntilMs(account, userId, 0);
                     refreshRef[0].run();
@@ -471,7 +490,7 @@ public final class VeyraWatchSheet {
                 for (int i = 0; i < 3; i++) {
                     final long until = sTargets[i];
                     TextView b = segmentPill(context, sLabels[i]);
-                    styleSegmentPill(b, false, VeyraActionLogActivity.COLOR_ORANGE, gray);
+                    styleSegmentPill(b, false, VeyraActionLogActivity.COLOR_ORANGE, black);
                     b.setOnClickListener(v -> {
                         if (!VeyraActionWatch.isWatched(account, userId)) {
                             VeyraActionWatch.setWatched(account, userId, true);
@@ -494,7 +513,7 @@ public final class VeyraWatchSheet {
                 noteValue.setTextColor(blue);
             }
 
-            doneBtn.setText(active ? "Done" : "Start Watching", true);
+            doneBtn.setText(active ? LocaleController.getString(R.string.Done) : "Start Watching", true);
         };
 
         hero.setOnClickListener(v -> {
@@ -524,12 +543,14 @@ public final class VeyraWatchSheet {
             return;
         }
         final boolean rtl = LocaleController.isRTL;
-        final BottomSheet sheet = new BottomSheet(context, false, fragment.getResourceProvider());
-        sheet.fixNavigationBar();
+        final Theme.ResourcesProvider rp = fragment.getResourceProvider();
+        final int bgColor = Theme.getColor(Theme.key_dialogBackground, rp);
+        final int black = Theme.getColor(Theme.key_dialogTextBlack, rp);
+        final int gray = Theme.getColor(Theme.key_dialogTextGray3, rp);
+        final int blue = Theme.getColor(Theme.key_dialogTextBlue2, rp);
 
-        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
-        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
-        int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader);
+        final BottomSheet sheet = new BottomSheet(context, false, rp);
+        sheet.fixNavigationBar(bgColor);
 
         final boolean[] enabled = {VeyraActionWatch.isQuietHoursEnabled()};
         final int[] startMin = {VeyraActionWatch.getQuietStartMinutes()};
@@ -538,94 +559,95 @@ public final class VeyraWatchSheet {
 
         LinearLayout layout = new LinearLayout(context);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(20), dp(8), dp(20), dp(14));
 
+        View handle = new View(context);
+        handle.setBackground(Theme.createRoundRectDrawable(dp(2), Theme.getColor(Theme.key_sheet_scrollUp, rp)));
+        layout.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 4, 0, 2));
+
+        FrameLayout header = new FrameLayout(context);
         TextView title = new TextView(context);
         title.setText("Quiet Hours");
         title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20);
         title.setTypeface(AndroidUtilities.bold());
         title.setTextColor(black);
         title.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
-        layout.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        header.addView(title, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                Gravity.CENTER_VERTICAL, rtl ? 62 : 22, 0, rtl ? 22 : 62, 0));
+
+        ImageView close = new ImageView(context);
+        close.setImageResource(R.drawable.ic_layer_close);
+        close.setColorFilter(gray);
+        close.setScaleType(ImageView.ScaleType.CENTER);
+        close.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector, rp), Theme.RIPPLE_MASK_CIRCLE_20DP));
+        close.setContentDescription(LocaleController.getString(R.string.Close));
+        close.setOnClickListener(v -> sheet.dismiss());
+        header.addView(close, LayoutHelper.createFrame(40, 40,
+                (rtl ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, 10, 0, 10, 0));
+        layout.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46));
 
         TextView sub = new TextView(context);
-        sub.setText("Automatically silence or suppress Watcher alerts during your sleep or focus window.");
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        sub.setText("Silence or suppress Watcher alerts during your quiet hours.");
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
         sub.setTextColor(gray);
         sub.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
-        layout.addView(sub, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 14));
+        layout.addView(sub, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 22, 0, 22, 12));
 
-        // Master enable row
-        LinearLayout toggleRow = new LinearLayout(context);
-        toggleRow.setOrientation(LinearLayout.HORIZONTAL);
-        toggleRow.setGravity(Gravity.CENTER_VERTICAL);
-        toggleRow.setPadding(dp(12), dp(12), dp(12), dp(12));
-        toggleRow.setBackground(roundedBg(Theme.multAlpha(gray, 0.08f), 12));
-        TextView toggleText = new TextView(context);
-        toggleText.setText("Enable Quiet Hours");
-        toggleText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        toggleText.setTypeface(AndroidUtilities.bold());
-        toggleText.setTextColor(black);
-        toggleText.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
-        Switch sw = new Switch(context);
-        if (rtl) {
-            toggleRow.addView(sw, LayoutHelper.createLinear(37, 20, 0, 0, 10, 0));
-            toggleRow.addView(toggleText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-        } else {
-            toggleRow.addView(toggleText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-            toggleRow.addView(sw, LayoutHelper.createLinear(37, 20, 10, 0, 0, 0));
-        }
-        layout.addView(toggleRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        // Master enable row using Telegram's native TextCheckCell
+        TextCheckCell toggleCell = new TextCheckCell(context, 16, true, rp);
+        toggleCell.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                dp(12), Theme.multAlpha(black, 0.05f), Theme.multAlpha(black, 0.11f)));
+        toggleCell.setTextAndCheck("Enable Quiet Hours", enabled[0], false);
+        layout.addView(toggleCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 0, 16, 0));
 
         // Time pickers
         layout.addView(fieldLabel(context, "Schedule", gray),
-                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 14, 0, 6));
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 22, 14, 22, 6));
         LinearLayout timesRow = new LinearLayout(context);
         timesRow.setOrientation(LinearLayout.HORIZONTAL);
         TextView fromBtn = segmentPill(context, "");
         TextView toBtn = segmentPill(context, "");
         timesRow.addView(fromBtn, LayoutHelper.createLinear(0, 42, 1f, 0, 0, 5, 0));
         timesRow.addView(toBtn, LayoutHelper.createLinear(0, 42, 1f, 5, 0, 0, 0));
-        layout.addView(timesRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        layout.addView(timesRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 0, 16, 0));
 
         // Behavior
         layout.addView(fieldLabel(context, "During Quiet Hours", gray),
-                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 14, 0, 6));
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 22, 14, 22, 6));
         LinearLayout modeRow = new LinearLayout(context);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         TextView silentBtn = segmentPill(context, "Deliver Silently");
         TextView suppressBtn = segmentPill(context, "Suppress Alerts");
         modeRow.addView(silentBtn, LayoutHelper.createLinear(0, 38, 1f, 0, 0, 5, 0));
         modeRow.addView(suppressBtn, LayoutHelper.createLinear(0, 38, 1f, 5, 0, 0, 0));
-        layout.addView(modeRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        layout.addView(modeRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 0, 16, 0));
 
         Runnable[] bind = new Runnable[1];
         bind[0] = () -> {
-            sw.setChecked(enabled[0], true);
+            toggleCell.setChecked(enabled[0]);
             fromBtn.setText("From " + VeyraActionWatch.formatMinutes(startMin[0]));
             toBtn.setText("To " + VeyraActionWatch.formatMinutes(endMin[0]));
-            styleSegmentPill(fromBtn, enabled[0], blue, gray);
-            styleSegmentPill(toBtn, enabled[0], blue, gray);
-            styleSegmentPill(silentBtn, silentMode[0], blue, gray);
-            styleSegmentPill(suppressBtn, !silentMode[0], VeyraActionLogActivity.COLOR_ORANGE, gray);
+            styleSegmentPill(fromBtn, enabled[0], blue, black);
+            styleSegmentPill(toBtn, enabled[0], blue, black);
+            styleSegmentPill(silentBtn, silentMode[0], blue, black);
+            styleSegmentPill(suppressBtn, !silentMode[0], VeyraActionLogActivity.COLOR_ORANGE, black);
             timesRow.setAlpha(enabled[0] ? 1f : 0.5f);
             modeRow.setAlpha(enabled[0] ? 1f : 0.5f);
         };
 
-        toggleRow.setOnClickListener(v -> {
+        toggleCell.setOnClickListener(v -> {
             enabled[0] = !enabled[0];
             bind[0].run();
         });
-        fromBtn.setOnClickListener(v -> new TimePickerDialog(context, (tp, h, m) -> {
+        fromBtn.setOnClickListener(v -> showTimePickerSheet(fragment, "Start Time", startMin[0], mins -> {
             enabled[0] = true;
-            startMin[0] = h * 60 + m;
+            startMin[0] = mins;
             bind[0].run();
-        }, startMin[0] / 60, startMin[0] % 60, true).show());
-        toBtn.setOnClickListener(v -> new TimePickerDialog(context, (tp, h, m) -> {
+        }));
+        toBtn.setOnClickListener(v -> showTimePickerSheet(fragment, "End Time", endMin[0], mins -> {
             enabled[0] = true;
-            endMin[0] = h * 60 + m;
+            endMin[0] = mins;
             bind[0].run();
-        }, endMin[0] / 60, endMin[0] % 60, true).show());
+        }));
         silentBtn.setOnClickListener(v -> {
             silentMode[0] = true;
             bind[0].run();
@@ -635,18 +657,144 @@ public final class VeyraWatchSheet {
             bind[0].run();
         });
 
-        ButtonWithCounterView save = new ButtonWithCounterView(context, fragment.getResourceProvider());
-        save.setText("Save", false);
+        ButtonWithCounterView save = new ButtonWithCounterView(context, rp).setRound();
+        save.setText(LocaleController.getString(R.string.Save), false);
         save.setOnClickListener(v -> {
             VeyraActionWatch.setQuietHours(enabled[0], startMin[0], endMin[0], silentMode[0]);
             if (onChanged != null) onChanged.run();
             sheet.dismiss();
         });
-        layout.addView(save, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 18, 0, 4));
+        layout.addView(save, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 16, 18, 16, 12));
 
         bind[0].run();
         sheet.setCustomView(layout);
         fragment.showDialog(sheet);
+    }
+
+    // Native Telegram wheel time picker sheet using NumberPicker (matches AlertsCreator.createTimePickerDialog).
+    private static void showTimePickerSheet(BaseFragment fragment, String title, int initialMinutes, java.util.function.IntConsumer onPicked) {
+        Context context = fragment.getParentActivity();
+        if (context == null) {
+            return;
+        }
+        final Theme.ResourcesProvider rp = fragment.getResourceProvider();
+        final int bgColor = Theme.getColor(Theme.key_dialogBackground, rp);
+        final int textColor = Theme.getColor(Theme.key_dialogTextBlack, rp);
+
+        BottomSheet timeSheet = new BottomSheet(context, false, rp);
+        timeSheet.setApplyBottomPadding(false);
+        timeSheet.fixNavigationBar(bgColor);
+
+        int clamped = Math.max(0, Math.min(23 * 60 + 59, initialMinutes));
+        int initH = clamped / 60;
+        int initM = clamped % 60;
+
+        NumberPicker hourPicker = new NumberPicker(context, rp);
+        hourPicker.setAllItemsCount(24);
+        hourPicker.setItemCount(5);
+        hourPicker.setMinValue(0);
+        hourPicker.setMaxValue(23);
+        hourPicker.setValue(initH);
+        hourPicker.setWrapSelectorWheel(true);
+        hourPicker.setTextColor(textColor);
+        hourPicker.setGravity(Gravity.RIGHT);
+        hourPicker.setTextOffset(-dp(12));
+        hourPicker.setFormatter(value -> {
+            if (LocaleController.is24HourFormat) {
+                return String.format(Locale.US, "%02d", value);
+            }
+            int h = value % 12;
+            if (h == 0) h = 12;
+            return String.format(Locale.US, "%02d", h);
+        });
+
+        NumberPicker minutePicker = new NumberPicker(context, rp);
+        minutePicker.setAllItemsCount(60);
+        minutePicker.setItemCount(5);
+        minutePicker.setMinValue(0);
+        minutePicker.setMaxValue(59);
+        minutePicker.setValue(initM);
+        minutePicker.setWrapSelectorWheel(true);
+        minutePicker.setTextColor(textColor);
+        minutePicker.setGravity(Gravity.LEFT);
+        minutePicker.setTextOffset(dp(12));
+        minutePicker.setFormatter(value -> String.format(Locale.US, "%02d", value));
+
+        LinearLayout wheels = new LinearLayout(context) {
+            private final Text colon = new Text(":", 18);
+            private boolean isAm;
+            private Text ampm;
+
+            @Override
+            protected void dispatchDraw(Canvas canvas) {
+                colon.draw(canvas, (getWidth() - colon.getCurrentWidth()) / 2f, getHeight() / 2f, textColor, 1f);
+                if (!LocaleController.is24HourFormat) {
+                    boolean am = (hourPicker.getValue() % 24) < 12;
+                    if (ampm == null || isAm != am) {
+                        isAm = am;
+                        ampm = new Text(am ? "AM" : "PM", 18);
+                    }
+                    ampm.draw(canvas, getWidth() / 2f + dp(43), getHeight() / 2f + dp(1), textColor, 1f);
+                }
+                super.dispatchDraw(canvas);
+            }
+        };
+        wheels.setOrientation(LinearLayout.HORIZONTAL);
+        wheels.setWeightSum(1f);
+        wheels.addView(hourPicker, LayoutHelper.createLinear(0, NumberPicker.DEFAULT_SIZE_PER_COUNT * 5, 0.5f));
+        wheels.addView(minutePicker, LayoutHelper.createLinear(0, NumberPicker.DEFAULT_SIZE_PER_COUNT * 5, 0.5f));
+        hourPicker.setOnValueChangedListener((picker, oldVal, newVal) -> wheels.invalidate());
+
+        LinearLayout container = new LinearLayout(context) {
+            boolean ignoreLayout;
+
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                ignoreLayout = true;
+                int count = AndroidUtilities.displaySize.x > AndroidUtilities.displaySize.y ? 3 : 5;
+                hourPicker.setItemCount(count);
+                minutePicker.setItemCount(count);
+                hourPicker.getLayoutParams().height = dp(NumberPicker.DEFAULT_SIZE_PER_COUNT) * count;
+                minutePicker.getLayoutParams().height = dp(NumberPicker.DEFAULT_SIZE_PER_COUNT) * count;
+                ignoreLayout = false;
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+
+            @Override
+            public void requestLayout() {
+                if (!ignoreLayout) {
+                    super.requestLayout();
+                }
+            }
+        };
+        container.setOrientation(LinearLayout.VERTICAL);
+
+        View handle = new View(context);
+        handle.setBackground(Theme.createRoundRectDrawable(dp(2), Theme.getColor(Theme.key_sheet_scrollUp, rp)));
+        container.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 4, 0, 2));
+
+        TextView titleView = new TextView(context);
+        titleView.setText(title);
+        titleView.setTextColor(textColor);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+        container.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 22, 8, 22, 4));
+        container.addView(wheels, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 8));
+
+        ButtonWithCounterView selectBtn = new ButtonWithCounterView(context, rp).setRound();
+        selectBtn.setText(LocaleController.getString(R.string.Select), false);
+        selectBtn.setOnClickListener(v -> {
+            int mins = hourPicker.getValue() * 60 + minutePicker.getValue();
+            timeSheet.dismiss();
+            if (onPicked != null) {
+                onPicked.accept(mins);
+            }
+        });
+        container.addView(selectBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 16, 8, 16, 12));
+
+        timeSheet.setCustomView(container);
+        timeSheet.show();
     }
 
     // ---- Global Pause / Resume Picker ----
@@ -669,43 +817,97 @@ public final class VeyraWatchSheet {
                 tomorrowMorningMs(),
                 Long.MAX_VALUE
         };
-        AlertDialog.Builder builder = new AlertDialog.Builder(context);
-        builder.setTitle("Pause All Watcher Alerts");
+        AlertDialog.Builder builder = new AlertDialog.Builder(context, fragment.getResourceProvider());
+        builder.setTitle("Pause Watcher Alerts");
         builder.setItems(options, (d, which) -> {
             VeyraActionWatch.setGlobalPauseUntilMs(targets[which]);
             BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info, "Watcher paused",
                     "All Watcher alerts muted " + VeyraActionWatch.formatUntilTime(targets[which]) + ".").show();
             if (onChanged != null) onChanged.run();
         });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         fragment.showDialog(builder.create());
     }
 
-    private static void showNoteDialog(Context context, int account, long userId, Runnable onSaved) {
-        EditText edit = new EditText(context);
-        edit.setText(VeyraActionWatch.getNote(account, userId));
-        edit.setHint("e.g. VIP, Client, Work…");
+    private static void showNoteDialog(BaseFragment fragment, int account, long userId, Runnable onSaved) {
+        Context context = fragment.getParentActivity();
+        if (context == null) {
+            return;
+        }
+        final Theme.ResourcesProvider rp = fragment.getResourceProvider();
+        String existing = VeyraActionWatch.getNote(account, userId);
+
+        EditTextBoldCursor edit = new EditTextBoldCursor(context);
+        edit.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        edit.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        edit.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
+        edit.setHeaderHintColor(Theme.getColor(Theme.key_dialogTextBlue2, rp));
+        edit.setTransformHintToHeader(true);
+        edit.setSupportRtlHint(true);
+        edit.setHintText("Tag or note (e.g. VIP, Work)");
         edit.setSingleLine(true);
+        edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        edit.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        edit.setGravity((LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
         edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
-        edit.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-        edit.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText));
+        edit.setBackground(null);
+        edit.setLineColors(
+                Theme.getColor(Theme.key_dialogInputField, rp),
+                Theme.getColor(Theme.key_dialogInputFieldActivated, rp),
+                Theme.getColor(Theme.key_text_RedBold, rp));
+        edit.setCursorColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        edit.setCursorSize(dp(20));
+        edit.setCursorWidth(1.5f);
+        edit.setPadding(0, 0, 0, 0);
+        if (!TextUtils.isEmpty(existing)) {
+            edit.setText(existing);
+            edit.setSelection(existing.length());
+        }
 
         FrameLayout wrap = new FrameLayout(context);
-        wrap.setPadding(dp(22), dp(8), dp(22), 0);
-        wrap.addView(edit, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        wrap.addView(edit, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 60, Gravity.TOP, 24, 0, 24, 4));
 
-        new AlertDialog.Builder(context)
-                .setTitle("Watcher Tag / Note")
-                .setView(wrap)
-                .setPositiveButton("Save", (d, w) -> {
-                    VeyraActionWatch.setNote(account, userId, edit.getText().toString());
-                    if (onSaved != null) onSaved.run();
-                })
-                .setNeutralButton("Clear", (d, w) -> {
-                    VeyraActionWatch.setNote(account, userId, "");
-                    if (onSaved != null) onSaved.run();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+        AlertDialog.Builder builder = new AlertDialog.Builder(context, rp);
+        builder.setTitle("Watcher Tag");
+        builder.setView(wrap);
+
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        Runnable save = () -> {
+            String value = edit.getText() != null ? edit.getText().toString().trim() : "";
+            VeyraActionWatch.setNote(account, userId, value);
+            AndroidUtilities.hideKeyboard(edit);
+            if (dialogRef[0] != null) {
+                dialogRef[0].dismiss();
+            }
+            if (onSaved != null) onSaved.run();
+        };
+
+        edit.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                save.run();
+                return true;
+            }
+            return false;
+        });
+
+        builder.setPositiveButton(LocaleController.getString(R.string.Save), (d, w) -> save.run());
+        if (!TextUtils.isEmpty(existing)) {
+            builder.setNeutralButton(LocaleController.getString(R.string.Clear), (d, w) -> {
+                VeyraActionWatch.setNote(account, userId, "");
+                if (onSaved != null) onSaved.run();
+            });
+        }
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+
+        AlertDialog dialog = builder.create();
+        dialogRef[0] = dialog;
+        dialog.setOnShowListener(d -> {
+            edit.requestFocus();
+            edit.setSelection(edit.length());
+            AndroidUtilities.showKeyboard(edit);
+        });
+        dialog.show();
     }
 
     private static long tomorrowMorningMs() {
@@ -766,18 +968,16 @@ public final class VeyraWatchSheet {
         return tv;
     }
 
-    private static void styleSegmentPill(TextView tv, boolean selected, int accent, int gray) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(10));
+    private static void styleSegmentPill(TextView tv, boolean selected, int accent, int textColor) {
         if (selected) {
-            bg.setColor(Theme.multAlpha(accent, 0.16f));
-            bg.setStroke(Math.max(1, dp(1.2f)), Theme.multAlpha(accent, 0.45f));
             tv.setTextColor(accent);
+            tv.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                    dp(10), Theme.multAlpha(accent, 0.16f), Theme.multAlpha(accent, 0.28f)));
         } else {
-            bg.setColor(Theme.multAlpha(gray, 0.10f));
-            tv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            tv.setTextColor(textColor);
+            tv.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                    dp(10), Theme.multAlpha(textColor, 0.07f), Theme.multAlpha(textColor, 0.14f)));
         }
-        tv.setBackground(bg);
     }
 
     // Circular user avatar wrapped in an animated radar pulse when Watcher is live.

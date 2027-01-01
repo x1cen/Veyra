@@ -1446,7 +1446,59 @@ public final class VeyraStatsViews {
         return sb;
     }
 
-    // ---- horizontal chips (period presets) ----
+    // ---- active removable filter pill (e.g. "Filter by Person" on General tab) ----
+
+    public static LinearLayout activeFilterChip(Context context, int iconRes, String label, Runnable onTap, Runnable onClear) {
+        boolean rtl = LocaleController.isRTL;
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton);
+        LinearLayout pill = new LinearLayout(context);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                dp(16), Theme.multAlpha(accent, 0.13f), Theme.multAlpha(accent, 0.24f)));
+        ScaleStateListAnimator.apply(pill, 0.025f, 1.25f);
+
+        ImageView icon = new ImageView(context);
+        icon.setImageResource(iconRes);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setColorFilter(accent, PorterDuff.Mode.SRC_IN);
+
+        TextView text = new TextView(context);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        text.setTypeface(AndroidUtilities.bold());
+        text.setTextColor(accent);
+        text.setSingleLine(true);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        text.setText(label);
+
+        ImageView close = new ImageView(context);
+        close.setImageResource(org.telegram.messenger.R.drawable.msg_close);
+        close.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        close.setColorFilter(accent, PorterDuff.Mode.SRC_IN);
+        close.setBackground(Theme.createSelectorDrawable(Theme.multAlpha(accent, 0.20f), Theme.RIPPLE_MASK_CIRCLE_20DP));
+        close.setContentDescription(LocaleController.getString(org.telegram.messenger.R.string.Clear));
+        if (onClear != null) {
+            close.setOnClickListener(v -> onClear.run());
+        }
+
+        if (rtl) {
+            pill.addView(close, LayoutHelper.createLinear(28, 28, Gravity.CENTER_VERTICAL, 4, 0, 2, 0));
+            pill.addView(text, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 4, 0, 6, 0));
+            pill.addView(icon, LayoutHelper.createLinear(18, 18, Gravity.CENTER_VERTICAL, 0, 0, 10, 0));
+        } else {
+            pill.addView(icon, LayoutHelper.createLinear(18, 18, Gravity.CENTER_VERTICAL, 10, 0, 0, 0));
+            pill.addView(text, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 6, 0, 4, 0));
+            pill.addView(close, LayoutHelper.createLinear(28, 28, Gravity.CENTER_VERTICAL, 2, 0, 4, 0));
+        }
+        if (onTap != null) {
+            pill.setOnClickListener(v -> onTap.run());
+        } else if (onClear != null) {
+            pill.setOnClickListener(v -> onClear.run());
+        }
+        return pill;
+    }
+
+    // ---- horizontal chips (period presets & filter pills) ----
 
     public static final class ChipsRow extends android.widget.HorizontalScrollView {
         public interface OnChip {
@@ -1454,22 +1506,65 @@ public final class VeyraStatsViews {
         }
 
         private final LinearLayout layout;
+        private final Theme.ResourcesProvider resourcesProvider;
+        private boolean dialogStyle;
         private int[] currentIds;
         private String[] currentTitles;
 
         public ChipsRow(Context context) {
+            this(context, null);
+        }
+
+        public ChipsRow(Context context, Theme.ResourcesProvider resourcesProvider) {
             super(context);
+            this.resourcesProvider = resourcesProvider;
             setHorizontalScrollBarEnabled(false);
+            setOverScrollMode(OVER_SCROLL_NEVER);
             layout = new LinearLayout(context);
             layout.setOrientation(LinearLayout.HORIZONTAL);
             layout.setPadding(dp(12), 0, dp(12), 0);
             addView(layout, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         }
 
+        public ChipsRow setDialogStyle(boolean dialogStyle) {
+            this.dialogStyle = dialogStyle;
+            return this;
+        }
+
+        private int color(int key) {
+            return Theme.getColor(key, resourcesProvider);
+        }
+
+        private void styleChip(TextView chip, boolean selected, boolean removable) {
+            int accent = color(Theme.key_featuredStickers_addButton);
+            int accentText = color(Theme.key_featuredStickers_buttonText);
+            if (accentText == 0) {
+                accentText = 0xFFFFFFFF;
+            }
+            int textColor = color(dialogStyle ? Theme.key_dialogTextBlack : Theme.key_windowBackgroundWhiteBlackText);
+            if (selected) {
+                chip.setTypeface(AndroidUtilities.bold());
+                chip.setTextColor(accentText);
+                chip.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                        dp(16), accent, Theme.multAlpha(0xFF000000, 0.16f)));
+            } else if (removable) {
+                chip.setTypeface(AndroidUtilities.bold());
+                chip.setTextColor(accent);
+                chip.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                        dp(16), Theme.multAlpha(accent, 0.14f), Theme.multAlpha(accent, 0.24f)));
+            } else {
+                chip.setTypeface(null);
+                chip.setTextColor(textColor);
+                chip.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                        dp(16), Theme.multAlpha(textColor, 0.07f), Theme.multAlpha(textColor, 0.14f)));
+            }
+        }
+
+        private static boolean isRemovableTitle(String title) {
+            return title != null && title.endsWith("\u2715");
+        }
+
         public void set(int[] ids, String[] titles, int selected, OnChip onChip) {
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton);
-            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
-            int textColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
             boolean same = currentIds != null && currentTitles != null
                     && java.util.Arrays.equals(currentIds, ids)
                     && java.util.Arrays.equals(currentTitles, titles)
@@ -1479,9 +1574,7 @@ public final class VeyraStatsViews {
                     final int id = ids[i];
                     boolean on = id == selected;
                     TextView chip = (TextView) layout.getChildAt(i);
-                    chip.setTypeface(on ? AndroidUtilities.bold() : null);
-                    chip.setTextColor(on ? 0xFFFFFFFF : textColor);
-                    chip.setBackground(card(on ? accent : Theme.multAlpha(gray, 0.12f), 16));
+                    styleChip(chip, on, isRemovableTitle(titles[i]));
                     chip.setOnClickListener(v -> onChip.onChip(id));
                 }
                 return;
@@ -1493,14 +1586,14 @@ public final class VeyraStatsViews {
                 final int id = ids[i];
                 boolean on = id == selected;
                 TextView chip = new TextView(getContext());
-                chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-                chip.setTypeface(on ? AndroidUtilities.bold() : null);
-                chip.setTextColor(on ? 0xFFFFFFFF : textColor);
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
                 chip.setGravity(Gravity.CENTER);
                 chip.setPadding(dp(14), 0, dp(14), 0);
                 chip.setSingleLine(true);
+                chip.setEllipsize(TextUtils.TruncateAt.END);
                 chip.setText(titles[i]);
-                chip.setBackground(card(on ? accent : Theme.multAlpha(gray, 0.12f), 16));
+                styleChip(chip, on, isRemovableTitle(titles[i]));
+                ScaleStateListAnimator.apply(chip, 0.03f, 1.3f);
                 chip.setOnClickListener(v -> onChip.onChip(id));
                 layout.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 32, 4, 0, 4, 0));
             }

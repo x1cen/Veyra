@@ -168,7 +168,7 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
             shown.add(obj);
         }
         if (emptyView != null) {
-            emptyView.setText(currentTab == TAB_CHANGED && TextUtils.isEmpty(q) ? "No manual changes" : "No chats");
+            emptyView.setText(currentTab == TAB_CHANGED && TextUtils.isEmpty(q) ? "No exceptions" : "No chats");
         }
         if (listAdapter != null) {
             listAdapter.notifyDataSetChanged();
@@ -215,7 +215,7 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         int peer = VeyraScope.classify(currentAccount, did);
         switch (peer) {
             case VeyraScope.PEER_PRIVATE:
-                type = VeyraScope.isContactChat(currentAccount, did) ? "Contact" : "Not a Contact";
+                type = VeyraScope.isContactChat(currentAccount, did) ? "Contact" : "Non-Contact";
                 break;
             case VeyraScope.PEER_BOT: type = "Bot"; break;
             case VeyraScope.PEER_PRIVATE_GROUP: type = "Private Group"; break;
@@ -227,14 +227,14 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         if (peer == VeyraScope.PEER_PRIVATE_GROUP || peer == VeyraScope.PEER_PUBLIC_GROUP) {
             int size = VeyraScope.groupSize(currentAccount, did, scope.effectiveThreshold(currentAccount));
             if (size == VeyraScope.SIZE_SMALL) {
-                type += " \u2022 Small";
+                type += " · Small";
             } else if (size == VeyraScope.SIZE_LARGE) {
-                type += " \u2022 Large";
+                type += " · Large";
             }
         }
         Boolean override = scope.getOverride(currentAccount, did);
         if (override != null) {
-            return type + (override ? " \u2022 Added by you" : " \u2022 Removed by you");
+            return type + (override ? " · Always on" : " · Always off");
         }
         return type;
     }
@@ -253,7 +253,7 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
                 included++;
             }
         }
-        actionBar.setSubtitle(included + " of " + shown.size() + " chats on");
+        actionBar.setSubtitle(included + " of " + shown.size() + " included");
     }
 
     private void setupTabs() {
@@ -317,8 +317,8 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
                 applyFilter();
             }
         });
-        searchItem.setSearchFieldHint("Search");
-        menu.addItem(MENU_SYNC, R.drawable.msg_retry).setContentDescription("Reset Manual Changes");
+        searchItem.setSearchFieldHint(org.telegram.messenger.LocaleController.getString(R.string.Search));
+        menu.addItem(MENU_SYNC, R.drawable.msg_retry).setContentDescription("Reset Exceptions");
 
         fragmentView = new FrameLayout(context);
         FrameLayout frameLayout = (FrameLayout) fragmentView;
@@ -365,15 +365,17 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         if (getParentActivity() == null) {
             return;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle("Reset Manual Changes");
-        builder.setMessage("Remove all manual changes? Every chat will follow your scope rules again.");
-        builder.setPositiveButton("Reset", (dialog, which) -> {
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
+        builder.setTitle("Reset Exceptions");
+        builder.setMessage("Remove all per-chat exceptions? Every chat will follow your scope rules again.");
+        builder.setPositiveButton(org.telegram.messenger.LocaleController.getString(R.string.Reset), (dialog, which) -> {
             scope.clearOverrides(currentAccount);
             applyFilter();
         });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
+        builder.setNegativeButton(org.telegram.messenger.LocaleController.getString(R.string.Cancel), null);
+        AlertDialog alert = builder.create();
+        showDialog(alert);
+        alert.redPositive();
     }
 
     private class ListAdapter extends RecyclerListView.SelectionAdapter {
@@ -396,7 +398,9 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         @NonNull
         @Override
         public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            return new RecyclerListView.Holder(new GroupCreateUserCell(mContext, 1, 0, false));
+            GroupCreateUserCell cell = new GroupCreateUserCell(mContext, 1, 0, false, false, getResourceProvider());
+            cell.setBackground(Theme.getSelectorDrawable(false));
+            return new RecyclerListView.Holder(cell);
         }
 
         @Override

@@ -187,9 +187,9 @@ public final class VeyraChatFeaturesSheet {
 
         TextInfoPrivacyCell info = new TextInfoPrivacyCell(context, rp);
         info.setBackgroundColor(0);
-        String text = list.isEmpty() ? "" : "Switches change only this chat.";
+        String text = list.isEmpty() ? "" : "Changes apply to this chat only.";
         if (VeyraRemovedChats.isKept(account, dialogId)) {
-            text += (text.isEmpty() ? "" : "\n\n") + "You're no longer in this chat; it stays here read-only.";
+            text += (text.isEmpty() ? "" : "\n\n") + "You're no longer in this chat. Stored messages remain available read-only.";
         }
         if (!text.isEmpty()) {
             info.setText(text);
@@ -202,9 +202,9 @@ public final class VeyraChatFeaturesSheet {
         AlertDialog.Builder builder = new AlertDialog.Builder(context, rp);
         builder.setTitle("Observation");
         builder.setView(scroll);
-        builder.setPositiveButton("Done", null);
+        builder.setPositiveButton(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.Done), null);
         if (!list.isEmpty()) {
-            builder.setNeutralButton("Scope Settings", (dialog, which) -> fragment.presentFragment(new VeyraScopesActivity()));
+            builder.setNeutralButton("Chat Scopes", (dialog, which) -> fragment.presentFragment(new VeyraScopesActivity()));
         }
         AlertDialog dialog = builder.create();
         fragment.showDialog(dialog);

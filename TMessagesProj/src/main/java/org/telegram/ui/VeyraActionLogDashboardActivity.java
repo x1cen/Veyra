@@ -357,7 +357,7 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
                 rebuild();
             }
         });
-        searchItem.setSearchFieldHint("Search people, tags and events");
+        searchItem.setSearchFieldHint("Search people, tags, events");
         ActionBarMenuItem other = menu.addItem(MENU_OTHER, R.drawable.ic_ab_other);
         other.addSubItem(MENU_EXPORT_CSV, R.drawable.msg_download, "Export CSV");
         other.addSubItem(MENU_EXPORT_JSON, R.drawable.msg_download, "Export JSON");
@@ -513,15 +513,22 @@ public class VeyraActionLogDashboardActivity extends BaseFragment implements Vey
                 statusSub.setText(qStr);
             }
 
+            int blackText = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
             pauseBtn.setText(paused ? "Resume All" : "Pause All");
-            pauseBtn.setTextColor(paused ? 0xFFFFFFFF : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-            pauseBtn.setBackground(VeyraStatsViews.card(paused ? VeyraActionLogActivity.COLOR_GREEN : Theme.multAlpha(gray, 0.14f), 10));
+            pauseBtn.setTextColor(paused ? 0xFFFFFFFF : blackText);
+            pauseBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                    AndroidUtilities.dp(10),
+                    paused ? VeyraActionLogActivity.COLOR_GREEN : Theme.multAlpha(blackText, 0.08f),
+                    paused ? Theme.multAlpha(0xFF000000, 0.16f) : Theme.multAlpha(blackText, 0.15f)));
 
             quietBtn.setText(quietOn
                     ? "Quiet " + VeyraActionWatch.formatMinutes(VeyraActionWatch.getQuietStartMinutes()) + "–" + VeyraActionWatch.formatMinutes(VeyraActionWatch.getQuietEndMinutes())
                     : "Quiet Hours");
-            quietBtn.setTextColor(quietOn ? blue : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-            quietBtn.setBackground(VeyraStatsViews.card(quietOn ? Theme.multAlpha(blue, 0.16f) : Theme.multAlpha(gray, 0.14f), 10));
+            quietBtn.setTextColor(quietOn ? blue : blackText);
+            quietBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                    AndroidUtilities.dp(10),
+                    quietOn ? Theme.multAlpha(blue, 0.15f) : Theme.multAlpha(blackText, 0.08f),
+                    quietOn ? Theme.multAlpha(blue, 0.25f) : Theme.multAlpha(blackText, 0.15f)));
         }
     }
 

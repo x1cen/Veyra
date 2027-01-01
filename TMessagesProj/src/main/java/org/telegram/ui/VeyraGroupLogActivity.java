@@ -789,17 +789,20 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         generalLayout.addView(chips, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         if (filterName != null) {
-            TextView person = new TextView(context);
-            person.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            person.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4));
-            person.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-            person.setText("Only " + filterName + "  ·  tap to show everyone");
-            person.setOnClickListener(v -> {
-                filterPeople.clear();
-                filterName = null;
-                rebuild();
-            });
-            generalLayout.addView(person, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 10, 20, 0));
+            LinearLayout chip = VeyraStatsViews.activeFilterChip(
+                    context,
+                    R.drawable.msg_openprofile,
+                    filterName,
+                    this::showPersonPicker,
+                    () -> {
+                        filterPeople.clear();
+                        filterName = null;
+                        rebuild();
+                    });
+            generalLayout.addView(chip, LayoutHelper.createLinear(
+                    LayoutHelper.WRAP_CONTENT, 32,
+                    LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT,
+                    16, 10, 16, 0));
         }
 
         if (events == 0 && (!filterPeople.isEmpty() || storedTotal == 0)) {
@@ -1310,17 +1313,14 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
 
     private void confirmClear() {
         if (getParentActivity() == null) return;
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
         builder.setTitle(gid != 0 ? "Clear This Log" : "Clear All Group Logs");
-        builder.setMessage(gid != 0 ? "Delete everything logged for this group on this device?" : "Delete the logs of every group on this device?");
-        builder.setPositiveButton("Clear", (d, w) -> VeyraGroupLog.clear(currentAccount, gid, this::load));
-        builder.setNegativeButton("Cancel", null);
+        builder.setMessage(gid != 0 ? "Delete all logged events for this group on this device?" : "Delete all logged group events on this device?");
+        builder.setPositiveButton(LocaleController.getString(R.string.Clear), (d, w) -> VeyraGroupLog.clear(currentAccount, gid, this::load));
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog dialog = builder.create();
         showDialog(dialog);
-        TextView button = (TextView) dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
-        if (button != null) {
-            button.setTextColor(Theme.getColor(Theme.key_text_RedBold));
-        }
+        dialog.redPositive();
     }
 
     // ---- actions ----
@@ -1438,7 +1438,7 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
             }
         });
         // On General, search lists matches of every category.
-        searchItem.setSearchFieldHint("Search");
+        searchItem.setSearchFieldHint(LocaleController.getString(R.string.Search));
         VeyraLogHeader.styleSearchField(searchItem);
         periodItem = menu.addItem(MENU_PERIOD, R.drawable.msg_calendar2);
         periodItem.setContentDescription("Period");

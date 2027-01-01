@@ -1,7 +1,6 @@
 package org.telegram.ui;
 
 import org.telegram.messenger.MessagesController;
-import org.telegram.ui.ActionBar.AlertDialog;
 import org.veyra.client.VeyraScope;
 
 import java.util.ArrayList;
@@ -59,26 +58,24 @@ public class VeyraFolderRulesActivity extends VeyraSettingsBaseActivity {
                     () -> showRulePicker(f.id, name)
             ));
         }
-        r.add(VeyraSettingsRow.info("Hand-picked chats aren't affected. Never beats Always."));
+        r.add(VeyraSettingsRow.info("Manually configured chats aren't affected. Never Include takes priority over Always Include."));
         return r;
     }
 
     private void showRulePicker(int folderId, String name) {
-        if (getParentActivity() == null) {
-            return;
-        }
         final Boolean[] values = {null, Boolean.TRUE, Boolean.FALSE};
+        Boolean current = scope.getFolderRule(currentAccount, folderId);
+        int selected = 0;
         CharSequence[] labels = new CharSequence[values.length];
         for (int i = 0; i < values.length; i++) {
             labels[i] = label(values[i]);
+            if (current == null ? values[i] == null : current.equals(values[i])) {
+                selected = i;
+            }
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle(name);
-        builder.setItems(labels, (dialog, which) -> {
+        showSingleChoiceDialog(name, labels, selected, which -> {
             scope.setFolderRule(currentAccount, folderId, values[which]);
             reloadRows();
         });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
     }
 }

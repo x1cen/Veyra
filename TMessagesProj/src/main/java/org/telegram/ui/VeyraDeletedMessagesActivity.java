@@ -726,33 +726,39 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         }
         ArrayList<Map.Entry<Long, int[]>> entries = new ArrayList<>(counts.entrySet());
         Collections.sort(entries, (a, b) -> Integer.compare(b.getValue()[0], a.getValue()[0]));
-        CharSequence[] items = new CharSequence[entries.size() + 1];
-        items[0] = bySender ? "Everyone" : "All Chats";
+        ArrayList<VeyraMemberPicker.PeerOption> options = new ArrayList<>(entries.size());
         for (int i = 0; i < entries.size(); i++) {
             Map.Entry<Long, int[]> e = entries.get(i);
             String name = names.get(e.getKey());
-            items[i + 1] = (TextUtils.isEmpty(name) ? String.valueOf(e.getKey()) : name) + "  (" + e.getValue()[0] + ")";
+            options.add(new VeyraMemberPicker.PeerOption(
+                    e.getKey(),
+                    bySender,
+                    TextUtils.isEmpty(name) ? String.valueOf(e.getKey()) : name,
+                    e.getValue()[0]));
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle(bySender ? "Filter by Person" : "Filter by Chat");
-        builder.setItems(items, (dialog, which) -> {
-            if (which == 0) {
-                if (bySender) filterSenderId = 0; else filterDialogId = 0;
-                filterName = null;
-            } else {
-                Map.Entry<Long, int[]> e = entries.get(which - 1);
-                if (bySender) {
-                    filterSenderId = e.getKey();
-                    filterDialogId = 0;
-                } else {
-                    filterDialogId = e.getKey();
-                    filterSenderId = 0;
-                }
-                filterName = names.get(e.getKey());
-            }
-            rebuild();
-        });
-        showDialog(builder.create());
+        VeyraMemberPicker.showPeerPicker(
+                this,
+                bySender ? "Filter by Person" : "Filter by Chat",
+                bySender ? "Everyone" : "All Chats",
+                bySender ? "Search people" : "Search chats",
+                bySender ? filterSenderId : filterDialogId,
+                options,
+                (id, name) -> {
+                    if (id == 0) {
+                        if (bySender) filterSenderId = 0; else filterDialogId = 0;
+                        filterName = null;
+                    } else {
+                        if (bySender) {
+                            filterSenderId = id;
+                            filterDialogId = 0;
+                        } else {
+                            filterDialogId = id;
+                            filterSenderId = 0;
+                        }
+                        filterName = name;
+                    }
+                    rebuild();
+                });
     }
 
     private void clearMenuCell() {
@@ -846,10 +852,10 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
 
     private void confirmDeleteKept(HistoryItem item) {
         if (getParentActivity() == null) return;
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
         builder.setTitle("Delete for Good");
-        builder.setMessage("Remove this kept message from this device? It disappears from the chat too and can't be brought back.");
-        builder.setPositiveButton("Delete", (dialog, which) -> {
+        builder.setMessage("Remove this kept message from this device? It will also be removed from the chat and can't be restored.");
+        builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog, which) -> {
             LongSparseArray<ArrayList<Integer>> subset = new LongSparseArray<>();
             ArrayList<Integer> mids = new ArrayList<>();
             mids.add(item.mid);
@@ -858,34 +864,28 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             rebuild();
             VeyraDatabase.purgeKeptMessages(currentAccount, subset, null);
         });
-        builder.setNegativeButton("Cancel", null);
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog dialog = builder.create();
         showDialog(dialog);
-        TextView button = (TextView) dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
-        if (button != null) {
-            button.setTextColor(Theme.getColor(Theme.key_text_RedBold));
-        }
+        dialog.redPositive();
     }
 
     private void confirmClearEditHistory(HistoryItem item) {
         if (getParentActivity() == null) return;
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
         builder.setTitle("Clear Edit History");
-        builder.setMessage("Remove saved earlier versions of this message from this device?");
-        builder.setPositiveButton("Clear", (dialog, which) -> {
+        builder.setMessage("Remove all saved earlier versions of this message from this device?");
+        builder.setPositiveButton(LocaleController.getString(R.string.Clear), (dialog, which) -> {
             all.remove(item);
             rebuild();
             final int account = currentAccount;
             getMessagesStorage().getStorageQueue().postRunnable(() ->
                     VeyraEditHistoryManager.deleteHistory(account, item.dialogId, item.mid));
         });
-        builder.setNegativeButton("Cancel", null);
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog dialog = builder.create();
         showDialog(dialog);
-        TextView button = (TextView) dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
-        if (button != null) {
-            button.setTextColor(Theme.getColor(Theme.key_text_RedBold));
-        }
+        dialog.redPositive();
     }
 
     // ---- view ----
@@ -936,7 +936,7 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
                         rebuild();
                     }
                 });
-        searchItem.setSearchFieldHint("Search text, chats and people");
+        searchItem.setSearchFieldHint("Search messages, chats, people");
         menu.addItem(MENU_PERIOD, R.drawable.msg_calendar2).setContentDescription("Period");
         ActionBarMenuItem other = menu.addItem(MENU_OTHER, R.drawable.ic_ab_other);
         other.addSubItem(MENU_BY_CHAT, R.drawable.msg_discussion, "Filter by Chat");

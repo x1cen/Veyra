@@ -95,7 +95,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.header("Scope"));
         r.add(VeyraSettingsRow.toggle(
                 "Limit Scope",
-                limit ? "Only in the chats chosen below" : actionVerb() + (scope.hasLockedOptions() ? " in every supported chat" : " in every chat"),
+                limit ? "Only in the chats selected below" : actionVerb() + (scope.hasLockedOptions() ? " in all supported chats" : " in all chats"),
                 () -> scope.isLimitEnabled(currentAccount),
                 val -> { scope.setLimitEnabled(currentAccount, val); inScopeCount = -1; reloadRows(); },
                 true
@@ -106,14 +106,14 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                     String count = inScopeCount + " of " + listedCount + " chats";
                     int n = scope.getOverrideCount(currentAccount);
                     if (n == 0) return count;
-                    return count + " • " + (n == 1 ? "1 manual change" : n + " manual changes");
+                    return count + " · " + (n == 1 ? "1 exception" : n + " exceptions");
                 },
                 false,
                 () -> presentFragment(new VeyraIncludedChatsActivity(scopeId))
         ));
         r.add(VeyraSettingsRow.info(limit
-                ? "Hand-picked chats come first, then folders, then chat types."
-                : "Turn on Limit Scope to pick chat types and folders. Chats turned off by hand stay off."));
+                ? "Priority order: per-chat exceptions, then folder rules, then chat types."
+                : "Enable Limit Scope to choose chat types and folders. Chats turned off manually remain off."));
 
         int threshold = scope.effectiveThreshold(currentAccount);
         String small = "Up to " + threshold + " members";
@@ -122,10 +122,10 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         // Group Action Log only covers groups: its private-chat and channel sections are left out.
         if (!scope.isLocked(VeyraScope.OPT_PRIVATE)) {
             r.add(VeyraSettingsRow.header("Private Chats"));
-            r.add(opt("Private Chats", "One-on-one chats and secret chats", VeyraScope.OPT_PRIVATE, true, true));
+            r.add(opt("Private Chats", "Direct and secret chats", VeyraScope.OPT_PRIVATE, true, true));
             r.add(subOpt("Contacts", "People in your contacts", VeyraScope.OPT_CONTACTS, VeyraScope.OPT_PRIVATE, true));
-            r.add(subOpt("Non-Contacts", "Everyone else", VeyraScope.OPT_NON_CONTACTS, VeyraScope.OPT_PRIVATE, true));
-            r.add(opt("Bots", scope.isLocked(VeyraScope.OPT_BOTS) ? null : "Chats with bots and messages sent by bots", VeyraScope.OPT_BOTS, false, false));
+            r.add(subOpt("Non-Contacts", "Other users", VeyraScope.OPT_NON_CONTACTS, VeyraScope.OPT_PRIVATE, true));
+            r.add(opt("Bots", scope.isLocked(VeyraScope.OPT_BOTS) ? null : "Bot chats and messages sent by bots", VeyraScope.OPT_BOTS, false, false));
             r.add(VeyraSettingsRow.shadow());
         }
 
@@ -142,23 +142,23 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         r.add(VeyraSettingsRow.shadow());
 
         r.add(VeyraSettingsRow.header("All Groups"));
-        r.add(opt("Skip Groups I Manage", "Groups you own or admin", VeyraScope.OPT_SKIP_GROUPS_OWN_ADMIN, false, true));
+        r.add(opt("Skip Groups I Manage", "Groups you own or administer", VeyraScope.OPT_SKIP_GROUPS_OWN_ADMIN, false, true));
         r.add(VeyraSettingsRow.detail(
                 "Large Group Limit",
                 () -> {
                     int custom = scope.getCustomThreshold(currentAccount);
-                    return custom > 0 ? "More than " + custom + " members" : "As Telegram (" + VeyraScope.largeGroupThreshold(currentAccount) + ")";
+                    return custom > 0 ? "More than " + custom + " members" : "Telegram default (" + VeyraScope.largeGroupThreshold(currentAccount) + ")";
                 },
                 false,
                 this::showThresholdPicker
         ).enabledWhen(() -> scope.isLimitEnabled(currentAccount)));
-        r.add(VeyraSettingsRow.info("Default: large once Telegram stops showing who read a message."));
+        r.add(VeyraSettingsRow.info("Default matches Telegram's read-receipt limit for group size."));
 
         if (!scope.isLocked(VeyraScope.OPT_PRIVATE) || !scope.isLocked(VeyraScope.OPT_PRIVATE_CHANNELS)) {
             r.add(VeyraSettingsRow.header("Channels"));
             r.add(opt("Private Channels", "No public @username", VeyraScope.OPT_PRIVATE_CHANNELS, false, true));
             r.add(opt("Public Channels", "Have a public @username", VeyraScope.OPT_PUBLIC_CHANNELS, false, true));
-            r.add(opt("Skip Channels I Manage", "Channels you own or admin", VeyraScope.OPT_SKIP_CHANNELS_OWN_ADMIN, false, false));
+            r.add(opt("Skip Channels I Manage", "Channels you own or administer", VeyraScope.OPT_SKIP_CHANNELS_OWN_ADMIN, false, false));
             r.add(VeyraSettingsRow.shadow());
         }
 
@@ -180,18 +180,18 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
                 false,
                 () -> presentFragment(new VeyraFolderRulesActivity(scopeId))
         ).enabledWhen(() -> scope.isLimitEnabled(currentAccount)));
-        r.add(VeyraSettingsRow.info("Never beats Always when a chat is in both."));
+        r.add(VeyraSettingsRow.info("Never Include takes priority when a chat belongs to multiple folders."));
 
         if (scope.supportsSenderRules()) {
             r.add(VeyraSettingsRow.header("People"));
             r.add(VeyraSettingsRow.detail("Always Include", () -> peopleCount(true), true, () -> openPeople(true)));
             r.add(VeyraSettingsRow.detail("Never Include", () -> peopleCount(false), false, () -> openPeople(false)));
-            r.add(VeyraSettingsRow.info("Beats every other rule, in every chat."));
+            r.add(VeyraSettingsRow.info("Overrides all chat and folder rules for selected people."));
         }
 
         r.add(VeyraSettingsRow.header("Manage"));
         r.add(VeyraSettingsRow.button("Copy Settings From…", false, true, this::showCopyFrom));
-        r.add(VeyraSettingsRow.button("Reset Manual Changes", true, false, this::showResetAlert)
+        r.add(VeyraSettingsRow.button("Reset Exceptions", true, false, this::showResetAlert)
                 .enabledWhen(() -> scope.getOverrideCount(currentAccount) > 0));
         r.add(VeyraSettingsRow.shadow());
         return r;
@@ -199,7 +199,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
 
     private String peopleCount(boolean always) {
         int n = scope.getSenders(currentAccount, always).size();
-        if (n == 0) return "Nobody";
+        if (n == 0) return "None";
         return n == 1 ? "1 person" : n + " people";
     }
 
@@ -252,25 +252,23 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
     }
 
     private void showThresholdPicker() {
-        if (getParentActivity() == null) {
-            return;
-        }
         int[] choices = VeyraScope.THRESHOLD_CHOICES;
+        int current = scope.getCustomThreshold(currentAccount);
+        int selected = 0;
         CharSequence[] labels = new CharSequence[choices.length];
         for (int i = 0; i < choices.length; i++) {
             labels[i] = choices[i] == 0
-                    ? "As Telegram (" + VeyraScope.largeGroupThreshold(currentAccount) + " members)"
+                    ? "Telegram default (" + VeyraScope.largeGroupThreshold(currentAccount) + " members)"
                     : "More than " + choices[i] + " members";
+            if (choices[i] == current) {
+                selected = i;
+            }
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle("Large Group Limit");
-        builder.setItems(labels, (dialog, which) -> {
+        showSingleChoiceDialog("Large Group Limit", labels, selected, which -> {
             scope.setCustomThreshold(currentAccount, choices[which]);
             inScopeCount = -1;
             reloadRows();
         });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
     }
 
     private void showCopyFrom() {
@@ -288,7 +286,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         for (int i = 0; i < others.size(); i++) {
             labels[i] = featureName(others.get(i).id);
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
         builder.setTitle("Copy Settings From");
         builder.setItems(labels, (dialog, which) -> {
             VeyraScope from = others.get(which);
@@ -300,7 +298,7 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
             } catch (Throwable ignore) {
             }
         });
-        builder.setNegativeButton("Cancel", null);
+        builder.setNegativeButton(org.telegram.messenger.LocaleController.getString(R.string.Cancel), null);
         showDialog(builder.create());
     }
 
@@ -308,15 +306,17 @@ public class VeyraScopeSettingsActivity extends VeyraSettingsBaseActivity {
         if (getParentActivity() == null) {
             return;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle("Reset Manual Changes");
-        builder.setMessage("Remove all manual changes? Every chat will follow your scope rules again.");
-        builder.setPositiveButton("Reset", (dialog, which) -> {
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
+        builder.setTitle("Reset Exceptions");
+        builder.setMessage("Remove all per-chat exceptions? Every chat will follow your scope rules again.");
+        builder.setPositiveButton(org.telegram.messenger.LocaleController.getString(R.string.Reset), (dialog, which) -> {
             scope.clearOverrides(currentAccount);
             inScopeCount = -1;
             reloadRows();
         });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
+        builder.setNegativeButton(org.telegram.messenger.LocaleController.getString(R.string.Cancel), null);
+        AlertDialog alert = builder.create();
+        showDialog(alert);
+        alert.redPositive();
     }
 }
