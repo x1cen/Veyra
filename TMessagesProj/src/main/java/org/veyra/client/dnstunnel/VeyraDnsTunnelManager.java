@@ -568,8 +568,9 @@ public final class VeyraDnsTunnelManager {
                 Socket activeSock = rawSock;
                 if (useTls) {
                     String sni = (dotSni != null && !dotSni.trim().isEmpty()) ? dotSni.trim() : host;
+                    javax.net.ssl.SSLSocketFactory factory = (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
                     javax.net.ssl.SSLSocket ssl = (javax.net.ssl.SSLSocket)
-                            javax.net.ssl.SSLSocketFactory.getDefault().createSocket(rawSock, sni, port, true);
+                            factory.createSocket(rawSock, sni, port, true);
                     ssl.setSoTimeout(timeoutMs);
                     ssl.startHandshake();
                     activeSock = ssl;
