@@ -1,0 +1,39 @@
+[package]
+name = "veyra_dnstunnel"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "Native in-app DNS tunnel engine for Veyra (DNSTT, NoizDNS, VayDNS, Slipstream)"
+
+[lib]
+name = "veyra_dnstunnel"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+android-jni = ["dep:jni"]
+
+[dependencies]
+bytes = "1"
+hex = "0.4"
+kcp = "0.5"
+log = "0.4"
+rand = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+snow = "0.9"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "0.26"
+jni = { version = "0.21", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
