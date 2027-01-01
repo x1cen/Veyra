@@ -92,7 +92,6 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
 
     private static final int VIEW_DAY = 0;
     private static final int VIEW_BUBBLE = 1;
-    private static final int VIEW_FOOTER = 2;
 
     static final class HistoryItem {
         boolean isDeleted;
@@ -115,29 +114,6 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
 
         // Lazily built on UI thread for smooth scrolling with thousands of items.
         MessageObject primaryMsg;
-    }
-
-    private static final class FooterRow {
-        final int dotColor;
-        final String status;
-        final String meta;
-        final String actionLabel;
-        final boolean isOut;
-        final boolean hasAvatar;
-        final Runnable onStatusClick;
-        final Runnable onActionClick;
-
-        FooterRow(int dotColor, String status, String meta, String actionLabel,
-                  boolean isOut, boolean hasAvatar, Runnable onStatusClick, Runnable onActionClick) {
-            this.dotColor = dotColor;
-            this.status = status;
-            this.meta = meta;
-            this.actionLabel = actionLabel;
-            this.isOut = isOut;
-            this.hasAvatar = hasAvatar;
-            this.onStatusClick = onStatusClick;
-            this.onActionClick = onActionClick;
-        }
     }
 
     private static final class BubbleRow {
@@ -606,7 +582,6 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             });
         }
 
-        boolean singlePrivate = filterDialogId != 0 && (filterDialogId > 0 || DialogObject.isEncryptedDialog(filterDialogId));
         long lastDay = -1;
         for (int i = 0; i < visible.size(); i++) {
             HistoryItem item = visible.get(i);
@@ -615,33 +590,7 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
                 rows.add(VeyraActionLogActivity.dayTitle(item.eventTime));
                 lastDay = day;
             }
-            String time = VeyraActionLogActivity.time(item.eventTime);
-            StringBuilder meta = new StringBuilder();
-            if (filterDialogId == 0 && !TextUtils.isEmpty(item.chatName)) {
-                meta.append(item.chatName);
-            }
-            if (!TextUtils.isEmpty(time)) {
-                if (meta.length() > 0) meta.append(" \u00B7 ");
-                meta.append(time);
-            }
-
             rows.add(new BubbleRow(item));
-
-            boolean hasAvatar = !singlePrivate && !item.out;
-            Runnable openChat = () -> VeyraChatHistoryHelper.openMessageInChat(
-                    this, currentAccount, item.dialogId, item.mid, item.isDeleted);
-            if (item.isEdited) {
-                String status = item.isDeleted ? "Deleted \u00B7 Edited" : "Edited";
-                int dot = item.isDeleted ? VeyraChatHistoryHelper.COLOR_DELETED : VeyraChatHistoryHelper.COLOR_EDITED;
-                String btnLabel = item.editVersions > 1
-                        ? (item.editVersions + " edits \u203A")
-                        : "1 edit \u203A";
-                rows.add(new FooterRow(dot, status, meta.toString(), btnLabel,
-                        item.out, hasAvatar, openChat, () -> openFullEditHistory(item)));
-            } else {
-                rows.add(new FooterRow(VeyraChatHistoryHelper.COLOR_DELETED, "Deleted", meta.toString(), null,
-                        item.out, hasAvatar, openChat, null));
-            }
         }
 
         if (actionBar != null) {
@@ -696,7 +645,7 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             item.primaryMsg = VeyraChatHistoryHelper.buildMessageObject(
                     currentAccount, item.dialogId, item.mid, id,
                     displayBlob, displayText, item.date,
-                    item.out, item.senderId, item.isDeleted, true);
+                    item.out, item.senderId, item.isDeleted, item.isEdited, true);
         }
         return item.primaryMsg;
     }
@@ -1105,7 +1054,6 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         public int getItemViewType(int position) {
             Object row = rows.get(position);
             if (row instanceof String) return VIEW_DAY;
-            if (row instanceof FooterRow) return VIEW_FOOTER;
             return VIEW_BUBBLE;
         }
 
@@ -1123,10 +1071,8 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
                 ChatActionCell actionCell = new ChatActionCell(context);
                 actionCell.setDelegate(new ChatActionCell.ChatActionCellDelegate() {});
                 view = actionCell;
-            } else if (viewType == VIEW_FOOTER) {
-                view = new VeyraChatHistoryHelper.MessageFooterCell(context);
             } else {
-                ChatMessageCell cell = new ChatMessageCell(context, currentAccount);
+                VeyraChatHistoryHelper.HistoryMessageCell cell = new VeyraChatHistoryHelper.HistoryMessageCell(context, currentAccount);
                 cell.setDelegate(messageDelegate);
                 view = cell;
             }
@@ -1140,20 +1086,20 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             int type = holder.getItemViewType();
             if (type == VIEW_DAY) {
                 ((ChatActionCell) holder.itemView).setCustomText((String) row);
-            } else if (type == VIEW_FOOTER) {
-                FooterRow fr = (FooterRow) row;
-                ((VeyraChatHistoryHelper.MessageFooterCell) holder.itemView).set(
-                        fr.dotColor, fr.status, fr.meta, fr.actionLabel,
-                        fr.isOut, fr.hasAvatar, fr.onStatusClick, fr.onActionClick);
             } else {
                 BubbleRow br = (BubbleRow) row;
-                ChatMessageCell cell = (ChatMessageCell) holder.itemView;
+                VeyraChatHistoryHelper.HistoryMessageCell cell = (VeyraChatHistoryHelper.HistoryMessageCell) holder.itemView;
                 boolean singlePrivate = filterDialogId != 0 && (filterDialogId > 0 || DialogObject.isEncryptedDialog(filterDialogId));
                 // Show sender profile avatar beside incoming bubbles in multi-chat or group views, not in a single 1-on-1 chat.
                 cell.isChat = !singlePrivate;
                 cell.isMegagroup = false;
                 cell.isForum = false;
                 cell.setTag(br.item);
+                if (br.item.isEdited) {
+                    cell.setEditHistoryAction(Math.max(1, br.item.editVersions), () -> openFullEditHistory(br.item));
+                } else {
+                    cell.setEditHistoryAction(0, null);
+                }
                 MessageObject msg = ensureBubbleMessage(br.item);
                 if (msg != null) {
                     msg.forceAvatar = !singlePrivate && !msg.isOutOwner();

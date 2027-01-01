@@ -77,7 +77,6 @@ public class VeyraChannelObservationActivity extends BaseFragment {
     private static final int VIEW_LINK = 0;
     private static final int VIEW_FILTERS = 1;
     private static final int VIEW_DAY = 2;
-    private static final int VIEW_FOOTER = 3;
     private static final int VIEW_BUBBLE = 4;
     private static final int VIEW_EMPTY = 5;
     private static final int VIEW_TOP_BAR = 6;
@@ -139,43 +138,28 @@ public class VeyraChannelObservationActivity extends BaseFragment {
         }
     }
 
-    private static final class ChatFooterRow {
-        final int dotColor;
-        final String status;
-        final String meta;
-        final String actionLabel;
-        final Runnable onStatusClick;
-        final Runnable onActionClick;
-
-        ChatFooterRow(int dotColor, String status, String meta, String actionLabel,
-                      Runnable onStatusClick, Runnable onActionClick) {
-            this.dotColor = dotColor;
-            this.status = status;
-            this.meta = meta;
-            this.actionLabel = actionLabel;
-            this.onStatusClick = onStatusClick;
-            this.onActionClick = onActionClick;
-        }
-    }
-
     private static final class ChatBubbleRow {
         final int mid;
         final int date;
         final boolean isDeleted;
         final boolean isEdited;
+        final int editCount;
         final byte[] blob;
         final String fallbackText;
         final String cacheKey;
+        final Runnable onOpenEditHistory;
 
-        ChatBubbleRow(int mid, int date, boolean isDeleted, boolean isEdited,
-                      byte[] blob, String fallbackText, String cacheKey) {
+        ChatBubbleRow(int mid, int date, boolean isDeleted, boolean isEdited, int editCount,
+                      byte[] blob, String fallbackText, String cacheKey, Runnable onOpenEditHistory) {
             this.mid = mid;
             this.date = date;
             this.isDeleted = isDeleted;
             this.isEdited = isEdited;
+            this.editCount = editCount;
             this.blob = blob;
             this.fallbackText = fallbackText;
             this.cacheKey = cacheKey;
+            this.onOpenEditHistory = onOpenEditHistory;
         }
     }
 
@@ -370,7 +354,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
 
             @Override
             protected void dispatchDraw(Canvas canvas) {
-                VeyraChatHistoryHelper.drawChatWallpaper(canvas, this, true);
+                VeyraChatHistoryHelper.drawChatWallpaper(canvas, this);
                 super.dispatchDraw(canvas);
             }
         };
@@ -779,7 +763,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
         int displayId = nextChatDisplayId--;
         MessageObject obj = VeyraChatHistoryHelper.buildMessageObject(
                 currentAccount, dialogId, br.mid, displayId,
-                br.blob, br.fallbackText, br.date, false, dialogId, br.isDeleted, false);
+                br.blob, br.fallbackText, br.date, false, dialogId, br.isDeleted, br.isEdited, false);
         chatBubbleCache.put(br.cacheKey, obj);
         return obj;
     }
@@ -806,21 +790,11 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                     }
                     int[] edMeta = editedWithHistory.get(p.mid);
                     boolean hasEd = edMeta != null;
-                    int edCount = hasEd && edMeta[0] > 0 ? edMeta[0] : 1;
-                    StringBuilder meta = new StringBuilder(VeyraActionLogActivity.time(p.date));
-                    if (p.views > 0) meta.append(" \u00B7 ").append(compact(p.views)).append(" views");
+                    int edCount = hasEd && edMeta[0] > 0 ? edMeta[0] : (hasEd ? 1 : 0);
                     byte[] blob = allChannelBlobs.get(p.mid);
-                    Runnable openPost = () -> openPost(p);
                     Runnable openHistory = hasEd ? () -> openHistoryById(p.mid, blob, p.preview, p.date) : null;
-                    messageRows.add(new ChatBubbleRow(p.mid, p.date, false, hasEd,
-                            blob, p.preview, "ch_s_" + p.mid));
-                    messageRows.add(new ChatFooterRow(
-                            hasEd ? VeyraChatHistoryHelper.COLOR_EDITED : VeyraChatHistoryHelper.COLOR_INFO,
-                            hasEd ? "Edited" : "Post",
-                            meta.toString(),
-                            hasEd ? (edCount > 1 ? edCount + " edits \u203A" : "1 edit \u203A") : null,
-                            openPost,
-                            openHistory));
+                    messageRows.add(new ChatBubbleRow(p.mid, p.date, false, hasEd, edCount,
+                            blob, p.preview, "ch_s_" + p.mid, openHistory));
                     shownMids.add(p.mid);
                     found++;
                 }
@@ -900,16 +874,9 @@ public class VeyraChannelObservationActivity extends BaseFragment {
     }
 
     private void appendChannelEventRows(ChannelMsgEvent ev) {
-        StringBuilder meta = new StringBuilder(VeyraActionLogActivity.time(ev.eventTime));
-        if (ev.views > 0) {
-            meta.append(" \u00B7 ").append(compact(ev.views)).append(" views");
-        }
-        Runnable openPost = () -> openPostById(ev.mid, ev.isDeleted);
         if (!ev.isEdited) {
-            messageRows.add(new ChatBubbleRow(ev.mid, ev.date, true, false,
-                    ev.blob, ev.text, "ch_del_" + ev.mid));
-            messageRows.add(new ChatFooterRow(VeyraChatHistoryHelper.COLOR_DELETED, "Deleted",
-                    meta.toString(), null, openPost, null));
+            messageRows.add(new ChatBubbleRow(ev.mid, ev.date, true, false, 0,
+                    ev.blob, ev.text, "ch_del_" + ev.mid, null));
         } else {
             byte[] displayBlob = ev.blob;
             if (displayBlob == null && TextUtils.isEmpty(ev.text)) {
@@ -917,14 +884,9 @@ public class VeyraChannelObservationActivity extends BaseFragment {
             }
             String displayText = !TextUtils.isEmpty(ev.text) ? ev.text
                     : (!TextUtils.isEmpty(ev.prevText) ? ev.prevText : "(empty)");
-            messageRows.add(new ChatBubbleRow(ev.mid, ev.date, ev.isDeleted, true,
-                    displayBlob, displayText, "ch_ed_a_" + ev.mid));
             Runnable openHistory = () -> openHistoryById(ev.mid, ev.blob, ev.text, ev.date);
-            int dotColor = ev.isDeleted ? VeyraChatHistoryHelper.COLOR_DELETED : VeyraChatHistoryHelper.COLOR_EDITED;
-            String status = ev.isDeleted ? "Deleted \u00B7 Edited" : "Edited";
-            String actionLabel = ev.editVersions > 1 ? ev.editVersions + " edits \u203A" : "1 edit \u203A";
-            messageRows.add(new ChatFooterRow(dotColor, status, meta.toString(),
-                    actionLabel, openPost, openHistory));
+            messageRows.add(new ChatBubbleRow(ev.mid, ev.date, ev.isDeleted, true,
+                    Math.max(1, ev.editVersions), displayBlob, displayText, "ch_ed_a_" + ev.mid, openHistory));
         }
     }
 
@@ -947,7 +909,6 @@ public class VeyraChannelObservationActivity extends BaseFragment {
             if (o instanceof FilterChips) return VIEW_FILTERS;
             if (o instanceof ChatTopBarRow) return VIEW_TOP_BAR;
             if (o instanceof ChatDayRow) return VIEW_DAY;
-            if (o instanceof ChatFooterRow) return VIEW_FOOTER;
             if (o instanceof EmptyRow) return VIEW_EMPTY;
             return VIEW_BUBBLE;
         }
@@ -977,8 +938,6 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                 ChatActionCell actionCell = new ChatActionCell(context);
                 actionCell.setDelegate(new ChatActionCell.ChatActionCellDelegate() {});
                 view = actionCell;
-            } else if (viewType == VIEW_FOOTER) {
-                view = new VeyraChatHistoryHelper.MessageFooterCell(context);
             } else if (viewType == VIEW_EMPTY) {
                 FrameLayout box = new FrameLayout(context);
                 TextView tv = new TextView(context);
@@ -995,7 +954,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                 box.addView(tv, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER, 28, 36, 28, 36));
                 view = box;
             } else {
-                ChatMessageCell cell = new ChatMessageCell(context, currentAccount);
+                VeyraChatHistoryHelper.HistoryMessageCell cell = new VeyraChatHistoryHelper.HistoryMessageCell(context, currentAccount);
                 cell.setDelegate(messageDelegate);
                 view = cell;
             }
@@ -1028,21 +987,17 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                         }, tb.archiveLabel, tb.onOpenArchive);
             } else if (type == VIEW_DAY) {
                 ((ChatActionCell) holder.itemView).setCustomText(((ChatDayRow) o).title);
-            } else if (type == VIEW_FOOTER) {
-                ChatFooterRow fr = (ChatFooterRow) o;
-                ((VeyraChatHistoryHelper.MessageFooterCell) holder.itemView).set(
-                        fr.dotColor, fr.status, fr.meta, fr.actionLabel, false, false,
-                        fr.onStatusClick, fr.onActionClick);
             } else if (type == VIEW_EMPTY) {
                 FrameLayout box = (FrameLayout) holder.itemView;
                 ((TextView) box.getChildAt(0)).setText(((EmptyRow) o).text);
             } else {
                 ChatBubbleRow br = (ChatBubbleRow) o;
-                ChatMessageCell cell = (ChatMessageCell) holder.itemView;
+                VeyraChatHistoryHelper.HistoryMessageCell cell = (VeyraChatHistoryHelper.HistoryMessageCell) holder.itemView;
                 cell.isChat = false;
                 cell.isMegagroup = false;
                 cell.isForum = false;
                 cell.setTag(br);
+                cell.setEditHistoryAction(br.editCount, br.onOpenEditHistory);
                 MessageObject msg = ensureChannelBubble(br);
                 if (msg != null) {
                     cell.setMessageObject(msg, null, false, false, false);

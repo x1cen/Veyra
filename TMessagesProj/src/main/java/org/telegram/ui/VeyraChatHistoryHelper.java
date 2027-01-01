@@ -105,6 +105,18 @@ public final class VeyraChatHistoryHelper {
                                                    byte[] blob, String fallbackText, int fallbackDate,
                                                    boolean fallbackOut, long fallbackSenderId,
                                                    boolean markDeleted, boolean forceAvatar) {
+        return buildMessageObject(account, dialogId, realMid, displayId, blob, fallbackText, fallbackDate,
+                fallbackOut, fallbackSenderId, markDeleted, false, forceAvatar);
+    }
+
+    /**
+     * Builds a full-fidelity MessageObject with explicit {@code markDeleted} and {@code markEdited} flags
+     * so Telegram's built-in bottom-right corner status ("deleted", "edited", "deleted, edited") renders reliably.
+     */
+    public static MessageObject buildMessageObject(int account, long dialogId, int realMid, int displayId,
+                                                   byte[] blob, String fallbackText, int fallbackDate,
+                                                   boolean fallbackOut, long fallbackSenderId,
+                                                   boolean markDeleted, boolean markEdited, boolean forceAvatar) {
         TLRPC.Message msg = null;
         if (blob != null && blob.length > 0) {
             NativeByteBuffer buf = null;
@@ -163,6 +175,13 @@ public final class VeyraChatHistoryHelper {
         msg.realId = realMid > 0 ? realMid : msg.id;
         msg.id = displayId;
         msg.isDeleted = markDeleted;
+        if (markEdited) {
+            msg.flags |= TLRPC.MESSAGE_FLAG_EDITED;
+            msg.edit_hide = false;
+            if (msg.edit_date == 0) {
+                msg.edit_date = fallbackDate > 0 ? fallbackDate : msg.date;
+            }
+        }
 
         MessageObject obj = new MessageObject(account, msg, true, true);
         obj.deleted = markDeleted;
@@ -428,6 +447,108 @@ public final class VeyraChatHistoryHelper {
             prevOp = seg.op;
         }
         return Emoji.replaceEmoji(sb, fm, false);
+    }
+
+    /**
+     * Highlights edited words directly inside a real {@link MessageObject} bubble (both text messages
+     * and media captions) while preserving Telegram formatting entities:
+     * - Words added/changed relative to {@code prevText} get a warm amber highlight (high contrast on
+     *   white incoming, green outgoing, and dark chat bubbles).
+     * - Words removed/replaced relative to {@code nextText} get a soft red highlight + strikethrough.
+     */
+    public static void applyBubbleDiffHighlights(MessageObject obj, String prevText, String curText, String nextText) {
+        if (obj == null || obj.messageOwner == null || TextUtils.isEmpty(curText)) {
+            return;
+        }
+        ArrayList<int[]> addedRanges = new ArrayList<>();
+        if (prevText != null && !prevText.equals(curText)) {
+            DiffResult diffPrev = computeWordDiff(prevText, curText);
+            int pos = 0;
+            for (int i = 0; i < diffPrev.segments.size(); i++) {
+                DiffSegment seg = diffPrev.segments.get(i);
+                int len = seg.text.length();
+                if (seg.op == DIFF_EQUAL) {
+                    pos += len;
+                } else if (seg.op == DIFF_ADDED) {
+                    if (!seg.text.trim().isEmpty()) {
+                        addedRanges.add(new int[]{pos, pos + len});
+                    }
+                    pos += len;
+                }
+            }
+        }
+
+        ArrayList<int[]> removedRanges = new ArrayList<>();
+        if (nextText != null && !nextText.equals(curText)) {
+            DiffResult diffNext = computeWordDiff(curText, nextText);
+            int pos = 0;
+            for (int i = 0; i < diffNext.segments.size(); i++) {
+                DiffSegment seg = diffNext.segments.get(i);
+                int len = seg.text.length();
+                if (seg.op == DIFF_EQUAL) {
+                    pos += len;
+                } else if (seg.op == DIFF_REMOVED) {
+                    if (!seg.text.trim().isEmpty()) {
+                        removedRanges.add(new int[]{pos, pos + len});
+                    }
+                    pos += len;
+                }
+            }
+        }
+
+        if (addedRanges.isEmpty() && removedRanges.isEmpty()) {
+            return;
+        }
+
+        boolean dark = Theme.isCurrentThemeDark();
+        int addBg = dark ? 0x4CFFB300 : 0x5CFFCA28;
+        int remBg = dark ? 0x52FF5252 : 0x3CE53935;
+
+        try {
+            if ((obj.type == MessageObject.TYPE_TEXT || obj.type == MessageObject.TYPE_EMOJIS)
+                    && curText.equals(obj.messageOwner.message)) {
+                SpannableStringBuilder sb = new SpannableStringBuilder(curText);
+                applyDiffSpansToBuilder(sb, addedRanges, removedRanges, addBg, remBg);
+                obj.applyNewText(sb);
+            } else if (obj.caption != null && curText.equals(obj.caption.toString())) {
+                SpannableStringBuilder sb = new SpannableStringBuilder(obj.caption);
+                applyDiffSpansToBuilder(sb, addedRanges, removedRanges, addBg, remBg);
+                obj.caption = sb;
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void applyDiffSpansToBuilder(SpannableStringBuilder sb,
+                                                ArrayList<int[]> addedRanges,
+                                                ArrayList<int[]> removedRanges,
+                                                int addBg, int remBg) {
+        int len = sb.length();
+        boolean[] coveredByAdded = new boolean[len];
+        for (int i = 0; i < addedRanges.size(); i++) {
+            int s = Math.max(0, Math.min(len, addedRanges.get(i)[0]));
+            int e = Math.max(0, Math.min(len, addedRanges.get(i)[1]));
+            if (e <= s) continue;
+            sb.setSpan(new BackgroundColorSpan(addBg), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            for (int k = s; k < e; k++) coveredByAdded[k] = true;
+        }
+        for (int i = 0; i < removedRanges.size(); i++) {
+            int s = Math.max(0, Math.min(len, removedRanges.get(i)[0]));
+            int e = Math.max(0, Math.min(len, removedRanges.get(i)[1]));
+            if (e <= s) continue;
+            int runStart = -1;
+            for (int k = s; k <= e; k++) {
+                boolean apply = k < e && !coveredByAdded[k];
+                if (apply && runStart < 0) {
+                    runStart = k;
+                } else if (!apply && runStart >= 0) {
+                    sb.setSpan(new BackgroundColorSpan(remBg), runStart, k, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    sb.setSpan(new StrikethroughSpan(), runStart, k, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    runStart = -1;
+                }
+            }
+        }
     }
 
     /** Creates a Telegram chat-wallpaper container with tap-outside text-selection dismissal. */
@@ -813,139 +934,175 @@ public final class VeyraChatHistoryHelper {
     }
 
     /**
-     * Compact status strip rendered directly UNDER a message bubble (eliminating bulky above-message
-     * "Deleted" / "Edited" sections). Aligned with its parent bubble (indented past the avatar gutter
-     * on incoming chat bubbles, right-aligned on outgoing bubbles), showing a crisp "Deleted" or
-     * "Edited" pill and, for edited messages, an interactive button right beside it to inspect prior
-     * edits with marked word-level diffs.
+     * Native {@link ChatMessageCell} subclass for Observation Messages tabs and Deleted & Edited Messages.
+     * Relies on Telegram's built-in bottom-right bubble status ("edited" / "deleted") instead of external
+     * footer labels, and draws a crisp frosted side button right beside edited bubbles to open the full
+     * chat-style Edit History screen.
      */
-    public static final class MessageFooterCell extends FrameLayout {
-        private final LinearLayout row;
-        private final LinearLayout statusPill;
-        private final View dotView;
-        private final TextView statusView;
-        private final TextView metaView;
-        private final LinearLayout actionBtn;
-        private final ImageView actionIcon;
-        private final TextView actionView;
+    public static class HistoryMessageCell extends ChatMessageCell {
+        private final RectF editBtnRect = new RectF();
+        private final Paint editBtnBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint badgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.text.TextPaint badgeTextPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private Drawable editIcon;
+        private int editHistoryCount;
+        private Runnable onOpenEditHistory;
+        private boolean editBtnPressed;
 
-        public MessageFooterCell(Context context) {
-            super(context);
-            row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-
-            statusPill = new LinearLayout(context);
-            statusPill.setOrientation(LinearLayout.HORIZONTAL);
-            statusPill.setGravity(Gravity.CENTER_VERTICAL);
-            statusPill.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3.5f), AndroidUtilities.dp(9), AndroidUtilities.dp(3.5f));
-
-            dotView = new View(context);
-            statusPill.addView(dotView, LayoutHelper.createLinear(6, 6, Gravity.CENTER_VERTICAL, 0, 0, 5, 0));
-
-            statusView = new TextView(context);
-            statusView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            statusView.setTypeface(AndroidUtilities.bold());
-            statusView.setSingleLine(true);
-            statusPill.addView(statusView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-            metaView = new TextView(context);
-            metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
-            metaView.setSingleLine(true);
-            metaView.setEllipsize(TextUtils.TruncateAt.END);
-            statusPill.addView(metaView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 4, 0, 0, 0));
-
-            actionBtn = new LinearLayout(context);
-            actionBtn.setOrientation(LinearLayout.HORIZONTAL);
-            actionBtn.setGravity(Gravity.CENTER_VERTICAL);
-            actionBtn.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3.5f), AndroidUtilities.dp(9), AndroidUtilities.dp(3.5f));
-
-            actionIcon = new ImageView(context);
-            actionIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            actionIcon.setImageResource(R.drawable.msg_edit);
-            actionBtn.addView(actionIcon, LayoutHelper.createLinear(13, 13, Gravity.CENTER_VERTICAL, 0, 0, 4, 0));
-
-            actionView = new TextView(context);
-            actionView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            actionView.setTypeface(AndroidUtilities.bold());
-            actionView.setSingleLine(true);
-            actionBtn.addView(actionView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-            row.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-            row.addView(actionBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 6, 0, 0, 0));
-
-            addView(row, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
-                    Gravity.LEFT | Gravity.TOP, 12, 2, 12, 9));
+        public HistoryMessageCell(Context context, int currentAccount) {
+            super(context, currentAccount);
+            badgeTextPaint.setTextSize(AndroidUtilities.dp(9.5f));
+            badgeTextPaint.setTypeface(AndroidUtilities.bold());
+            badgeTextPaint.setTextAlign(Paint.Align.CENTER);
         }
 
-        public void set(int dotColor, String status, String meta,
-                        String actionLabel, boolean isOut, boolean hasAvatar,
-                        Runnable onStatusClick, Runnable onActionClick) {
+        public void setEditHistoryAction(int editCount, Runnable onOpenEditHistory) {
+            this.editHistoryCount = Math.max(0, editCount);
+            this.onOpenEditHistory = onOpenEditHistory;
+            this.editBtnPressed = false;
+            invalidate();
+        }
+
+        @Override
+        public void drawSideButton(Canvas canvas, boolean fromQuickShare) {
+            if (onOpenEditHistory != null) {
+                return;
+            }
+            super.drawSideButton(canvas, fromQuickShare);
+        }
+
+        private boolean computeEditBtnRect() {
+            MessageObject msg = getMessageObject();
+            if (onOpenEditHistory == null || msg == null || getMeasuredWidth() <= 0 || getLayoutHeight() <= 0) {
+                return false;
+            }
+            int size = AndroidUtilities.dp(32);
+            float tx = getSlidingOffsetX() + getCheckBoxTranslation();
+            boolean out = msg.isOutOwner();
+            float left = out
+                    ? (getBackgroundDrawableLeft() - AndroidUtilities.dp(8) - size)
+                    : (getBackgroundDrawableRight() + AndroidUtilities.dp(8));
+            left += tx;
+            left = Math.max(AndroidUtilities.dp(6), Math.min(getMeasuredWidth() - AndroidUtilities.dp(6) - size, left));
+            int lh = getLayoutHeight();
+            float top = getPaddingTop() + Math.max((lh - size) / 2f, lh - size - AndroidUtilities.dp(6));
+            editBtnRect.set(left, top, left + size, top + size);
+            return true;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (!computeEditBtnRect()) {
+                return;
+            }
             int serviceBg = Theme.getColor(Theme.key_chat_serviceBackground);
             if (serviceBg == 0) serviceBg = 0x77000000;
             int serviceText = Theme.getColor(Theme.key_chat_serviceText);
             if (serviceText == 0) serviceText = 0xFFFFFFFF;
 
-            GradientDrawable pillBg = new GradientDrawable();
-            pillBg.setCornerRadius(AndroidUtilities.dp(11));
-            pillBg.setColor(serviceBg);
-            statusPill.setBackground(pillBg);
+            float cx = editBtnRect.centerX();
+            float cy = editBtnRect.centerY();
+            float r = editBtnRect.width() / 2f;
 
-            GradientDrawable dotBg = new GradientDrawable();
-            dotBg.setShape(GradientDrawable.OVAL);
-            dotBg.setColor(dotColor);
-            dotView.setBackground(dotBg);
-
-            statusView.setTextColor(serviceText);
-            statusView.setText(status != null ? status : "");
-
-            boolean hasAction = !TextUtils.isEmpty(actionLabel) && onActionClick != null;
-            metaView.setTextColor(Theme.multAlpha(serviceText, 0.84f));
-            metaView.setMaxWidth(AndroidUtilities.dp(hasAction ? 132 : 220));
-            if (!TextUtils.isEmpty(meta)) {
-                metaView.setText("\u00B7 " + meta);
-                metaView.setVisibility(VISIBLE);
-            } else {
-                metaView.setVisibility(GONE);
+            canvas.save();
+            if (editBtnPressed) {
+                canvas.scale(0.92f, 0.92f, cx, cy);
+            }
+            editBtnBgPaint.setColor(serviceBg);
+            canvas.drawCircle(cx, cy, r, editBtnBgPaint);
+            if (editBtnPressed) {
+                editBtnBgPaint.setColor(0x28FFFFFF);
+                canvas.drawCircle(cx, cy, r, editBtnBgPaint);
             }
 
-            if (onStatusClick != null) {
-                statusPill.setClickable(true);
-                statusPill.setOnClickListener(v -> onStatusClick.run());
-            } else {
-                statusPill.setClickable(false);
-                statusPill.setOnClickListener(null);
+            if (editIcon == null) {
+                Drawable d = getResources().getDrawable(R.drawable.msg_edit);
+                if (d != null) {
+                    editIcon = d.mutate();
+                }
+            }
+            if (editIcon != null) {
+                editIcon.setColorFilter(new PorterDuffColorFilter(serviceText, PorterDuff.Mode.SRC_IN));
+                int iconSize = AndroidUtilities.dp(17);
+                int ix = Math.round(cx - iconSize / 2f);
+                int iy = Math.round(cy - iconSize / 2f);
+                editIcon.setBounds(ix, iy, ix + iconSize, iy + iconSize);
+                editIcon.draw(canvas);
             }
 
-            if (hasAction) {
+            if (editHistoryCount > 1) {
+                String countStr = editHistoryCount > 9 ? "9+" : String.valueOf(editHistoryCount);
                 int accentBg = Theme.getColor(Theme.key_featuredStickers_addButton);
                 if (accentBg == 0) accentBg = 0xFF3390EC;
                 int accentFg = Theme.getColor(Theme.key_featuredStickers_buttonText);
                 if (accentFg == 0) accentFg = 0xFFFFFFFF;
+                badgeBgPaint.setColor(accentBg);
+                badgeTextPaint.setColor(accentFg);
 
-                GradientDrawable btnBg = new GradientDrawable();
-                btnBg.setCornerRadius(AndroidUtilities.dp(11));
-                btnBg.setColor(accentBg);
-                actionBtn.setBackground(btnBg);
-                actionIcon.setColorFilter(new PorterDuffColorFilter(accentFg, PorterDuff.Mode.SRC_IN));
-                actionView.setTextColor(accentFg);
-                actionView.setText(actionLabel);
-                actionBtn.setVisibility(VISIBLE);
-                actionBtn.setClickable(true);
-                actionBtn.setOnClickListener(v -> onActionClick.run());
-            } else {
-                actionBtn.setVisibility(GONE);
-                actionBtn.setClickable(false);
-                actionBtn.setOnClickListener(null);
+                float badgeH = AndroidUtilities.dp(14.5f);
+                float textW = badgeTextPaint.measureText(countStr);
+                float badgeW = Math.max(badgeH, textW + AndroidUtilities.dp(7));
+                float bx = editBtnRect.right - badgeW * 0.45f;
+                float by = editBtnRect.top - badgeH * 0.18f;
+                if (bx + badgeW > getMeasuredWidth() - AndroidUtilities.dp(2)) {
+                    bx = getMeasuredWidth() - AndroidUtilities.dp(2) - badgeW;
+                }
+                if (by < AndroidUtilities.dp(1)) {
+                    by = AndroidUtilities.dp(1);
+                }
+                RectF badgeRect = new RectF(bx, by, bx + badgeW, by + badgeH);
+                canvas.drawRoundRect(badgeRect, badgeH / 2f, badgeH / 2f, badgeBgPaint);
+                Paint.FontMetrics fm = badgeTextPaint.getFontMetrics();
+                float baseline = badgeRect.centerY() - (fm.ascent + fm.descent) / 2f;
+                canvas.drawText(countStr, badgeRect.centerX(), baseline, badgeTextPaint);
             }
+            canvas.restore();
+        }
 
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) row.getLayoutParams();
-            lp.gravity = (isOut ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP;
-            lp.leftMargin = AndroidUtilities.dp(isOut ? 44 : (hasAvatar ? 54 : 12));
-            lp.rightMargin = AndroidUtilities.dp(isOut ? 12 : 16);
-            lp.topMargin = AndroidUtilities.dp(2);
-            lp.bottomMargin = AndroidUtilities.dp(9);
-            row.setLayoutParams(lp);
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (onOpenEditHistory != null && computeEditBtnRect()) {
+                float slop = AndroidUtilities.dp(8);
+                float x = event.getX();
+                float y = event.getY();
+                boolean inside = x >= editBtnRect.left - slop && x <= editBtnRect.right + slop
+                        && y >= editBtnRect.top - slop && y <= editBtnRect.bottom + slop;
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    if (inside) {
+                        editBtnPressed = true;
+                        invalidate();
+                        return true;
+                    }
+                } else if (action == MotionEvent.ACTION_MOVE) {
+                    if (editBtnPressed) {
+                        if (!inside) {
+                            editBtnPressed = false;
+                            invalidate();
+                        }
+                        return true;
+                    }
+                } else if (action == MotionEvent.ACTION_UP) {
+                    if (editBtnPressed) {
+                        editBtnPressed = false;
+                        invalidate();
+                        playSoundEffect(android.view.SoundEffectConstants.CLICK);
+                        Runnable cb = onOpenEditHistory;
+                        if (cb != null) {
+                            cb.run();
+                        }
+                        return true;
+                    }
+                } else if (action == MotionEvent.ACTION_CANCEL) {
+                    if (editBtnPressed) {
+                        editBtnPressed = false;
+                        invalidate();
+                        return true;
+                    }
+                }
+            }
+            return super.onTouchEvent(event);
         }
     }
 
