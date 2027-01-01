@@ -3,6 +3,12 @@ package org.veyra.client.dnstunnel;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.os.Build;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -22,6 +28,7 @@ import org.veyra.client.VeyraLightMode;
 import org.veyra.client.VeyraProxyRouting;
 
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URL;
@@ -47,6 +54,8 @@ public final class VeyraDnsTunnelManager {
     private static final String KEY_LEGACY_ACTIVE_ID = "active_profile_id";
     private static final String KEY_LEGACY_ENABLED = "enabled";
     private static final int PREFERRED_LOCAL_PORT = 10800;
+    private static final long REBIND_DEBOUNCE_MS = 1_500L;
+    private static final long FOREGROUND_REBIND_IDLE_MS = 25_000L;
 
     private static final VeyraDnsTunnelManager INSTANCE = new VeyraDnsTunnelManager();
 
@@ -67,6 +76,9 @@ public final class VeyraDnsTunnelManager {
     private long startGeneration;
     private volatile int lastNetworkType = -1;
     private volatile boolean lastOnline = true;
+    private volatile String lastNetworkFingerprint = "";
+    private long lastRebindAtMs;
+    private long backgroundedAtMs;
 
     private VeyraDnsTunnelManager() {
     }
@@ -102,11 +114,34 @@ public final class VeyraDnsTunnelManager {
         fd.addListener(new ForegroundDetector.Listener() {
             @Override
             public void onBecameForeground() {
-                executor.execute(() -> VeyraDnsBridge.setBackground(false));
+                final long bgDuration;
+                synchronized (VeyraDnsTunnelManager.this) {
+                    bgDuration = backgroundedAtMs > 0
+                            ? Math.max(0L, SystemClock.elapsedRealtime() - backgroundedAtMs)
+                            : 0L;
+                    backgroundedAtMs = 0L;
+                }
+                executor.execute(() -> {
+                    VeyraDnsBridge.setBackground(false);
+                    if (enabled && VeyraDnsBridge.isRunning()) {
+                        VeyraDnsBridge.Stats st = VeyraDnsBridge.getStats();
+                        boolean needRebind = !st.isConnected() || bgDuration >= FOREGROUND_REBIND_IDLE_MS;
+                        if (needRebind && tryClaimRebindSlot()) {
+                            FileLog.d("VeyraDnsTunnel: foreground resume (bgMs=" + bgDuration
+                                    + ", state=" + st.state + ", q=" + st.queriesSent
+                                    + ", r=" + st.responsesRecv + ", rtt=" + st.lastRttMs
+                                    + ", err=" + st.lastError + "), rebinding sockets");
+                            VeyraDnsBridge.rebindNetwork();
+                        }
+                    }
+                });
             }
 
             @Override
             public void onBecameBackground() {
+                synchronized (VeyraDnsTunnelManager.this) {
+                    backgroundedAtMs = SystemClock.elapsedRealtime();
+                }
                 executor.execute(() -> VeyraDnsBridge.setBackground(true));
             }
         });
@@ -213,6 +248,12 @@ public final class VeyraDnsTunnelManager {
                     return;
                 }
                 String json = profile.toNativeConfigJson(PREFERRED_LOCAL_PORT);
+                int resolverCount = profile.resolvers != null ? profile.resolvers.size() : 0;
+                FileLog.d("VeyraDnsTunnel: starting proto=" + profile.protocol
+                        + " transport=" + profile.transport
+                        + " mode=" + profile.resolverMode
+                        + " resolvers=" + resolverCount
+                        + " domain=" + profile.domain);
                 int port = VeyraDnsBridge.start(json);
 
                 synchronized (VeyraDnsTunnelManager.this) {
@@ -232,9 +273,11 @@ public final class VeyraDnsTunnelManager {
                         lastError = reason != null ? reason : "Tunnel startup error";
                         activeLocalPort = 0;
                         enabled = false;
+                        FileLog.e("VeyraDnsTunnel: start failed: " + lastError);
                     } else {
                         activeLocalPort = port;
                         lastError = "";
+                        FileLog.d("VeyraDnsTunnel: bound 127.0.0.1:" + port + " proto=" + profile.protocol);
                     }
                 }
 
@@ -291,6 +334,7 @@ public final class VeyraDnsTunnelManager {
             activeLocalPort = 0;
             enabled = false;
         }
+        FileLog.e("VeyraDnsTunnel: startup error: " + lastError);
         VeyraProxyRouting.syncBrowserProxy();
         VeyraLightMode.onSettingsChanged();
         AndroidUtilities.runOnUIThread(() ->
@@ -314,6 +358,11 @@ public final class VeyraDnsTunnelManager {
         }
         if (needNativeStop) {
             executor.execute(() -> {
+                VeyraDnsBridge.Stats st = VeyraDnsBridge.getStats();
+                FileLog.d("VeyraDnsTunnel: stopping (state=" + st.state
+                        + ", q=" + st.queriesSent + ", r=" + st.responsesRecv
+                        + ", tx=" + st.txBytes + ", rx=" + st.rxBytes
+                        + ", rtt=" + st.lastRttMs + ", err=" + st.lastError + ")");
                 VeyraDnsBridge.stop();
                 VeyraProxyRouting.syncBrowserProxy();
                 VeyraLightMode.onSettingsChanged();
@@ -351,7 +400,16 @@ public final class VeyraDnsTunnelManager {
         int readyPort = INSTANCE.getRunningPortFor(settings);
         if (readyPort > 0) {
             ConnectionsManager.native_checkProxy(
-                    account, "127.0.0.1", readyPort, settings.getUser(), settings.getPassword(), "", delegate);
+                    account, "127.0.0.1", readyPort, settings.getUser(), settings.getPassword(), "", time -> {
+                        if (time == -1) {
+                            VeyraDnsBridge.Stats st = VeyraDnsBridge.getStats();
+                            FileLog.d("VeyraDnsTunnel: active check failed (state=" + st.state
+                                    + ", streams=" + st.activeStreams
+                                    + ", q=" + st.queriesSent + ", r=" + st.responsesRecv
+                                    + ", rtt=" + st.lastRttMs + ", err=" + st.lastError + ")");
+                        }
+                        delegate.run(time);
+                    });
             return;
         }
 
@@ -689,19 +747,80 @@ public final class VeyraDnsTunnelManager {
         return bos.toByteArray();
     }
 
-    /** Called from {@code ConnectionsManager.checkConnection}: rebinds sockets on network switch. */
+    private synchronized boolean tryClaimRebindSlot() {
+        long now = SystemClock.elapsedRealtime();
+        if (lastRebindAtMs > 0 && (now - lastRebindAtMs) < REBIND_DEBOUNCE_MS) {
+            return false;
+        }
+        lastRebindAtMs = now;
+        return true;
+    }
+
+    private static String computeNetworkFingerprint(int networkType) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("t=").append(networkType);
+        Context ctx = ApplicationLoader.applicationContext;
+        if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    Network active = cm.getActiveNetwork();
+                    if (active != null) {
+                        sb.append("|n=").append(active);
+                        LinkProperties lp = cm.getLinkProperties(active);
+                        if (lp != null) {
+                            String iface = lp.getInterfaceName();
+                            if (iface != null) {
+                                sb.append("|if=").append(iface);
+                            }
+                            List<LinkAddress> addrs = lp.getLinkAddresses();
+                            if (addrs != null) {
+                                for (LinkAddress la : addrs) {
+                                    if (la != null && la.getAddress() != null && !la.getAddress().isLinkLocalAddress()) {
+                                        sb.append("|a=").append(la.getAddress().getHostAddress());
+                                    }
+                                }
+                            }
+                            List<InetAddress> dns = lp.getDnsServers();
+                            if (dns != null) {
+                                for (InetAddress d : dns) {
+                                    if (d != null) {
+                                        sb.append("|d=").append(d.getHostAddress());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Called from {@code ConnectionsManager.checkConnection}: rebinds sockets on any network/VPN/IP switch. */
     public static void onNetworkChanged(boolean online, int networkType) {
         try {
+            final String fp = online ? computeNetworkFingerprint(networkType) : "offline";
             boolean shouldRebind;
             synchronized (INSTANCE) {
+                boolean hadBaseline = INSTANCE.lastNetworkType != -1 || !INSTANCE.lastNetworkFingerprint.isEmpty();
                 boolean changed = (!INSTANCE.lastOnline && online)
-                        || (online && INSTANCE.lastNetworkType != -1 && INSTANCE.lastNetworkType != networkType);
+                        || (online && hadBaseline && (INSTANCE.lastNetworkType != networkType
+                        || !Objects.equals(INSTANCE.lastNetworkFingerprint, fp)));
                 INSTANCE.lastOnline = online;
                 INSTANCE.lastNetworkType = networkType;
-                shouldRebind = changed && INSTANCE.enabled;
+                INSTANCE.lastNetworkFingerprint = fp;
+                shouldRebind = changed && INSTANCE.enabled && INSTANCE.tryClaimRebindSlot();
             }
             if (shouldRebind && VeyraDnsBridge.isRunning()) {
-                INSTANCE.executor.execute(VeyraDnsBridge::rebindNetwork);
+                INSTANCE.executor.execute(() -> {
+                    VeyraDnsBridge.Stats st = VeyraDnsBridge.getStats();
+                    FileLog.d("VeyraDnsTunnel: network changed (" + fp
+                            + ", state=" + st.state + ", q=" + st.queriesSent
+                            + ", r=" + st.responsesRecv + ", err=" + st.lastError + "), rebinding sockets");
+                    VeyraDnsBridge.rebindNetwork();
+                });
             }
         } catch (Throwable ignore) {
         }

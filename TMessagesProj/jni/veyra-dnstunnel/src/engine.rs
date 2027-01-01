@@ -8,13 +8,14 @@ use crate::turbotunnel::noise::client_handshake;
 use crate::turbotunnel::noizdns::{spawn_cover_traffic, NoizDnsCodec};
 use crate::turbotunnel::smux::{SmuxConfig, SmuxSession};
 use crate::turbotunnel::vaydns::VayDnsCodec;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::sync::{watch, RwLock};
+
+const LOCAL_TCP_SESSION_WAIT: Duration = Duration::from_secs(9);
 
 enum RebindHandle {
     DnsTransport(Arc<DnsTransport>),
@@ -36,7 +37,7 @@ impl RebindHandle {
 struct ActiveSession {
     shutdown_tx: watch::Sender<bool>,
     rebind: RebindHandle,
-    background: Arc<AtomicBool>,
+    background_tx: watch::Sender<bool>,
     local_port: u16,
 }
 
@@ -97,13 +98,13 @@ impl TunnelEngine {
         let smux_cfg = match config.protocol {
             Protocol::Vaydns => SmuxConfig {
                 keepalive_interval: Duration::from_millis(config.vaydns_keepalive_ms.max(2000)),
-                keepalive_timeout: Duration::from_millis(config.vaydns_idle_timeout_ms.max(10_000)),
+                keepalive_timeout: Duration::from_millis(config.vaydns_idle_timeout_ms.max(45_000)),
             },
             _ => SmuxConfig::default(),
         };
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let background = Arc::new(AtomicBool::new(false));
+        let (background_tx, background_rx) = watch::channel(false);
         let metrics = self.metrics.clone();
 
         let (listener, local_port, transport) = self.rt.block_on(async {
@@ -138,17 +139,26 @@ impl TunnelEngine {
         let maint_notify = session_notify.clone();
         let maint_transport = transport.clone();
         let maint_metrics = self.metrics.clone();
-        let maint_bg = background.clone();
+        let maint_bg = background_rx;
         let maint_cfg = config.clone();
         let mut maint_shutdown = shutdown_rx.clone();
 
         self.rt.spawn(async move {
             let mut retry_delay = Duration::from_millis(250);
             let mut pending_codec = Some(initial_codec);
+            let mut attempt: u32 = 0;
             loop {
                 if *maint_shutdown.borrow() {
                     break;
                 }
+                if attempt > 0 {
+                    // Rebind sockets & drain stale DNS packets before re-handshaking so a dead
+                    // NAT mapping or interface change never blackholes subsequent retries.
+                    maint_transport.trigger_rebind();
+                    maint_transport.drain_incoming().await;
+                }
+                attempt = attempt.saturating_add(1);
+
                 let codec = match pending_codec.take() {
                     Some(c) => c,
                     None => match Self::build_turbotunnel_codec(&maint_cfg) {
@@ -301,7 +311,7 @@ impl TunnelEngine {
             *guard = Some(ActiveSession {
                 shutdown_tx,
                 rebind: RebindHandle::DnsTransport(transport),
-                background,
+                background_tx,
                 local_port,
             });
         }
@@ -315,7 +325,7 @@ impl TunnelEngine {
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (rebind_tx, rebind_rx) = watch::channel(0u64);
-        let background = Arc::new(AtomicBool::new(false));
+        let (background_tx, background_rx) = watch::channel(false);
 
         let (listener, local_port) = self.rt.block_on(async {
             let listener = bind_local_tcp(&config.listen_host, config.listen_port).await?;
@@ -335,7 +345,7 @@ impl TunnelEngine {
         let maint_session = shared_session.clone();
         let maint_notify = session_notify.clone();
         let maint_metrics = self.metrics.clone();
-        let maint_bg = background.clone();
+        let maint_bg = background_rx;
         let maint_cfg = config.clone();
         let maint_rebind = rebind_rx;
         let mut maint_shutdown = shutdown_rx.clone();
@@ -451,7 +461,7 @@ impl TunnelEngine {
             *guard = Some(ActiveSession {
                 shutdown_tx,
                 rebind: RebindHandle::Watch(rebind_tx),
-                background,
+                background_tx,
                 local_port,
             });
         }
@@ -489,7 +499,7 @@ impl TunnelEngine {
     pub fn set_background(&self, is_bg: bool) {
         if let Ok(guard) = self.active.lock() {
             if let Some(s) = guard.as_ref() {
-                s.background.store(is_bg, Ordering::Relaxed);
+                let _ = s.background_tx.send(is_bg);
             }
         }
     }
@@ -552,9 +562,10 @@ async fn handle_local_tcp(
     metrics: Arc<TunnelMetrics>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    // Wait up to 15s for the tunnel handshake to complete if still connecting.
+    // Wait up to LOCAL_TCP_SESSION_WAIT (9s, below tgnet's 12s connect_timeout) for a live session.
+    let wait_deadline = Instant::now() + LOCAL_TCP_SESSION_WAIT;
     let session = loop {
-        if *shutdown.borrow() {
+        if *shutdown.borrow() || metrics.state() == TunnelState::Error {
             return;
         }
         if let Some(s) = session_lock.read().await.clone() {
@@ -562,10 +573,14 @@ async fn handle_local_tcp(
                 break s;
             }
         }
+        let now = Instant::now();
+        if now >= wait_deadline {
+            return;
+        }
         let notified = notify.notified();
         tokio::select! {
             _ = shutdown.changed() => return,
-            res = tokio::time::timeout(Duration::from_secs(15), notified) => {
+            res = tokio::time::timeout(wait_deadline - now, notified) => {
                 if res.is_err() {
                     return;
                 }
@@ -657,8 +672,9 @@ async fn handle_local_tcp_slipstream(
     metrics: Arc<TunnelMetrics>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let wait_deadline = Instant::now() + LOCAL_TCP_SESSION_WAIT;
     let session = loop {
-        if *shutdown.borrow() {
+        if *shutdown.borrow() || metrics.state() == TunnelState::Error {
             return;
         }
         if let Some(s) = session_lock.read().await.clone() {
@@ -666,10 +682,14 @@ async fn handle_local_tcp_slipstream(
                 break s;
             }
         }
+        let now = Instant::now();
+        if now >= wait_deadline {
+            return;
+        }
         let notified = notify.notified();
         tokio::select! {
             _ = shutdown.changed() => return,
-            res = tokio::time::timeout(Duration::from_secs(15), notified) => {
+            res = tokio::time::timeout(wait_deadline - now, notified) => {
                 if res.is_err() {
                     return;
                 }
@@ -687,13 +707,18 @@ async fn handle_local_tcp_slipstream(
 
     let m_up = metrics.clone();
     let mut stop_up = shutdown.clone();
-    let upload = tokio::spawn(async move {
+    let mut upload = tokio::spawn(async move {
         let mut buf = vec![0u8; 16_384];
+        let mut tcp_err = false;
         loop {
             let n = tokio::select! {
                 _ = stop_up.changed() => break,
                 res = tcp_r.read(&mut buf) => match res {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break,
+                    Err(_) => {
+                        tcp_err = true;
+                        break;
+                    }
                     Ok(n) => n,
                 }
             };
@@ -703,11 +728,13 @@ async fn handle_local_tcp_slipstream(
             m_up.add_tx(n as u64);
         }
         qw.close().await;
+        tcp_err
     });
 
     let m_down = metrics.clone();
-    let download = tokio::spawn(async move {
+    let mut download = tokio::spawn(async move {
         let mut buf = vec![0u8; 16_384];
+        let mut tcp_err = false;
         loop {
             let n = tokio::select! {
                 _ = shutdown.changed() => break,
@@ -717,14 +744,33 @@ async fn handle_local_tcp_slipstream(
                 }
             };
             if tcp_w.write_all(&buf[..n]).await.is_err() {
+                tcp_err = true;
                 break;
             }
             m_down.add_rx(n as u64);
         }
         let _ = tcp_w.shutdown().await;
+        tcp_err
     });
 
-    let _ = tokio::join!(upload, download);
+    tokio::select! {
+        up_res = &mut upload => {
+            let tcp_err = up_res.unwrap_or(true);
+            if tcp_err {
+                download.abort();
+            } else if tokio::time::timeout(Duration::from_secs(5), &mut download).await.is_err() {
+                download.abort();
+            }
+        }
+        down_res = &mut download => {
+            let tcp_err = down_res.unwrap_or(true);
+            if tcp_err {
+                upload.abort();
+            } else if tokio::time::timeout(Duration::from_secs(5), &mut upload).await.is_err() {
+                upload.abort();
+            }
+        }
+    }
     metrics.dec_streams();
 }
 

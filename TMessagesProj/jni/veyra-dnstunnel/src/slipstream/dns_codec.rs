@@ -98,6 +98,7 @@ pub fn encode_slipstream_query(
     quic_packet: &[u8],
     domain: &DnsName,
     edns0_size: u16,
+    rd: bool,
 ) -> Result<Vec<u8>, String> {
     if quic_packet.is_empty() {
         return Err("Empty QUIC packet cannot be encoded into DNS query".to_string());
@@ -111,7 +112,7 @@ pub fn encode_slipstream_query(
     } else {
         SLIPSTREAM_DEFAULT_EDNS0
     };
-    let msg = DnsMessage::new_query(id, qname, RR_TXT, udp_size, true);
+    let msg = DnsMessage::new_query(id, qname, RR_TXT, udp_size, rd);
     Ok(msg.encode())
 }
 
@@ -125,10 +126,8 @@ pub fn decode_slipstream_response(packet: &[u8]) -> Option<Vec<u8>> {
     if msg.header.rcode() != RCODE_NOERROR {
         return None;
     }
-    if msg.answers.len() != 1 || msg.answers[0].rtype != RR_TXT {
-        return None;
-    }
-    let payload = decode_rdata_txt(&msg.answers[0].rdata).ok()?;
+    let txt_ans = msg.answers.iter().find(|a| a.rtype == RR_TXT)?;
+    let payload = decode_rdata_txt(&txt_ans.rdata).ok()?;
     if payload.is_empty() {
         None
     } else {
@@ -219,7 +218,7 @@ mod tests {
     fn query_and_response_roundtrip_with_inline_dots() {
         let domain = DnsName::parse("s.example.com").unwrap();
         let quic_pkt: Vec<u8> = (0u8..141u8).collect();
-        let wire_q = encode_slipstream_query(0xBEEF, &quic_pkt, &domain, 1232).unwrap();
+        let wire_q = encode_slipstream_query(0xBEEF, &quic_pkt, &domain, 1232, true).unwrap();
 
         let parsed_msg = DnsMessage::decode(&wire_q).unwrap();
         assert_eq!(parsed_msg.questions[0].qtype, RR_TXT);

@@ -36,22 +36,28 @@ pub struct KcpConfig {
 
 impl KcpConfig {
     pub fn dnstt_default(conv: u32, mtu: usize) -> Self {
+        // Tuned for high-latency, lossy, multi-resolver DNS paths (matching upstream dnstt):
+        // - nodelay=false + resend=0 prevents fast-retransmit storms caused by normal out-of-order
+        //   replies across multiple DNS resolvers and uses smooth 2x RTO backoff.
+        // - interval_ms=50 coalesces small smux frames into full-MSS segments while staying responsive.
+        // - no_congestion=true avoids collapsing throughput on single DNS packet drops.
         Self {
             conv,
             mtu: mtu.clamp(64, 1400),
-            nodelay: true,
-            interval_ms: 40,
-            resend: 2,
+            nodelay: false,
+            interval_ms: 50,
+            resend: 0,
             no_congestion: true,
-            snd_wnd: 32,
+            snd_wnd: 64,
             rcv_wnd: 128,
-            min_rto_ms: 150,
-            stall_timeout_ms: 25_000,
+            min_rto_ms: 250,
+            stall_timeout_ms: 60_000,
         }
     }
 }
 
 const MAX_PENDING_TO_APP: usize = 256 * 1024;
+const PKT_TX_LOW_WATERMARK: usize = 64;
 
 fn send_chunked_kcp<W: Write>(kcp: &mut Kcp<W>, data: &[u8]) -> Result<(), kcp::Error> {
     // kcp 0.5 rejects any single send() needing >= KCP_WND_RCV (128) segments with UserBufTooBig
@@ -86,13 +92,16 @@ pub fn spawn_kcp_stream(
     mut pkt_rx: mpsc::Receiver<Vec<u8>>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<DuplexStream, String> {
+    let pkt_tx_check = pkt_tx.clone();
     let mut kcp = Kcp::new_stream(cfg.conv, ChannelOutput { tx: pkt_tx });
     kcp.set_mtu(cfg.mtu)
         .map_err(|e| format!("KCP set_mtu({}) failed: {e}", cfg.mtu))?;
     kcp.set_wndsize(cfg.snd_wnd, cfg.rcv_wnd);
     kcp.set_nodelay(cfg.nodelay, cfg.interval_ms, cfg.resend, cfg.no_congestion);
     kcp.set_rx_minrto(cfg.min_rto_ms.max(30));
-    kcp.set_maximum_resend_times(20);
+    // High resend budget prevents premature dead_link teardown during transient DNS/cellular hiccups;
+    // truly dead sessions are caught cleanly by stall_timeout and smux keepalive.
+    kcp.set_maximum_resend_times(60);
 
     let mss = kcp.mss().max(1);
     let app_buf_size = mss.saturating_mul(32).clamp(256, 8192);
@@ -115,7 +124,8 @@ pub fn spawn_kcp_stream(
         let mut unacked_since: Option<Instant> = None;
 
         loop {
-            let can_accept_app = kcp.wait_snd() < (cfg.snd_wnd as usize) * 2;
+            let can_accept_app = kcp.wait_snd() < (cfg.snd_wnd as usize) * 2
+                && pkt_tx_check.capacity() > PKT_TX_LOW_WATERMARK;
             let has_pending_to_app = pending_pos < pending_to_app.len();
 
             tokio::select! {
@@ -168,7 +178,11 @@ pub fn spawn_kcp_stream(
                             }
                             let t = start.elapsed().as_millis() as u32;
                             let _ = kcp.update(t);
-                            let _ = kcp.flush();
+                            // Flush immediately on light/interactive writes (e.g. handshake, RPC)
+                            // while allowing KCP stream-mode coalescing on sustained bulk traffic.
+                            if kcp.wait_snd() <= 4 {
+                                let _ = kcp.flush();
+                            }
                         }
                     }
                 }
@@ -309,6 +323,78 @@ mod tests {
             .expect("KCP failed to close stalled session promptly")
             .unwrap();
         assert_eq!(res, 0);
+        let _ = stop_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn kcp_out_of_order_multi_resolver_stability() {
+        let (c_to_s_tx, mut c_to_s_rx) = mpsc::channel::<Vec<u8>>(1024);
+        let (s_in_tx, s_in_rx) = mpsc::channel::<Vec<u8>>(1024);
+        let (s_to_c_tx, mut s_to_c_rx) = mpsc::channel::<Vec<u8>>(1024);
+        let (c_in_tx, c_in_rx) = mpsc::channel::<Vec<u8>>(1024);
+        let (stop_tx, stop_rx) = watch::channel(false);
+
+        // Simulate multi-resolver reordering: reverse every batch of 4 packets and drop 1 in 25.
+        tokio::spawn(async move {
+            let mut batch: Vec<Vec<u8>> = Vec::with_capacity(4);
+            let mut count = 0usize;
+            while let Some(pkt) = c_to_s_rx.recv().await {
+                count += 1;
+                if count % 25 == 0 {
+                    continue; // 4% packet loss
+                }
+                batch.push(pkt);
+                if batch.len() >= 4 || c_to_s_rx.is_empty() {
+                    while let Some(p) = batch.pop() {
+                        if s_in_tx.send(p).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some(pkt) = s_to_c_rx.recv().await {
+                if c_in_tx.send(pkt).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let conv = 0xCAFEBABE;
+        let mut c = spawn_kcp_stream(
+            KcpConfig::dnstt_default(conv, 120),
+            c_to_s_tx,
+            c_in_rx,
+            stop_rx.clone(),
+        )
+        .unwrap();
+        let mut s = spawn_kcp_stream(
+            KcpConfig::dnstt_default(conv, 120),
+            s_to_c_tx,
+            s_in_rx,
+            stop_rx,
+        )
+        .unwrap();
+
+        let payload: Vec<u8> = (0..16_384).map(|i| ((i * 17) % 251) as u8).collect();
+        let writer = tokio::spawn({
+            let payload = payload.clone();
+            async move {
+                c.write_all(&payload).await.unwrap();
+                c.flush().await.unwrap();
+                c
+            }
+        });
+
+        let mut got = vec![0u8; payload.len()];
+        tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut got))
+            .await
+            .expect("KCP stalled under out-of-order + packet loss")
+            .unwrap();
+        assert_eq!(got, payload);
+
+        let _c = writer.await.unwrap();
         let _ = stop_tx.send(true);
     }
 }

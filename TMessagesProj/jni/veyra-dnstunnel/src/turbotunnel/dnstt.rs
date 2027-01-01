@@ -5,7 +5,6 @@ use crate::dns::wire::{
     RR_TXT,
 };
 use rand::RngCore;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -195,11 +194,11 @@ pub fn spawn_dns_packet_loop(
     transport: Arc<DnsTransport>,
     codec: Arc<dyn DnsPacketCodec>,
     config: &TunnelConfig,
-    background: Arc<AtomicBool>,
+    mut background_rx: watch::Receiver<bool>,
     shutdown: watch::Receiver<bool>,
 ) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
-    let (kcp_out_tx, mut kcp_out_rx) = mpsc::channel::<Vec<u8>>(256);
-    let (kcp_in_tx, kcp_in_rx) = mpsc::channel::<Vec<u8>>(256);
+    let (kcp_out_tx, mut kcp_out_rx) = mpsc::channel::<Vec<u8>>(1024);
+    let (kcp_in_tx, kcp_in_rx) = mpsc::channel::<Vec<u8>>(512);
 
     let poll_limit = config.poll_limit.clamp(1, 32);
     let (poll_tx, mut poll_rx) = mpsc::channel::<()>(poll_limit);
@@ -246,15 +245,16 @@ pub fn spawn_dns_packet_loop(
 
     tokio::spawn(async move {
         let mut poll_delay = init_delay;
-        let mut burst_remaining: u8 = 0;
+        let mut burst_remaining: u8 = 3;
         // Soft micro-burst pacing: allow 8 immediate queries, then space sustained bursts by 2ms
         // so resolver/NAT UDP queues don't drop packets during multi-connection surges.
         let mut burst_tokens: u32 = 8;
         let mut last_send_at = std::time::Instant::now();
 
         loop {
-            let effective_max = if background.load(Ordering::Relaxed) {
-                max_delay.max(Duration::from_secs(6))
+            let is_bg = *background_rx.borrow();
+            let effective_max = if is_bg {
+                max_delay.max(Duration::from_secs(4))
             } else {
                 max_delay
             };
@@ -273,6 +273,16 @@ pub fn spawn_dns_packet_loop(
                         _ = shutdown_s.changed() => {
                             if *shutdown_s.borrow() { break; }
                             continue;
+                        }
+                        Ok(()) = background_rx.changed() => {
+                            // Immediately wake up and poll when returning from background to foreground.
+                            if !*background_rx.borrow() {
+                                poll_delay = init_delay;
+                                burst_remaining = 3;
+                                Vec::new()
+                            } else {
+                                continue;
+                            }
                         }
                         maybe_data = kcp_out_rx.recv() => {
                             match maybe_data {
@@ -301,16 +311,19 @@ pub fn spawn_dns_packet_loop(
                             + apply_jitter(Duration::from_millis(80), true);
                         burst_remaining -= 1;
                     } else {
-                        poll_delay = Duration::from_secs(2)
-                            + apply_jitter(Duration::from_secs(3), true);
-                        burst_remaining = 2 + (rand::random::<u8>() % 4);
+                        let slow_pause = Duration::from_millis(1500)
+                            + apply_jitter(Duration::from_millis(1500), true);
+                        poll_delay = slow_pause.min(effective_max.max(Duration::from_secs(3)));
+                        burst_remaining = 2 + (rand::random::<u8>() % 3);
                     }
                 } else {
                     poll_delay = (poll_delay * 2).min(effective_max);
                 }
             } else {
                 poll_delay = init_delay;
-                burst_remaining = 0;
+                // Keep rapid follow-up polls armed right after active traffic so server responses
+                // aren't delayed by a multi-second NoizDNS slow-poll window.
+                burst_remaining = 3;
             }
 
             if let Some(delay) = codec.pre_send_delay() {

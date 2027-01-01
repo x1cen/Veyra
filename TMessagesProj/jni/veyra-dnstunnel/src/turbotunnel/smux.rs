@@ -18,8 +18,8 @@ const MAX_FRAME_SIZE: usize = 32_768;
 const DEFAULT_STREAM_WINDOW: u32 = 1_048_576; // 1 MiB (matches dnstt)
 const MAX_STREAM_RECV_BYTES: usize = (DEFAULT_STREAM_WINDOW as usize) * 2;
 const INITIAL_PEER_WINDOW: u32 = 262_144; // 256 KiB (matches xtaci/smux)
-const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(8);
-const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(35);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone)]
 struct Frame {
@@ -329,7 +329,8 @@ impl SmuxSession {
         let ka_interval = cfg.keepalive_interval.max(Duration::from_secs(2));
         let ka_timeout = cfg.keepalive_timeout.max(ka_interval * 2);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(ka_interval);
+            let mut interval =
+                tokio::time::interval_at(tokio::time::Instant::now() + ka_interval, ka_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
@@ -552,11 +553,14 @@ impl SmuxSession {
         let mut upd = [0u8; 8];
         upd[0..4].copy_from_slice(&0u32.to_le_bytes());
         upd[4..8].copy_from_slice(&DEFAULT_STREAM_WINDOW.to_le_bytes());
-        let _ = self.ctrl_tx.try_send(Frame {
-            cmd: CMD_UPD,
-            sid,
-            data: upd.to_vec(),
-        });
+        let _ = self
+            .ctrl_tx
+            .send(Frame {
+                cmd: CMD_UPD,
+                sid,
+                data: upd.to_vec(),
+            })
+            .await;
 
         Ok(SmuxStream {
             sid,
