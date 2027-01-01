@@ -73,6 +73,9 @@ public final class VeyraMemberPicker {
 
     // logPeople: ids in the log -> {events}; logNames: their saved names (for people Telegram doesn't know).
     public static void show(BaseFragment fragment, long chatId, Set<Long> selected, Map<Long, int[]> logPeople, Map<Long, String> logNames, Callback callback) {
+        if (fragment == null || fragment.getParentActivity() == null) {
+            return;
+        }
         int account = fragment.getCurrentAccount();
         MessagesController mc = MessagesController.getInstance(account);
         TLGen_Chat chat = chatId != 0 ? mc.getChat(chatId) : null;
@@ -84,7 +87,9 @@ public final class VeyraMemberPicker {
                     : "Telegram can't list this group's members. Enter the user ID of the person to show; separate several with commas.", selected, callback);
             return;
         }
-        new Sheet(fragment, chat, full, chatId != 0 && !hidden && !gone, hidden, selected, logPeople, logNames, callback).show();
+        Sheet sheet = new Sheet(fragment, chat, full, chatId != 0 && !hidden && !gone, hidden, selected, logPeople, logNames, callback);
+        fragment.showDialog(sheet);
+        sheet.startLoading();
     }
 
     // A Telegram dialog with a number field: one or more user ids.
@@ -143,6 +148,7 @@ public final class VeyraMemberPicker {
     private static final class Sheet extends BottomSheet {
         private final BaseFragment fragment;
         private final TLGen_Chat chat;
+        private final TLGen_ChatFull full;
         private final boolean canQuery;
         private final LinkedHashSet<Long> picked = new LinkedHashSet<>();
         private final LinkedHashMap<Long, Person> people = new LinkedHashMap<>();
@@ -160,6 +166,7 @@ public final class VeyraMemberPicker {
             super(fragment.getParentActivity(), true, fragment.getResourceProvider());
             this.fragment = fragment;
             this.chat = chat;
+            this.full = full;
             this.canQuery = canQuery;
             this.callback = callback;
             if (selected != null) {
@@ -167,9 +174,10 @@ public final class VeyraMemberPicker {
             }
             fixNavigationBar();
             // Full height, and only the close button, back or a tap above it closes it: a drag in the list
-            // scrolls the list instead of pulling the sheet down.
+            // scrolls the list instead of pulling the sheet down. Set the protected field directly because
+            // BottomSheet.setAllowNestedScroll(false) touches containerView, which is null until onCreate().
             setCanDismissWithSwipe(false);
-            setAllowNestedScroll(false);
+            allowNestedScroll = false;
             Context context = getContext();
             int account = fragment.getCurrentAccount();
             MessagesController mc = MessagesController.getInstance(account);
@@ -188,7 +196,9 @@ public final class VeyraMemberPicker {
             }
             if (full != null && full.participants != null && full.participants.participants != null) {
                 for (TLRPC.ChatParticipant cp : full.participants.participants) {
-                    person(mc, cp.user_id, null);
+                    if (cp != null && cp.user_id > 0) {
+                        person(mc, cp.user_id, null);
+                    }
                 }
             }
 
@@ -350,7 +360,7 @@ public final class VeyraMemberPicker {
 
                 @Override
                 public void afterTextChanged(Editable s) {
-                    query = s.toString().trim().toLowerCase();
+                    query = s != null ? s.toString().trim().toLowerCase() : "";
                     filter();
                     searchServer();
                 }
@@ -358,12 +368,27 @@ public final class VeyraMemberPicker {
 
             setCustomView(layout);
             filter();
-            updateButton();
-            if (canQuery && ChatObject.isChannel(chat)) {
-                loadMembers(null);
-            } else if (canQuery && full == null) {
-                mc.loadFullChat(chat.id, 0, true);
+            updateButton(false);
+        }
+
+        void startLoading() {
+            if (!canQuery || chat == null) {
+                return;
             }
+            if (ChatObject.isChannel(chat)) {
+                loadMembers(null);
+            } else if (full == null) {
+                MessagesController.getInstance(fragment.getCurrentAccount()).loadFullChat(chat.id, 0, true);
+            }
+        }
+
+        @Override
+        public void dismiss() {
+            if (searchRunnable != null) {
+                AndroidUtilities.cancelRunOnUIThread(searchRunnable);
+                searchRunnable = null;
+            }
+            super.dismiss();
         }
 
         private Person person(MessagesController mc, long id, String savedName) {
@@ -402,22 +427,34 @@ public final class VeyraMemberPicker {
             req.limit = 200;
             final int requestId = ++searchRequest;
             ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
-                if (!(response instanceof TLGen_channels_ChannelParticipants_channelParticipants) || !isShowing()) {
+                if (!(response instanceof TLGen_channels_ChannelParticipants_channelParticipants) || !isShowing() || fragment.getParentActivity() == null) {
                     return;
                 }
                 TLGen_channels_ChannelParticipants_channelParticipants res = (TLGen_channels_ChannelParticipants_channelParticipants) response;
                 MessagesController mc = MessagesController.getInstance(account);
-                mc.putUsers(res.users, false);
-                mc.putChats(res.chats, false);
-                for (TLRPC.ChannelParticipant participant : res.participants) {
-                    long id = MessageObject.getPeerId(participant.peer);
-                    if (id > 0) {
-                        person(mc, id, null);
+                if (res.users != null) {
+                    mc.putUsers(res.users, false);
+                }
+                if (res.chats != null) {
+                    mc.putChats(res.chats, false);
+                }
+                if (res.participants != null) {
+                    for (TLRPC.ChannelParticipant participant : res.participants) {
+                        if (participant == null) {
+                            continue;
+                        }
+                        long id = MessageObject.getPeerId(participant.peer);
+                        if (id <= 0) {
+                            id = participant.user_id;
+                        }
+                        if (id > 0) {
+                            person(mc, id, null);
+                        }
                     }
                 }
                 if (q == null || requestId == searchRequest) {
                     filter();
-                    updateButton();
+                    updateButton(true);
                 }
             }));
         }
@@ -455,10 +492,16 @@ public final class VeyraMemberPicker {
         }
 
         private void updateButton() {
+            updateButton(true);
+        }
+
+        private void updateButton(boolean animated) {
             int n = picked.size();
-            button.setText(n == 0 ? "Show Everyone" : n == 1 ? "Show 1 Person" : "Show " + n + " People", true);
+            button.setText(n == 0 ? "Show Everyone" : n == 1 ? "Show 1 Person" : "Show " + n + " People", animated);
             int members = people.size();
-            subtitle.setText(n > 0 ? n + " selected" : members == 0 ? "Loading members…" : members == 1 ? "1 person" : members + " people");
+            subtitle.setText(n > 0 ? n + " selected"
+                    : members == 0 ? (canQuery ? "Loading members…" : "No people yet")
+                    : members == 1 ? "1 person" : members + " people");
         }
 
         private final class Adapter extends RecyclerListView.SelectionAdapter {
