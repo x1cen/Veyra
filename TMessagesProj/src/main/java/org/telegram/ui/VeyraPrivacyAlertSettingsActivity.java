@@ -63,7 +63,7 @@ public class VeyraPrivacyAlertSettingsActivity extends VeyraSettingsBaseActivity
                 false,
                 () -> presentFragment(new VeyraPrivacyAlertsActivity())
         ));
-        r.add(VeyraSettingsRow.info("Tap the alert bell next to the three-dot menu on the main chat screen to view alerts, or long-press it to open these settings."));
+        r.add(VeyraSettingsRow.info("Open the three-dot menu on the main chat screen and tap Security Alerts to view alerts. A red dot appears on the three-dot button whenever an unread alert needs your attention."));
 
         // Section 2: Detection Categories
         r.add(VeyraSettingsRow.header("What to Detect"));

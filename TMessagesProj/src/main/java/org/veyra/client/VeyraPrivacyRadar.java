@@ -9,10 +9,12 @@ import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
-import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -28,6 +30,7 @@ import org.telegram.messenger.ContactsController;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.DispatchQueue;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
@@ -42,7 +45,10 @@ import org.telegram.tlgen.TLGen_Update_updateEditMessage;
 import org.telegram.tlgen.TLGen_User;
 import org.telegram.tlgen.TLGen_Username;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
+import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.LayoutHelper;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -61,9 +67,8 @@ import java.util.function.Consumer;
  * detect exposures of the user's phone number, numeric Telegram user ID, username/mentions,
  * messages forwarded without consent, account login/phishing risks, and custom watched identifiers.
  *
- * By default the top-bar Alert icon in {@link org.telegram.ui.DialogsActivity} stays completely
- * hidden until an unreviewed alert is detected; reviewing, dismissing, or ignoring alerts hides
- * it again automatically.
+ * Alerts are accessed from the main 3-dot overflow menu in {@link org.telegram.ui.DialogsActivity};
+ * whenever unread alerts exist, a circular indicator dot appears on the 3-dot ActionBar icon.
  */
 public final class VeyraPrivacyRadar {
 
@@ -1179,61 +1184,130 @@ public final class VeyraPrivacyRadar {
     }
 
     // -------------------------------------------------------------------------
-    // ActionBar Alert Icon Drawable (for DialogsActivity)
+    // ActionBar 3-Dot Unread Indicator & Overflow Menu Entry (DialogsActivity)
     // -------------------------------------------------------------------------
 
-    public static Drawable createAlertDrawable(Context context, int account) {
-        return new AlertBadgeDrawable(context, getUnreadCount(account), hasUnreadHighRisk(account));
+    public static Drawable createOptionsDotDrawable(Context context, int account) {
+        return new OptionsDotDrawable(context, getUnreadCount(account) > 0);
     }
 
-    public static void updateAlertMenuItem(ActionBarMenuItem item, int account) {
+    public static void updateOptionsMenuItem(ActionBarMenuItem item, int account) {
         if (item == null || item.getIconView() == null) {
             return;
         }
         Drawable d = item.getIconView().getDrawable();
-        if (d instanceof AlertBadgeDrawable) {
-            ((AlertBadgeDrawable) d).update(getUnreadCount(account), hasUnreadHighRisk(account));
+        if (!(d instanceof OptionsDotDrawable)) {
+            return;
+        }
+        int unread = getUnreadCount(account);
+        ((OptionsDotDrawable) d).update(unread > 0);
+        String baseDesc = LocaleController.getString(R.string.AccDescrMoreOptions);
+        item.setContentDescription(unread > 0
+                ? baseDesc + ", " + unread + (unread == 1 ? " unread security alert" : " unread security alerts")
+                : baseDesc);
+    }
+
+    public static void addAlertsMenuOption(
+            ItemOptions io,
+            int account,
+            Runnable onOpen,
+            @Nullable Runnable onOpenSettings
+    ) {
+        if (io == null) {
+            return;
+        }
+        int unread = getUnreadCount(account);
+        boolean highRisk = hasUnreadHighRisk(account);
+        io.add(R.drawable.msg_notifications, "Security Alerts", onOpen);
+        ActionBarMenuSubItem sub = io.getLast();
+        if (sub == null) {
+            return;
+        }
+        if (onOpenSettings != null) {
+            sub.setOnLongClickListener(v -> {
+                io.dismiss();
+                onOpenSettings.run();
+                return true;
+            });
+        }
+        if (unread <= 0) {
+            return;
+        }
+
+        int badgeBg = highRisk
+                ? Theme.getColor(Theme.key_text_RedBold)
+                : Theme.getColor(Theme.key_chats_unreadCounter);
+        if (badgeBg == 0) {
+            badgeBg = highRisk ? 0xFFE53935 : 0xFF3390EC;
+        }
+        int badgeText = highRisk
+                ? 0xFFFFFFFF
+                : Theme.getColor(Theme.key_chats_unreadCounterText);
+        if (badgeText == 0) {
+            badgeText = 0xFFFFFFFF;
+        }
+        sub.setIconColor(badgeBg);
+
+        TextView badge = new TextView(sub.getContext());
+        badge.setText(unread > 99 ? "99+" : String.valueOf(unread));
+        badge.setTypeface(AndroidUtilities.bold());
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        badge.setTextColor(badgeText);
+        badge.setGravity(Gravity.CENTER);
+        badge.setSingleLine(true);
+        badge.setMinWidth(AndroidUtilities.dp(20));
+        badge.setPadding(AndroidUtilities.dp(6), 0, AndroidUtilities.dp(6), 0);
+        badge.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(10), badgeBg));
+        sub.addView(badge, LayoutHelper.createFrame(
+                LayoutHelper.WRAP_CONTENT,
+                20,
+                Gravity.CENTER_VERTICAL | (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT)
+        ));
+
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sub.getTextView().getLayoutParams();
+        if (lp != null) {
+            int extra = AndroidUtilities.dp(unread > 9 ? 44 : 34);
+            if (LocaleController.isRTL) {
+                lp.leftMargin = Math.max(lp.leftMargin, extra);
+            } else {
+                lp.rightMargin = Math.max(lp.rightMargin, extra);
+            }
+            sub.getTextView().setLayoutParams(lp);
         }
     }
 
-    private static final class AlertBadgeDrawable extends Drawable {
+    private static final class OptionsDotDrawable extends Drawable {
         private final Drawable baseIcon;
-        private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint cutoutPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF badgeRect = new RectF();
-        private final RectF cutoutRect = new RectF();
-        private int count;
-        private boolean highRisk;
+        private boolean hasUnread;
         private int currentAlpha = 255;
 
-        AlertBadgeDrawable(Context context, int count, boolean highRisk) {
-            Drawable src = ContextCompat.getDrawable(context, R.drawable.msg_notifications);
+        OptionsDotDrawable(Context context, boolean hasUnread) {
+            Drawable src = ContextCompat.getDrawable(context, R.drawable.ic_ab_other);
             this.baseIcon = src != null ? src.mutate() : null;
             this.cutoutPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
-            this.textPaint.setTextAlign(Paint.Align.CENTER);
-            this.textPaint.setTypeface(AndroidUtilities.bold());
-            this.textPaint.setTextSize(AndroidUtilities.dp(9));
-            update(count, highRisk);
+            update(hasUnread);
         }
 
-        void update(int count, boolean highRisk) {
-            if (this.count == count && this.highRisk == highRisk) {
+        void update(boolean hasUnread) {
+            if (this.hasUnread == hasUnread) {
                 return;
             }
-            this.count = count;
-            this.highRisk = highRisk;
+            this.hasUnread = hasUnread;
             invalidateSelf();
         }
 
         @Override
         public int getIntrinsicWidth() {
-            return AndroidUtilities.dp(28);
+            int base = baseIcon != null ? baseIcon.getIntrinsicWidth() : 0;
+            return Math.max(base, AndroidUtilities.dp(28));
         }
 
         @Override
         public int getIntrinsicHeight() {
-            return AndroidUtilities.dp(28);
+            int base = baseIcon != null ? baseIcon.getIntrinsicHeight() : 0;
+            return Math.max(base, AndroidUtilities.dp(28));
         }
 
         @Override
@@ -1247,64 +1321,37 @@ public final class VeyraPrivacyRadar {
                 baseIcon.setBounds(cx - iconW / 2, cy - iconH / 2, cx + iconW / 2, cy + iconH / 2);
             }
 
-            if (count <= 0) {
+            if (!hasUnread) {
                 if (baseIcon != null) {
                     baseIcon.draw(canvas);
                 }
                 return;
             }
 
-            String label = count > 9 ? "9+" : String.valueOf(count);
-            float badgeH = AndroidUtilities.dp(13);
-            float textW = textPaint.measureText(label);
-            float badgeW = Math.max(badgeH, textW + AndroidUtilities.dp(6));
-            float right = bounds.right - AndroidUtilities.dp(0.5f);
-            float top = bounds.top + AndroidUtilities.dp(0.5f);
-            badgeRect.set(right - badgeW, top, right, top + badgeH);
-            float cutoutPad = AndroidUtilities.dp(1.5f);
-            cutoutRect.set(
-                    badgeRect.left - cutoutPad,
-                    badgeRect.top - cutoutPad,
-                    badgeRect.right + cutoutPad,
-                    badgeRect.bottom + cutoutPad
-            );
+            float dotR = AndroidUtilities.dpf2(4f);
+            float cutoutR = dotR + AndroidUtilities.dpf2(1.5f);
+            float dotCx = bounds.centerX() + AndroidUtilities.dpf2(6.5f);
+            float dotCy = bounds.centerY() - AndroidUtilities.dpf2(6.5f);
 
             int save = canvas.saveLayer(
-                    bounds.left - cutoutPad,
-                    bounds.top - cutoutPad,
-                    bounds.right + cutoutPad,
-                    bounds.bottom + cutoutPad,
+                    bounds.left - cutoutR,
+                    bounds.top - cutoutR,
+                    bounds.right + cutoutR,
+                    bounds.bottom + cutoutR,
                     null
             );
             if (baseIcon != null) {
                 baseIcon.draw(canvas);
             }
-            float cutoutR = cutoutRect.height() / 2f;
-            canvas.drawRoundRect(cutoutRect, cutoutR, cutoutR, cutoutPaint);
+            canvas.drawCircle(dotCx, dotCy, cutoutR, cutoutPaint);
 
-            int badgeBg = highRisk
-                    ? Theme.getColor(Theme.key_text_RedBold)
-                    : Theme.getColor(Theme.key_chats_unreadCounter);
-            if (badgeBg == 0) {
-                badgeBg = highRisk ? 0xFFE53935 : 0xFF3390EC;
+            int dotColor = Theme.getColor(Theme.key_text_RedBold);
+            if (dotColor == 0) {
+                dotColor = 0xFFE53935;
             }
-            int badgeText = highRisk
-                    ? 0xFFFFFFFF
-                    : Theme.getColor(Theme.key_chats_unreadCounterText);
-            if (badgeText == 0) {
-                badgeText = 0xFFFFFFFF;
-            }
-
-            badgePaint.setColor(badgeBg);
-            badgePaint.setAlpha(currentAlpha);
-            float r = badgeH / 2f;
-            canvas.drawRoundRect(badgeRect, r, r, badgePaint);
-
-            textPaint.setColor(badgeText);
-            textPaint.setAlpha(currentAlpha);
-            Paint.FontMetrics fm = textPaint.getFontMetrics();
-            float ty = badgeRect.centerY() - (fm.ascent + fm.descent) / 2f;
-            canvas.drawText(label, badgeRect.centerX(), ty, textPaint);
+            dotPaint.setColor(dotColor);
+            dotPaint.setAlpha(currentAlpha);
+            canvas.drawCircle(dotCx, dotCy, dotR, dotPaint);
 
             canvas.restoreToCount(save);
         }
@@ -1315,8 +1362,7 @@ public final class VeyraPrivacyRadar {
             if (baseIcon != null) {
                 baseIcon.setAlpha(alpha);
             }
-            badgePaint.setAlpha(alpha);
-            textPaint.setAlpha(alpha);
+            dotPaint.setAlpha(alpha);
         }
 
         @Override
