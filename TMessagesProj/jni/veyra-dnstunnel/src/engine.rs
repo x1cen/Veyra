@@ -4,7 +4,9 @@ use crate::metrics::{TunnelMetrics, TunnelMetricsSnapshot, TunnelState};
 use crate::turbotunnel::dnstt::{spawn_dns_packet_loop, DnsPacketCodec, DnsttCodec};
 use crate::turbotunnel::kcp_conn::{spawn_kcp_stream, KcpConfig};
 use crate::turbotunnel::noise::client_handshake;
-use crate::turbotunnel::smux::SmuxSession;
+use crate::turbotunnel::noizdns::{spawn_cover_traffic, NoizDnsCodec};
+use crate::turbotunnel::smux::{SmuxConfig, SmuxSession};
+use crate::turbotunnel::vaydns::VayDnsCodec;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -51,18 +53,31 @@ impl TunnelEngine {
         self.metrics.set_state(TunnelState::Starting);
 
         match config.protocol {
-            Protocol::Dnstt => self.start_turbotunnel(config),
-            Protocol::Noizdns => Err("NoizDNS engine is scheduled for Phase 2".to_string()),
-            Protocol::Vaydns => Err("VayDNS engine is scheduled for Phase 2".to_string()),
+            Protocol::Dnstt | Protocol::Noizdns | Protocol::Vaydns => {
+                self.start_turbotunnel(config)
+            }
             Protocol::Slipstream => Err("Slipstream engine is scheduled for Phase 3".to_string()),
         }
     }
 
     fn start_turbotunnel(&self, config: TunnelConfig) -> Result<u16, String> {
         let pubkey = config.decoded_pubkey()?;
-        let codec: Arc<dyn DnsPacketCodec> = Arc::new(DnsttCodec::new(&config)?);
+        let codec: Arc<dyn DnsPacketCodec> = match config.protocol {
+            Protocol::Dnstt => Arc::new(DnsttCodec::new(&config)?),
+            Protocol::Noizdns => Arc::new(NoizDnsCodec::new(&config)?),
+            Protocol::Vaydns => Arc::new(VayDnsCodec::new(&config)?),
+            Protocol::Slipstream => unreachable!(),
+        };
         let mtu = codec.effective_mtu();
         self.metrics.set_effective_mtu(mtu);
+
+        let smux_cfg = match config.protocol {
+            Protocol::Vaydns => SmuxConfig {
+                keepalive_interval: Duration::from_millis(config.vaydns_keepalive_ms.max(2000)),
+                keepalive_timeout: Duration::from_millis(config.vaydns_idle_timeout_ms.max(10_000)),
+            },
+            _ => SmuxConfig::default(),
+        };
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let background = Arc::new(AtomicBool::new(false));
@@ -79,6 +94,14 @@ impl TunnelEngine {
             );
             Ok::<_, String>((listener, port, transport))
         })?;
+
+        if config.protocol == Protocol::Noizdns && config.cover_traffic {
+            let t_cov = transport.clone();
+            let s_cov = shutdown_rx.clone();
+            self.rt.spawn(async move {
+                spawn_cover_traffic(t_cov, s_cov);
+            });
+        }
 
         self.metrics.set_local_port(local_port);
         self.metrics.set_state(TunnelState::Connecting);
@@ -156,7 +179,8 @@ impl TunnelEngine {
                 match hs_res {
                     Ok(Ok((nr, nw))) => {
                         retry_delay = Duration::from_millis(400);
-                        let smux = SmuxSession::client(nr, nw, sess_stop_rx.clone());
+                        let smux =
+                            SmuxSession::client_with_config(nr, nw, smux_cfg, sess_stop_rx.clone());
                         *maint_session.write().await = Some(smux.clone());
                         maint_metrics.clear_error();
                         maint_metrics.set_state(TunnelState::Connected);
@@ -562,6 +586,7 @@ mod tests {
                             rclass: CLASS_IN,
                             ttl: 0,
                             rdata: encode_rdata_txt(&packed),
+                            rdata_offset: 0,
                         }],
                         authorities: Vec::new(),
                         additionals: Vec::new(),
@@ -637,6 +662,204 @@ mod tests {
         assert!(snap.rx_bytes > 0);
         assert!(snap.queries_sent > 0);
         assert!(snap.responses_recv > 0);
+
+        engine.stop();
+        let _ = server_stop_tx.send(true);
+    }
+
+    #[test]
+    fn vaydns_compact_cname_end_to_end_udp_loopback() {
+        use crate::dns::wire::{encode_rdata_name_payload, RR_CNAME};
+
+        let kp = generate_keypair().unwrap();
+        let engine = TunnelEngine::new().unwrap();
+        let (server_stop_tx, mut server_stop_rx) = watch::channel(false);
+
+        let server_addr = engine.rt.block_on(async {
+            let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let addr = sock.local_addr().unwrap();
+            let domain = DnsName::parse("v.test.local").unwrap();
+            let privkey = kp.private;
+
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let mut session_started = false;
+                let (kcp_in_tx, mut kcp_in_rx_opt) = {
+                    let (tx, rx) = mpsc::channel::<Vec<u8>>(256);
+                    (tx, Some(rx))
+                };
+                let (kcp_out_tx, mut kcp_out_rx) = mpsc::channel::<Vec<u8>>(256);
+                let mut out_queue: VecDeque<Vec<u8>> = VecDeque::new();
+
+                loop {
+                    while let Ok(p) = kcp_out_rx.try_recv() {
+                        out_queue.push_back(p);
+                    }
+                    let (n, peer) = tokio::select! {
+                        _ = server_stop_rx.changed() => {
+                            if *server_stop_rx.borrow() { break; }
+                            continue;
+                        }
+                        res = sock.recv_from(&mut buf) => match res {
+                            Ok(v) => v,
+                            Err(_) => break,
+                        }
+                    };
+                    let Ok(q) = DnsMessage::decode(&buf[..n]) else { continue; };
+                    if q.questions.is_empty() || q.questions[0].qtype != RR_CNAME {
+                        continue;
+                    }
+                    let qname = &q.questions[0].name;
+                    let Some(prefix) = qname.trim_suffix(&domain) else { continue; };
+                    let b32: Vec<u8> = prefix.into_iter().flatten().collect();
+                    let Ok(raw) = base32_decode(&b32) else { continue; };
+                    // VayDNS compact: [ClientID:2][DataLen:1][Data] vs poll [ClientID:2][Nonce:4]
+                    if raw.len() >= 3 {
+                        let plen = raw[2] as usize;
+                        if raw.len() == 3 + plen && plen > 0 {
+                            let pkt = raw[3..3 + plen].to_vec();
+                            if !session_started && pkt.len() >= 4 {
+                                session_started = true;
+                                let conv = u32::from_le_bytes([pkt[0], pkt[1], pkt[2], pkt[3]]);
+                                let kcp_rx = kcp_in_rx_opt.take().unwrap();
+                                let s_stop = server_stop_rx.clone();
+                                let kcp_stream = spawn_kcp_stream(
+                                    KcpConfig::dnstt_default(conv, 80),
+                                    kcp_out_tx.clone(),
+                                    kcp_rx,
+                                    s_stop.clone(),
+                                )
+                                .unwrap();
+                                tokio::spawn(async move {
+                                    let (kr, kw) = tokio::io::split(kcp_stream);
+                                    if let Ok((nr, nw)) = server_handshake(kr, kw, &privkey).await {
+                                        let smux = SmuxSession::server(nr, nw, s_stop);
+                                        while let Some(mut st) = smux.accept_stream().await {
+                                            tokio::spawn(async move {
+                                                let mut b = vec![0u8; 4096];
+                                                loop {
+                                                    match st.read(&mut b).await {
+                                                        Ok(0) | Err(_) => break,
+                                                        Ok(m) => {
+                                                            if st.write_all(&b[..m]).await.is_err() {
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                st.close().await;
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                            let _ = kcp_in_tx.send(pkt).await;
+                        }
+                    }
+
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                    while let Ok(p) = kcp_out_rx.try_recv() {
+                        out_queue.push_back(p);
+                    }
+
+                    // CNAME response holds <= ~130 raw bytes cleanly
+                    let mut batch: Vec<Vec<u8>> = Vec::new();
+                    let mut batch_bytes = 0usize;
+                    while let Some(front) = out_queue.front() {
+                        if batch_bytes + 2 + front.len() > 120 && !batch.is_empty() {
+                            break;
+                        }
+                        if batch_bytes + 2 + front.len() > 130 {
+                            break;
+                        }
+                        let item = out_queue.pop_front().unwrap();
+                        batch_bytes += 2 + item.len();
+                        batch.push(item);
+                    }
+                    let refs: Vec<&[u8]> = batch.iter().map(|v| v.as_slice()).collect();
+                    let packed = pack_length_prefixed_packets(&refs);
+                    let Ok(rdata) = encode_rdata_name_payload(&packed, &domain) else {
+                        continue;
+                    };
+
+                    let resp = DnsMessage {
+                        header: DnsHeader {
+                            id: q.header.id,
+                            flags: 0x8180,
+                        },
+                        questions: q.questions.clone(),
+                        answers: vec![DnsRecord {
+                            name: qname.clone(),
+                            rtype: RR_CNAME,
+                            rclass: CLASS_IN,
+                            ttl: 0,
+                            rdata,
+                            rdata_offset: 0,
+                        }],
+                        authorities: Vec::new(),
+                        additionals: Vec::new(),
+                    };
+                    let _ = sock.send_to(&resp.encode(), peer).await;
+                }
+            });
+            addr
+        });
+
+        let cfg = TunnelConfig {
+            protocol: Protocol::Vaydns,
+            domain: "v.test.local".to_string(),
+            pubkey_hex: hex::encode(kp.public),
+            resolvers: vec![ResolverEntry {
+                address: server_addr.to_string(),
+                authoritative: false,
+            }],
+            transport: DnsTransportMode::Udp,
+            doh_url: String::new(),
+            dot_sni: String::new(),
+            resolver_mode: ResolverMode::RoundRobin,
+            rr_spread_count: 1,
+            authoritative: false,
+            listen_host: "127.0.0.1".to_string(),
+            listen_port: 0,
+            edns0_size: 4096,
+            max_payload: 80,
+            init_poll_ms: 25,
+            max_poll_ms: 200,
+            poll_limit: 8,
+            noiz_zero_pad: true,
+            stealth_mode: false,
+            poll_jitter: false,
+            burst_mode: false,
+            cover_traffic: false,
+            vaydns_compat: false,
+            vaydns_client_id_len: 2,
+            vaydns_rr_type: "cname".to_string(),
+            vaydns_max_qname_len: 160,
+            vaydns_max_num_labels: 0,
+            vaydns_rps: 200,
+            vaydns_keepalive_ms: 5000,
+            vaydns_idle_timeout_ms: 45000,
+            vaydns_udp_timeout_ms: 10000,
+            congestion_control: "bbr".to_string(),
+            keep_alive_ms: 5000,
+            idle_poll_ms: 1000,
+            idle_timeout_ms: 60000,
+            gso_enabled: false,
+            pinned_cert_pem: String::new(),
+        };
+
+        let local_port = engine.start(cfg).unwrap();
+        engine.rt.block_on(async {
+            let mut tcp = TcpStream::connect(("127.0.0.1", local_port)).await.unwrap();
+            let msg = b"hello-vaydns-compact-cname-tunnel!";
+            tcp.write_all(msg).await.unwrap();
+            let mut got = vec![0u8; msg.len()];
+            tokio::time::timeout(Duration::from_secs(10), tcp.read_exact(&mut got))
+                .await
+                .expect("Timed out waiting for VayDNS CNAME response")
+                .unwrap();
+            assert_eq!(&got, msg);
+        });
 
         engine.stop();
         let _ = server_stop_tx.send(true);

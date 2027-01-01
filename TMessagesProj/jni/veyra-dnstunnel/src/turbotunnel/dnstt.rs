@@ -427,6 +427,7 @@ mod tests {
                 rclass: CLASS_IN,
                 ttl: 60,
                 rdata: encode_rdata_txt(&packed),
+                rdata_offset: 0,
             }],
             authorities: Vec::new(),
             additionals: Vec::new(),

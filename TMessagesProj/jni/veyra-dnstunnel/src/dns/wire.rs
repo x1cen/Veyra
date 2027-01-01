@@ -198,6 +198,8 @@ pub struct DnsRecord {
     pub rclass: u16,
     pub ttl: u32,
     pub rdata: Vec<u8>,
+    /// Byte offset of `rdata` inside the original wire packet (0 when constructed locally).
+    pub rdata_offset: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,6 +222,7 @@ impl DnsMessage {
                 rclass: edns0_size,
                 ttl: 0,
                 rdata: Vec::new(),
+                rdata_offset: 0,
             });
         }
         Self {
@@ -313,6 +316,7 @@ impl DnsMessage {
                 if *off + rdlen > packet.len() {
                     return Err("Truncated DNS resource record RDATA".to_string());
                 }
+                let rdata_offset = *off;
                 let rdata = packet[*off..*off + rdlen].to_vec();
                 *off += rdlen;
                 list.push(DnsRecord {
@@ -321,6 +325,7 @@ impl DnsMessage {
                     rclass,
                     ttl,
                     rdata,
+                    rdata_offset,
                 });
             }
             Ok(list)
@@ -367,6 +372,87 @@ pub fn decode_rdata_txt(rdata: &[u8]) -> Result<Vec<u8>, String> {
         pos += len;
     }
     Ok(out)
+}
+
+/// Encodes payload into RFC 8659 CAA RDATA using tag "issue" (matches VayDNS).
+pub fn encode_rdata_caa(payload: &[u8]) -> Vec<u8> {
+    const TAG: &[u8] = b"issue";
+    let mut out = Vec::with_capacity(2 + TAG.len() + payload.len());
+    out.push(0); // flags
+    out.push(TAG.len() as u8);
+    out.extend_from_slice(TAG);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Decodes RFC 8659 CAA RDATA and returns the value payload.
+pub fn decode_rdata_caa(rdata: &[u8]) -> Result<Vec<u8>, String> {
+    if rdata.len() < 2 {
+        return Err("Truncated CAA RDATA".to_string());
+    }
+    let tag_len = rdata[1] as usize;
+    if 2 + tag_len > rdata.len() {
+        return Err("Truncated CAA tag".to_string());
+    }
+    Ok(rdata[2 + tag_len..].to_vec())
+}
+
+/// Encodes raw bytes as a base32 subdomain under `domain` (used by VayDNS CNAME/NS/MX/SRV).
+pub fn encode_rdata_name_payload(payload: &[u8], domain: &DnsName) -> Result<Vec<u8>, String> {
+    let b32 = base32_encode_lower(payload);
+    let mut labels: Vec<Vec<u8>> = b32.chunks(63).map(|c| c.to_vec()).collect();
+    labels.extend(domain.labels.iter().cloned());
+    let name = DnsName::from_labels(labels)?;
+    let mut wire = Vec::with_capacity(name.wire_len());
+    name.encode(&mut wire);
+    Ok(wire)
+}
+
+/// Decodes a base32 payload encoded as a DNS name inside `packet` starting at `name_offset`,
+/// handling RFC 1035 compression pointers cleanly.
+pub fn decode_rdata_name_payload(
+    packet: &[u8],
+    name_offset: usize,
+    domain: &DnsName,
+) -> Result<Vec<u8>, String> {
+    let mut off = name_offset;
+    let name = DnsName::decode(packet, &mut off)?;
+    let prefix = name
+        .trim_suffix(domain)
+        .ok_or_else(|| "Name RDATA does not end with tunnel domain".to_string())?;
+    let joined: Vec<u8> = prefix.into_iter().flatten().collect();
+    base32_decode(&joined)
+}
+
+/// Encodes payload as fixed-size chunks (4B for A, 16B for AAAA) prefixed with u16 BE length.
+pub fn encode_rdata_multi_rr(payload: &[u8], chunk_size: usize) -> Vec<Vec<u8>> {
+    let mut buf = Vec::with_capacity(2 + payload.len());
+    buf.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    buf.extend_from_slice(payload);
+    let mut out = Vec::new();
+    for chunk in buf.chunks(chunk_size) {
+        let mut padded = vec![0u8; chunk_size];
+        padded[..chunk.len()].copy_from_slice(chunk);
+        out.push(padded);
+    }
+    out
+}
+
+/// Decodes concatenated A (4B) or AAAA (16B) RDATA chunks prefixed with u16 BE payload length.
+pub fn decode_rdata_multi_rr(chunks: &[&[u8]]) -> Result<Vec<u8>, String> {
+    let total: usize = chunks.iter().map(|c| c.len()).sum();
+    let mut data = Vec::with_capacity(total);
+    for c in chunks {
+        data.extend_from_slice(c);
+    }
+    if data.len() < 2 {
+        return Err("Multi-RR RDATA too short".to_string());
+    }
+    let len = u16::from_be_bytes([data[0], data[1]]) as usize;
+    if 2 + len > data.len() {
+        return Err("Multi-RR payload length exceeds available RDATA".to_string());
+    }
+    Ok(data[2..2 + len].to_vec())
 }
 
 /// Calculates raw payload capacity in bytes available inside a DNS QNAME before `domain`,

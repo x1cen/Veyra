@@ -98,6 +98,21 @@ pub struct SmuxStream {
     streams: Arc<Mutex<HashMap<u32, StreamEntry>>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SmuxConfig {
+    pub keepalive_interval: Duration,
+    pub keepalive_timeout: Duration,
+}
+
+impl Default for SmuxConfig {
+    fn default() -> Self {
+        Self {
+            keepalive_interval: KEEPALIVE_INTERVAL,
+            keepalive_timeout: KEEPALIVE_TIMEOUT,
+        }
+    }
+}
+
 impl SmuxSession {
     pub fn client<R, W>(
         reader: NoiseReader<R>,
@@ -108,7 +123,20 @@ impl SmuxSession {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::new(reader, writer, true, shutdown)
+        Self::new(reader, writer, true, SmuxConfig::default(), shutdown)
+    }
+
+    pub fn client_with_config<R, W>(
+        reader: NoiseReader<R>,
+        writer: NoiseWriter<W>,
+        cfg: SmuxConfig,
+        shutdown: watch::Receiver<bool>,
+    ) -> Arc<Self>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::new(reader, writer, true, cfg, shutdown)
     }
 
     pub fn server<R, W>(
@@ -120,13 +148,14 @@ impl SmuxSession {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::new(reader, writer, false, shutdown)
+        Self::new(reader, writer, false, SmuxConfig::default(), shutdown)
     }
 
     fn new<R, W>(
         mut reader: NoiseReader<R>,
         mut writer: NoiseWriter<W>,
         is_client: bool,
+        cfg: SmuxConfig,
         mut shutdown: watch::Receiver<bool>,
     ) -> Arc<Self>
     where
@@ -165,8 +194,10 @@ impl SmuxSession {
         let closed_ka = closed.clone();
         let last_act_ka = last_activity.clone();
         let mut shutdown_ka = shutdown.clone();
+        let ka_interval = cfg.keepalive_interval.max(Duration::from_secs(2));
+        let ka_timeout = cfg.keepalive_timeout.max(ka_interval * 2);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(KEEPALIVE_INTERVAL);
+            let mut interval = tokio::time::interval(ka_interval);
             loop {
                 tokio::select! {
                     _ = shutdown_ka.changed() => {
@@ -177,7 +208,7 @@ impl SmuxSession {
                             break;
                         }
                         let elapsed = last_act_ka.lock().await.elapsed();
-                        if elapsed > KEEPALIVE_TIMEOUT {
+                        if elapsed > ka_timeout {
                             closed_ka.store(true, Ordering::Release);
                             break;
                         }
