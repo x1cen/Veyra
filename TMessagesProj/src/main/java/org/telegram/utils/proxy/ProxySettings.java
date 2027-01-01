@@ -27,7 +27,12 @@ public final class ProxySettings {
     public enum Type {
         SOCKS5,
         MTPROTO,
-        WEB
+        WEB,
+        // Veyra: native in-app DNS tunnel proxy types.
+        DNSTT,
+        SLIPSTREAM,
+        NOIZDNS,
+        VAYDNS
     }
 
     private final @NonNull Type type;
@@ -54,6 +59,11 @@ public final class ProxySettings {
         } else if (type == Type.SOCKS5) {
             secret = "";
             port = builder.port;
+            user = builder.user;
+            password = builder.password;
+        } else if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: DNS tunnel proxies carry domain in address, optional SOCKS5 auth in user/password, and config JSON in secret
+            secret = builder.secret;
+            port = 0;
             user = builder.user;
             password = builder.password;
         } else {
@@ -94,12 +104,18 @@ public final class ProxySettings {
         if (TextUtils.isEmpty(address)) {
             return false;
         }
+        if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: validate DNS tunnel domain, key, and resolvers
+            return org.veyra.client.dnstunnel.VeyraDnsProxy.isValid(this);
+        }
         return type == Type.WEB
                 ? isValidWebAddress(address) && isValidWebProxySecret(secret)
                 : port > 0;
     }
 
     public String getLink() {
+        if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: export DNS tunnel proxy as slipnet:// link
+            return org.veyra.client.dnstunnel.VeyraDnsProxy.toShareLink(this);
+        }
         StringBuilder url;
         switch (type) {
             case MTPROTO:
@@ -212,12 +228,34 @@ public final class ProxySettings {
                 editor.remove("proxy_pass");
                 editor.remove("proxy_user");
                 break;
+            default:
+                // Veyra: persist DNS tunnel config in proxy_secret and optional SOCKS5 credentials in user/pass.
+                if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) {
+                    editor.putString("proxy_secret", secret);
+                    editor.remove("proxy_port");
+                    if (TextUtils.isEmpty(password)) {
+                        editor.remove("proxy_pass");
+                    } else {
+                        editor.putString("proxy_pass", password);
+                    }
+                    if (TextUtils.isEmpty(user)) {
+                        editor.remove("proxy_user");
+                    } else {
+                        editor.putString("proxy_user", user);
+                    }
+                }
+                break;
         }
     }
 
     public static ProxySettings fromUri(Uri uri) {
         if (uri == null) {
             return null;
+        }
+        // Veyra: parse slipnet:// and dnst:// DNS tunnel links natively.
+        final ProxySettings veyraDns = org.veyra.client.dnstunnel.VeyraDnsProxy.fromUri(uri);
+        if (veyraDns != null) {
+            return veyraDns;
         }
 
         try {
@@ -370,6 +408,8 @@ public final class ProxySettings {
                 } else {
                     secret = secret.toLowerCase(Locale.US);
                 }
+            } else if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: normalize DNS tunnel domain
+                address = org.veyra.client.dnstunnel.VeyraDnsProxy.normalizeDomain(address);
             }
             return new ProxySettings(this);
         }
@@ -523,6 +563,15 @@ public final class ProxySettings {
                 return 1;
             case WEB:
                 return 2;
+            // Veyra: reserve high IDs to avoid colliding with future upstream proxy types.
+            case DNSTT:
+                return 100;
+            case SLIPSTREAM:
+                return 101;
+            case NOIZDNS:
+                return 102;
+            case VAYDNS:
+                return 103;
         }
         return 0;
     }
@@ -535,6 +584,15 @@ public final class ProxySettings {
                 return Type.MTPROTO;
             case 2:
                 return Type.WEB;
+            // Veyra: native DNS tunnel proxy types.
+            case 100:
+                return Type.DNSTT;
+            case 101:
+                return Type.SLIPSTREAM;
+            case 102:
+                return Type.NOIZDNS;
+            case 103:
+                return Type.VAYDNS;
         }
         return Type.SOCKS5;
     }

@@ -16,7 +16,7 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.voip.Instance;
 import org.telegram.utils.proxy.ProxySettings;
-import org.veyra.client.dnstunnel.VeyraDnsProfile;
+import org.veyra.client.dnstunnel.VeyraDnsProxy;
 import org.veyra.client.dnstunnel.VeyraDnsTunnelManager;
 
 import java.io.IOException;
@@ -32,7 +32,8 @@ import java.util.Locale;
 /**
  * Per-proxy routing options for Telegram voice/video calls and the in-app WebView browser.
  *
- * Supported on SOCKS5 proxies and Veyra's native DNS Tunnel (which exposes a local SOCKS5 proxy).
+ * Supported on SOCKS5 proxies and Veyra's native DNS Tunnel proxy types (DNSTT, Slipstream,
+ * NoizDNS, VayDNS), which expose a local SOCKS5 proxy.
  * MTProto and Web proxies only speak MTProto to Telegram DCs and cannot relay general WebView HTTP
  * traffic or tgcalls VoIP media.
  *
@@ -51,6 +52,14 @@ public final class VeyraProxyRouting {
     private VeyraProxyRouting() {
     }
 
+    public static boolean supportsRouting(ProxySettings.Type type) {
+        return type == ProxySettings.Type.SOCKS5 || VeyraDnsProxy.isDnsType(type);
+    }
+
+    public static boolean supportsRouting(ProxySettings settings) {
+        return settings != null && supportsRouting(settings.getType());
+    }
+
     private static SharedPreferences prefs() {
         Context ctx = ApplicationLoader.applicationContext;
         if (ctx == null) {
@@ -60,19 +69,30 @@ public final class VeyraProxyRouting {
     }
 
     private static String keyFor(ProxySettings settings) {
-        if (settings == null || settings.getType() != ProxySettings.Type.SOCKS5) {
+        if (settings == null) {
             return null;
         }
+        ProxySettings.Type type = settings.getType();
         String addr = settings.getAddress().trim().toLowerCase(Locale.US);
-        if (addr.isEmpty() || settings.getPort() <= 0) {
-            return null;
+        if (type == ProxySettings.Type.SOCKS5) {
+            if (addr.isEmpty() || settings.getPort() <= 0) {
+                return null;
+            }
+            return "socks5|" + addr + "|" + settings.getPort() + "|" + settings.getUser().trim();
         }
-        return "socks5|" + addr + "|" + settings.getPort() + "|" + settings.getUser().trim();
+        if (VeyraDnsProxy.isDnsType(type)) {
+            if (addr.isEmpty()) {
+                return null;
+            }
+            int secretHash = settings.getSecret().hashCode();
+            return "dns|" + type.name().toLowerCase(Locale.US) + "|" + addr + "|" + settings.getUser().trim() + "|" + secretHash;
+        }
+        return null;
     }
 
-    /** Returns whether Telegram calls should use this SOCKS5 proxy (default: true). */
+    /** Returns whether Telegram calls should use this proxy (default: true). */
     public static boolean isUseForCalls(ProxySettings settings) {
-        if (settings == null || settings.getType() != ProxySettings.Type.SOCKS5) {
+        if (!supportsRouting(settings)) {
             return false;
         }
         String key = keyFor(settings);
@@ -83,9 +103,9 @@ public final class VeyraProxyRouting {
         return p == null || p.getBoolean("calls_" + key, true);
     }
 
-    /** Returns whether the in-app WebView browser should use this SOCKS5 proxy (default: false). */
+    /** Returns whether the in-app WebView browser should use this proxy (default: false). */
     public static boolean isUseForBrowser(ProxySettings settings) {
-        if (settings == null || settings.getType() != ProxySettings.Type.SOCKS5) {
+        if (!supportsRouting(settings)) {
             return false;
         }
         String key = keyFor(settings);
@@ -96,7 +116,7 @@ public final class VeyraProxyRouting {
         return p != null && p.getBoolean("browser_" + key, false);
     }
 
-    /** Saves per-SOCKS5 Calls and In-App Browser options and refreshes WebView proxy state. */
+    /** Saves per-proxy Calls and In-App Browser options and refreshes WebView proxy state. */
     public static void setProxyOptions(ProxySettings settings, boolean forCalls, boolean forBrowser) {
         String key = keyFor(settings);
         if (key == null) {
@@ -137,15 +157,14 @@ public final class VeyraProxyRouting {
     public static Instance.Proxy getActiveCallProxy() {
         try {
             if (VeyraDnsTunnelManager.isActive()) {
-                VeyraDnsTunnelManager mgr = VeyraDnsTunnelManager.getInstance();
-                VeyraDnsProfile active = mgr.getActiveProfile();
-                int port = mgr.getActiveLocalPort();
-                if (active != null && active.useForCalls && port > 0) {
+                ProxySettings active = VeyraDnsTunnelManager.getActiveSettings();
+                int port = VeyraDnsTunnelManager.getActiveLocalPort();
+                if (active != null && isUseForCalls(active) && port > 0) {
                     return new Instance.Proxy(
                             "127.0.0.1",
                             port,
-                            mgr.getActiveSocksUsername(),
-                            mgr.getActiveSocksPassword()
+                            active.getUser(),
+                            active.getPassword()
                     );
                 }
                 return null;
@@ -177,14 +196,13 @@ public final class VeyraProxyRouting {
 
         try {
             if (VeyraDnsTunnelManager.isActive()) {
-                VeyraDnsTunnelManager mgr = VeyraDnsTunnelManager.getInstance();
-                VeyraDnsProfile active = mgr.getActiveProfile();
-                int localPort = mgr.getActiveLocalPort();
-                if (active != null && active.useForBrowser && localPort > 0) {
+                ProxySettings active = VeyraDnsTunnelManager.getActiveSettings();
+                int localPort = VeyraDnsTunnelManager.getActiveLocalPort();
+                if (active != null && isUseForBrowser(active) && localPort > 0) {
                     host = "127.0.0.1";
                     port = localPort;
-                    user = mgr.getActiveSocksUsername();
-                    pass = mgr.getActiveSocksPassword();
+                    user = active.getUser();
+                    pass = active.getPassword();
                 }
             } else {
                 ProxySettings socks = getActiveRegularSocks5();

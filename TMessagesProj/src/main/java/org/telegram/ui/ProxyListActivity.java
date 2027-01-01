@@ -91,8 +91,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private boolean useProxySettings;
 
     private int rowCount;
-    // Veyra: quick entry to native DNS Tunnel manager at the top of Proxy Settings.
-    private int veyraDnsTunnelRow;
     @Keep
     private int useProxyRow;
     private int useProxyShadowRow;
@@ -195,9 +193,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
 
         public void setProxy(SharedConfig.ProxyInfo proxyInfo) {
-            textView.setText(proxyInfo.settings.getType() == ProxySettings.Type.WEB
-                    ? proxyInfo.settings.getAddress() + " (WEB)"
-                    : proxyInfo.settings.getAddress() + ":" + proxyInfo.settings.getPort());
+            if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(proxyInfo.settings.getType())) { // Veyra: format DNS tunnel proxy entries like WEB proxy
+                textView.setText(org.veyra.client.dnstunnel.VeyraDnsProxy.formatListTitle(proxyInfo.settings));
+            } else {
+                textView.setText(proxyInfo.settings.getType() == ProxySettings.Type.WEB
+                        ? proxyInfo.settings.getAddress() + " (WEB)"
+                        : proxyInfo.settings.getAddress() + ":" + proxyInfo.settings.getPort());
+            }
             currentInfo = proxyInfo;
         }
 
@@ -215,8 +217,14 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                         currentInfo.availableCheckTime = 0;
                     }
                 } else {
-                    colorKey = Theme.key_windowBackgroundWhiteGrayText2;
-                    valueTextView.setText(getString(R.string.Connecting));
+                    String dnsErr = org.veyra.client.dnstunnel.VeyraDnsTunnelManager.getStartupErrorFor(currentInfo.settings); // Veyra: surface native DNS tunnel startup failure instead of spinning on Connecting
+                    if (!TextUtils.isEmpty(dnsErr)) {
+                        colorKey = Theme.key_text_RedRegular;
+                        valueTextView.setText(getString(R.string.Unavailable));
+                    } else {
+                        colorKey = Theme.key_windowBackgroundWhiteGrayText2;
+                        valueTextView.setText(getString(R.string.Connecting));
+                    }
                 }
             } else {
                 if (currentInfo.checking) {
@@ -417,11 +425,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         frameLayout.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT));
         listView.setAdapter(listAdapter);
         listView.setOnItemClickListener((view, position) -> {
-            // Veyra: open native DNS Tunnel manager from Proxy Settings.
-            if (position == veyraDnsTunnelRow) {
-                presentFragment(new VeyraDnsTunnelActivity());
-                return;
-            }
             if (position == useProxyRow) {
                 if (SharedConfig.currentProxy == null) {
                     if (!proxyList.isEmpty()) {
@@ -618,8 +621,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
     private void updateRows(boolean notify) {
         rowCount = 0;
-        // Veyra: quick entry to native DNS Tunnel manager at top of Proxy Settings.
-        veyraDnsTunnelRow = rowCount++;
         useProxyRow = rowCount++;
         if (useProxySettings && SharedConfig.currentProxy != null && SharedConfig.proxyList.size() > 1 && IS_PROXY_ROTATION_AVAILABLE) {
             rotationRow = rowCount++;
@@ -867,10 +868,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 case VIEW_TYPE_TEXT_SETTING: {
                     TextSettingsCell textCell = (TextSettingsCell) holder.itemView;
                     ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlackText);
-                    if (position == veyraDnsTunnelRow) {
-                        // Veyra: show live DNS Tunnel status at the top of Proxy Settings.
-                        textCell.setTextAndValue("DNS Tunnel", org.veyra.client.dnstunnel.VeyraDnsTunnelManager.getShortStatus(), true);
-                    } else if (position == proxyAddRow) {
+                    if (position == proxyAddRow) {
                         textCell.setText(getString(R.string.AddProxy), deleteAllRow != -1);
                     } else if (position == deleteAllRow) {
                         ThemeBind.textColor(textCell.getTextView(), Theme.key_text_RedRegular);
@@ -969,8 +967,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            // Veyra: allow tapping the DNS Tunnel row.
-            return position == veyraDnsTunnelRow || position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
+            return position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
         }
 
         @Override
@@ -1030,9 +1027,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return -10;
             } else if (position == rotationTimeoutInfoRow) {
                 return -11;
-            } else if (position == veyraDnsTunnelRow) {
-                // Veyra: stable ID for DNS Tunnel entry row.
-                return -12;
             } else if (position >= proxyStartRow && position < proxyEndRow) {
                 return proxyList.get(position - proxyStartRow).hashCode();
             } else {
@@ -1044,7 +1038,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         public int getItemViewType(int position) {
             if (position == useProxyShadowRow || position == proxyShadowRow) {
                 return VIEW_TYPE_SHADOW;
-            } else if (position == veyraDnsTunnelRow || position == proxyAddRow || position == deleteAllRow) {
+            } else if (position == proxyAddRow || position == deleteAllRow) {
                 return VIEW_TYPE_TEXT_SETTING;
             } else if (position == useProxyRow || position == rotationRow) {
                 return VIEW_TYPE_TEXT_CHECK;

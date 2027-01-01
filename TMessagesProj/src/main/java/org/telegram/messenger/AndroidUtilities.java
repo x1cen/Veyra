@@ -4795,14 +4795,29 @@ public class AndroidUtilities {
         final TableView tableView = new TableView(activity, null);
         linearLayout.addView(tableView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.FILL_HORIZONTAL, 14, 18, 14, 0));
 
-        if (!TextUtils.isEmpty(address)) {
-            tableView.addRow(getString(R.string.UseProxyAddress), address);
-        }
-        if (port != 0) {
-            tableView.addRow(getString(R.string.UseProxyPort), Integer.toString(port));
-        }
-        if (!TextUtils.isEmpty(secret)) {
-            tableView.addRow(getString(R.string.UseProxySecret), secret);
+        final boolean veyraIsDns = org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(settings.getType()); // Veyra: format DNS tunnel proxy rows cleanly instead of raw JSON secret
+        if (veyraIsDns) {
+            org.veyra.client.dnstunnel.VeyraDnsProfile veyraProfile = org.veyra.client.dnstunnel.VeyraDnsProxy.toProfile(settings);
+            tableView.addRow("Protocol", org.veyra.client.dnstunnel.VeyraDnsProxy.shortTag(settings.getType()));
+            if (!TextUtils.isEmpty(address)) {
+                tableView.addRow("Domain", address);
+            }
+            if (org.veyra.client.dnstunnel.VeyraDnsProxy.requiresPubkey(settings.getType()) && !TextUtils.isEmpty(veyraProfile.pubkeyHex)) {
+                tableView.addRow("Public Key", veyraProfile.pubkeyHex);
+            }
+            boolean veyraDoh = settings.getType() != ProxySettings.Type.SLIPSTREAM
+                    && org.veyra.client.dnstunnel.VeyraDnsProfile.TRANSPORT_DOH.equals(veyraProfile.transport);
+            tableView.addRow(veyraDoh ? "DoH URL" : "DNS Resolvers", veyraProfile.getResolversSummary());
+        } else {
+            if (!TextUtils.isEmpty(address)) {
+                tableView.addRow(getString(R.string.UseProxyAddress), address);
+            }
+            if (port != 0) {
+                tableView.addRow(getString(R.string.UseProxyPort), Integer.toString(port));
+            }
+            if (!TextUtils.isEmpty(secret)) {
+                tableView.addRow(getString(R.string.UseProxySecret), secret);
+            }
         }
         if (!TextUtils.isEmpty(user)) {
             tableView.addRow(getString(R.string.UseProxyUsername), user);
@@ -4858,7 +4873,7 @@ public class AndroidUtilities {
                     .show();
             }
         }));
-        if (!TextUtils.isEmpty(secret)) {
+        if (!TextUtils.isEmpty(secret) && !veyraIsDns) {
             final TableView.TableRowFullContent tableRow = tableView.addFullRow(getString(R.string.UseProxyTelegramInfo2));
             tableRow.setFilled(true);
             final SpoilersTextView textView = (SpoilersTextView) tableRow.getChildAt(0);

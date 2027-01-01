@@ -1514,6 +1514,7 @@ public class SharedConfig {
             ProxyInfo info = currentProxy = new ProxyInfo(proxySettings);
             proxyList.add(0, info);
         }
+        org.veyra.client.dnstunnel.VeyraDnsTunnelManager.migrateLegacyProfilesIfNeeded(); // Veyra: import any legacy standalone DNS tunnel profiles into proxyList
     }
 
     public static void saveProxyList() {
