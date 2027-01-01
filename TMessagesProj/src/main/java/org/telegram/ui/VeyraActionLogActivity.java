@@ -855,6 +855,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
         String[] titles = titleList.toArray(new String[0]);
         tabsCell.set(VeyraSettingsRow.tabs(ids, titles, currentTab, id -> {
+            if (listView != null) {
+                listView.stopScroll();
+            }
             currentTab = id;
             rebuild();
             if (header != null) {
@@ -1026,6 +1029,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private void switchToTab(int tab, int subFilter) {
         if (tab != VeyraActionLog.GROUP_ALL && tab != TAB_SETTINGS && !has(tab)) {
             return;
+        }
+        if (listView != null) {
+            listView.stopScroll();
         }
         currentTab = tab;
         if (tab == VeyraActionLog.GROUP_MESSAGES) {
@@ -3123,7 +3129,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         int displayId = nextChatDisplayId--;
         MessageObject obj = VeyraChatHistoryHelper.buildMessageObject(
                 currentAccount, dialogId, e.mid, displayId,
-                br.blob, br.fallbackText, br.date, out, sender, br.markDeleted, true);
+                br.blob, br.fallbackText, br.date, out, sender, br.markDeleted, false);
         if (!br.isBefore && !TextUtils.isEmpty(br.prevTextForDiff) && obj.messageOwner != null && !TextUtils.isEmpty(obj.messageOwner.message)) {
             VeyraChatHistoryHelper.applyDiffHighlight(obj, br.prevTextForDiff, obj.messageOwner.message);
         }
@@ -3289,7 +3295,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             } else if (type == VIEW_CHAT_BUBBLE) {
                 ChatBubbleRow br = (ChatBubbleRow) o;
                 ChatMessageCell cell = (ChatMessageCell) holder.itemView;
-                cell.isChat = true;
+                cell.isChat = false;
                 cell.isMegagroup = false;
                 cell.isForum = false;
                 cell.setTag(br);

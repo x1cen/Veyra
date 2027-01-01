@@ -996,7 +996,14 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
         SizeNotifierFrameLayout chatCanvas = VeyraChatHistoryHelper.createWallpaperLayout(context, textSelectionHelper);
         root.addView(chatCanvas, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
 
-        listView = new RecyclerListView(context);
+        listView = new RecyclerListView(context) {
+            @Override
+            public boolean drawChild(android.graphics.Canvas canvas, View child, long drawingTime) {
+                boolean result = super.drawChild(canvas, child, drawingTime);
+                VeyraChatHistoryHelper.drawMessageAvatar(canvas, child);
+                return result;
+            }
+        };
         listView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
         listView.setVerticalScrollBarEnabled(true);
         listView.setClipToPadding(false);
@@ -1116,13 +1123,15 @@ public class VeyraDeletedMessagesActivity extends BaseFragment {
             } else {
                 BubbleRow br = (BubbleRow) row;
                 ChatMessageCell cell = (ChatMessageCell) holder.itemView;
-                // Show sender profile avatar and colored sender name beside incoming bubbles, like Telegram Group History.
-                cell.isChat = true;
+                boolean singlePrivate = filterDialogId != 0 && (filterDialogId > 0 || DialogObject.isEncryptedDialog(filterDialogId));
+                // Show sender profile avatar beside incoming bubbles in multi-chat or group views, not in a single 1-on-1 chat.
+                cell.isChat = !singlePrivate;
                 cell.isMegagroup = false;
                 cell.isForum = false;
                 cell.setTag(br.item);
                 MessageObject msg = ensureBubbleMessage(br.item, br.isBefore);
                 if (msg != null) {
+                    msg.forceAvatar = !singlePrivate && !msg.isOutOwner();
                     cell.setMessageObject(msg, null, false, false, false);
                     cell.setHighlighted(false);
                     cell.setHighlightedText(query);

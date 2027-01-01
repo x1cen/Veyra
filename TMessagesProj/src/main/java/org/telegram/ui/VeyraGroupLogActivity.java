@@ -895,6 +895,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
     }
 
     private void switchToTab(int tab) {
+        if (listView != null) {
+            listView.stopScroll();
+        }
         currentTab = tab;
         rebuild();
         if (header != null) {
@@ -1502,6 +1505,15 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
                 }
                 super.dispatchDraw(canvas);
             }
+
+            @Override
+            public boolean drawChild(Canvas canvas, View child, long drawingTime) {
+                boolean result = super.drawChild(canvas, child, drawingTime);
+                if (isChatMessagesMode()) {
+                    VeyraChatHistoryHelper.drawMessageAvatar(canvas, child);
+                }
+                return result;
+            }
         };
         listView.setLayoutManager(VeyraLogHeader.newLayoutManager(context));
         listView.setVerticalScrollBarEnabled(true);
@@ -1634,6 +1646,9 @@ public class VeyraGroupLogActivity extends BaseFragment implements VeyraGroupLog
         int[] idArray = new int[ids.size()];
         for (int i = 0; i < idArray.length; i++) idArray[i] = ids.get(i);
         tabsCell.set(VeyraSettingsRow.tabs(idArray, titles.toArray(new String[0]), currentTab, id -> {
+            if (listView != null) {
+                listView.stopScroll();
+            }
             currentTab = id;
             rebuild();
             header.resetScroll(activePage());

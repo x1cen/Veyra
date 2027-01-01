@@ -606,6 +606,9 @@ public class VeyraChannelObservationActivity extends BaseFragment {
         int[] idArray = new int[ids.size()];
         for (int i = 0; i < idArray.length; i++) idArray[i] = ids.get(i);
         tabsCell.set(VeyraSettingsRow.tabs(idArray, titles.toArray(new String[0]), currentTab, id -> {
+            if (messagesListView != null) {
+                messagesListView.stopScroll();
+            }
             currentTab = id;
             rebuild();
             header.resetScroll(activePage());
@@ -739,7 +742,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
         int displayId = nextChatDisplayId--;
         MessageObject obj = VeyraChatHistoryHelper.buildMessageObject(
                 currentAccount, dialogId, br.mid, displayId,
-                br.blob, br.fallbackText, br.date, false, dialogId, br.isDeleted && !br.isBefore, true);
+                br.blob, br.fallbackText, br.date, false, dialogId, br.isDeleted && !br.isBefore, false);
         if (!br.isBefore && !TextUtils.isEmpty(br.prevTextForDiff) && obj.messageOwner != null && !TextUtils.isEmpty(obj.messageOwner.message)) {
             VeyraChatHistoryHelper.applyDiffHighlight(obj, br.prevTextForDiff, obj.messageOwner.message);
         }
@@ -966,7 +969,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
             } else {
                 ChatBubbleRow br = (ChatBubbleRow) o;
                 ChatMessageCell cell = (ChatMessageCell) holder.itemView;
-                cell.isChat = true;
+                cell.isChat = false;
                 cell.isMegagroup = false;
                 cell.isForum = false;
                 cell.setTag(br);

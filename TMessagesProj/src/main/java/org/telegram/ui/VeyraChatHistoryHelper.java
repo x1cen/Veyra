@@ -420,6 +420,46 @@ public final class VeyraChatHistoryHelper {
         canvas.restore();
     }
 
+    /**
+     * Draws a ChatMessageCell's round sender avatar onto the parent RecyclerListView canvas,
+     * matching Telegram's ChatActivity.drawChild positioning so group and multi-chat history
+     * bubbles render sender profile avatars beside incoming messages.
+     */
+    public static void drawMessageAvatar(Canvas canvas, View child) {
+        if (!(child instanceof ChatMessageCell)) {
+            return;
+        }
+        ChatMessageCell cell = (ChatMessageCell) child;
+        ImageReceiver imageReceiver = cell.getAvatarImage();
+        if (imageReceiver == null) {
+            return;
+        }
+        int top = (int) child.getY() + child.getPaddingTop();
+        int y = top + cell.getLayoutHeight();
+        int minY = top + AndroidUtilities.dp(48);
+        if (y < minY) {
+            y = minY;
+        }
+        int cellBottom = (int) (child.getY() + child.getMeasuredHeight());
+        if (y > cellBottom) {
+            y = cellBottom;
+        }
+        canvas.save();
+        float tx = cell.getSlidingOffsetX() + cell.getCheckBoxTranslation();
+        if (tx != 0) {
+            canvas.translate(tx, 0);
+        }
+        if (imageReceiver.getImageWidth() <= 0) {
+            imageReceiver.setImageCoords(AndroidUtilities.dp(6), y - AndroidUtilities.dp(44), AndroidUtilities.dp(42), AndroidUtilities.dp(42));
+        } else {
+            imageReceiver.setImageY(y - AndroidUtilities.dp(44));
+        }
+        imageReceiver.setAlpha(cell.getAlpha());
+        imageReceiver.setVisible(true, false);
+        imageReceiver.draw(canvas);
+        canvas.restore();
+    }
+
     /** Serializes a TLRPC.Message into bytes so buildMessageObject can clone it without mutating the original. */
     public static byte[] serializeMessage(TLRPC.Message msg) {
         if (msg == null) return null;
