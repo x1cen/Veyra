@@ -877,6 +877,9 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
 
     private static String lightModeSubtitle() {
         if (!VeyraUIConfig.lightEnabled) {
+            if (org.veyra.client.dnstunnel.VeyraDnsTunnelManager.shouldApplyAutoLightMode()) {
+                return "Active via DNS Tunnel. Tap to configure";
+            }
             return "Off. Tap to turn on";
         }
         if (!VeyraUIConfig.lightAuto) {
@@ -1016,6 +1019,15 @@ public class VeyraSettingsActivity extends VeyraSettingsBaseActivity {
     }
 
     private void buildNetwork(List<VeyraSettingsRow> r) {
+        r.add(VeyraSettingsRow.header("DNS Tunnel"));
+        r.add(VeyraSettingsRow.detail(
+                "DNS Tunnel",
+                org.veyra.client.dnstunnel.VeyraDnsTunnelManager::getShortStatus,
+                false,
+                () -> presentFragment(new VeyraDnsTunnelActivity())
+        ));
+        r.add(VeyraSettingsRow.info("Connect Telegram natively over DNSTT, NoizDNS, VayDNS, or Slipstream without a VPN."));
+
         r.add(VeyraSettingsRow.header("Light Mode"));
         r.add(VeyraSettingsRow.toggleWithAction(
                 "Light Mode",
