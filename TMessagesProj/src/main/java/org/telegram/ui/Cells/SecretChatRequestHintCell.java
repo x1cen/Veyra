@@ -18,7 +18,7 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SecretChatHelper;
 import org.telegram.messenger.UserObject;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
@@ -96,7 +96,7 @@ public class SecretChatRequestHintCell extends FrameLayout {
             return;
         }
         final VeyraSecretChatRequests.Request request = requests.get(0);
-        TLRPC.User user = request.user;
+        TLGen_User user = request.user;
         if (user == null) {
             user = MessagesController.getInstance(currentAccount).getUser(request.chat.user_id);
         }

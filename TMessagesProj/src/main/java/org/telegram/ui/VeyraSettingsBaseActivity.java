@@ -23,9 +23,11 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.HeaderCell;
+import org.telegram.ui.Cells.RadioColorCell;
 import org.telegram.ui.Cells.ShadowSectionCell;
 import org.telegram.ui.Cells.TextCell;
 import org.telegram.ui.Cells.TextCheckCell;
@@ -37,6 +39,7 @@ import org.telegram.ui.Components.RecyclerListView;
 
 import java.util.ArrayList;
 import java.util.List;
+import org.telegram.tlgen.*;
 
 // Veyra: shared base for all categorized Veyra Settings sub-screens
 // (Chat List, Composing, Media, Privacy, About, etc). Subclasses only
@@ -57,6 +60,41 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
         if (listAdapter != null) {
             listAdapter.notifyDataSetChanged();
         }
+    }
+
+    // Native Telegram single-choice radio picker dialog (matches PrivacySettingsActivity).
+    protected void showSingleChoiceDialog(String title, CharSequence[] labels, int selectedIndex, java.util.function.IntConsumer onSelected) {
+        Context context = getParentActivity();
+        if (context == null || labels == null || labels.length == 0) {
+            return;
+        }
+        Theme.ResourcesProvider rp = getResourceProvider();
+        AlertDialog.Builder builder = new AlertDialog.Builder(context, rp);
+        builder.setTitle(title);
+
+        LinearLayout linearLayout = new LinearLayout(context);
+        linearLayout.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < labels.length; i++) {
+            final int index = i;
+            RadioColorCell cell = new RadioColorCell(context, rp);
+            cell.setPadding(AndroidUtilities.dp(4), 0, AndroidUtilities.dp(4), 0);
+            cell.setBackground(Theme.getSelectorDrawable(false));
+            cell.setCheckColor(Theme.getColor(Theme.key_dialogRadioBackground, rp), Theme.getColor(Theme.key_dialogRadioBackgroundChecked, rp));
+            cell.setTextAndValue(labels[i], index == selectedIndex);
+            cell.setOnClickListener(v -> {
+                Runnable dismiss = builder.getDismissRunnable();
+                if (dismiss != null) {
+                    dismiss.run();
+                }
+                if (onSelected != null) {
+                    onSelected.accept(index);
+                }
+            });
+            linearLayout.addView(cell);
+        }
+        builder.setView(linearLayout);
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        showDialog(builder.create());
     }
 
     @Override
@@ -183,18 +221,19 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
         @NonNull
         @Override
         public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            Theme.ResourcesProvider rp = getResourceProvider();
             View view;
             switch (viewType) {
                 case 1:
-                    HeaderCell headerCell = new HeaderCell(mContext);
+                    HeaderCell headerCell = new HeaderCell(mContext, rp);
                     headerCell.setBackgroundColor(0);
                     view = headerCell;
                     break;
                 case 2:
-                    view = new TextCheckCell(mContext);
+                    view = new TextCheckCell(mContext, rp);
                     break;
                 case 3:
-                    view = new TextSettingsCell(mContext);
+                    view = new TextSettingsCell(mContext, rp);
                     break;
                 case 4: {
                     // Long values wrap to a second line (ellipsized after that) instead of running past the edge.
@@ -209,19 +248,19 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                     view = new CategoryCell(mContext);
                     break;
                 case 6:
-                    view = new CacheControlActivity.UserCell(mContext, null);
+                    view = new CacheControlActivity.UserCell(mContext, rp);
                     break;
                 case 7:
                     view = new TabsCell(mContext);
                     break;
                 case 8: {
-                    TextInfoPrivacyCell infoCell = new TextInfoPrivacyCell(mContext);
+                    TextInfoPrivacyCell infoCell = new TextInfoPrivacyCell(mContext, rp);
                     infoCell.setBackgroundColor(0);
                     view = infoCell;
                     break;
                 }
                 default:
-                    view = new ShadowSectionCell(mContext);
+                    view = new ShadowSectionCell(mContext, rp);
                     break;
             }
             return new RecyclerListView.Holder(view);
@@ -299,7 +338,7 @@ public abstract class VeyraSettingsBaseActivity extends BaseFragment {
                             avatar.setInfo(row.dialogId, row.title, null);
                             imageView.setForUserOrChat(null, avatar);
                         }
-                        boolean forum = row.chatObject instanceof org.telegram.tgnet.TLRPC.Chat && ((org.telegram.tgnet.TLRPC.Chat) row.chatObject).forum;
+                        boolean forum = row.chatObject instanceof TLGen_Chat && ((TLGen_Chat) row.chatObject).forum;
                         imageView.setRoundRadius(AndroidUtilities.dp(forum ? 12 : 19));
                         userCell.setTextAndValue(row.title, row.subtitle, !isBottom);
                         userCell.setEnabled(row.isEnabled(), null);

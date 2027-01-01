@@ -83,8 +83,6 @@ public class VeyraLogHeader {
         root = rootView = new Root(context);
         root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
         stuck = card == null;
-        // Short pages get enough bottom padding to scroll the tabs up under the action bar.
-        root.getViewTreeObserver().addOnGlobalLayoutListener(this::updateBottomPadding);
 
         // What the glass shows: whatever is drawn behind the tabs (the pages, the card, the bar colour).
         blurCapture = (canvas, position) -> {
@@ -126,9 +124,23 @@ public class VeyraLogHeader {
         }
     }
 
+    private final android.view.ViewTreeObserver.OnGlobalLayoutListener layoutListener = this::updateBottomPadding;
+
     private final class Root extends FrameLayout {
         Root(Context context) {
             super(context);
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+            super.onDetachedFromWindow();
         }
 
         @Override
@@ -259,6 +271,7 @@ public class VeyraLogHeader {
             ((RecyclerView) page).stopScroll();
             ((LinearLayoutManager) ((RecyclerView) page).getLayoutManager()).scrollToPositionWithOffset(0, -offset);
         } else if (page instanceof ScrollView) {
+            ((ScrollView) page).scrollTo(0, offset);
             page.post(() -> ((ScrollView) page).scrollTo(0, offset));
         }
     }
@@ -302,10 +315,15 @@ public class VeyraLogHeader {
                 return android.graphics.PixelFormat.TRANSLUCENT;
             }
         });
-        container.setPadding(AndroidUtilities.dp(14), 0, AndroidUtilities.dp(2), 0);
+        boolean rtl = org.telegram.messenger.LocaleController.isRTL;
+        container.setPadding(AndroidUtilities.dp(rtl ? 2 : 14), 0, AndroidUtilities.dp(rtl ? 14 : 2), 0);
         if (container.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams) {
             android.view.ViewGroup.MarginLayoutParams lp = (android.view.ViewGroup.MarginLayoutParams) container.getLayoutParams();
-            lp.rightMargin = AndroidUtilities.dp(8);
+            if (rtl) {
+                lp.leftMargin = AndroidUtilities.dp(8);
+            } else {
+                lp.rightMargin = AndroidUtilities.dp(8);
+            }
             container.setLayoutParams(lp);
         }
     }
@@ -444,13 +462,27 @@ public class VeyraLogHeader {
         applyPadding(view);
     }
 
+    private final Runnable postSyncRunnable = () -> {
+        updateBottomPadding();
+        syncActivePage();
+    };
+
     // The page now shown: the header keeps its state, so the page is scrolled to match it.
     public void setActivePage(View page) {
         if (activePage == page) {
             return;
         }
+        if (activePage != null) {
+            activePage.removeCallbacks(postSyncRunnable);
+            if (activePage instanceof RecyclerView) {
+                ((RecyclerView) activePage).stopScroll();
+            }
+        }
         activePage = page;
-        syncTries = 3;
+        if (card != null) {
+            collapse = Math.min(Math.max(0, collapse), maxCollapse());
+        }
+        syncTries = 5;
         int c = targetOffset();
         // Room to scroll that far before the page's own bottom padding is known (see updateBottomPadding):
         // without it a short list can't reach the header's position, and the list's layout pushes its items
@@ -460,10 +492,17 @@ public class VeyraLogHeader {
             page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), visible);
         }
         scrollPageTo(page, c);
+        if (page != null) {
+            page.removeCallbacks(postSyncRunnable);
+            page.post(postSyncRunnable);
+        }
     }
 
     // The page's content changed completely (other tab, other period): the header follows its top.
     public void resetScroll(View page) {
+        if (page instanceof RecyclerView) {
+            ((RecyclerView) page).stopScroll();
+        }
         activePage = null;
         setActivePage(page);
     }
@@ -477,6 +516,12 @@ public class VeyraLogHeader {
         }
         if (page != activePage || page.getVisibility() != View.VISIBLE || searching && card != null) {
             return; // while searching the header stays collapsed
+        }
+        // Programmatic scrollToPositionWithOffset / notifyDataSetChanged relayouts dispatch onScrolled
+        // while SCROLL_STATE_IDLE; don't let them cancel tab-switch sync or overwrite collapse.
+        if (syncTries > 0 && page instanceof RecyclerView
+                && ((RecyclerView) page).getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
+            return;
         }
         syncTries = 0;
         collapse = Math.max(0, offsetOf(page));
@@ -552,8 +597,22 @@ public class VeyraLogHeader {
         float progress = max > 0 ? c / (float) max : 1f;
         card.setTranslationY(-c);
         int statusBar = actionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0;
-        int menuWidth = actionBar.menu != null ? actionBar.menu.getMeasuredWidth() : AndroidUtilities.dp(48);
-        card.setCollapse(progress, c, statusBar, bar - statusBar, AndroidUtilities.dp(64), root.getMeasuredWidth() - menuWidth - AndroidUtilities.dp(8), searching);
+        int menuWidth = 0;
+        if (actionBar.menu != null) {
+            for (int i = 0; i < actionBar.menu.getChildCount(); i++) {
+                View child = actionBar.menu.getChildAt(i);
+                if (child.getVisibility() == View.VISIBLE && child.getAlpha() > 0.05f) {
+                    menuWidth += child.getMeasuredWidth();
+                }
+            }
+        }
+        if (menuWidth == 0) {
+            menuWidth = AndroidUtilities.dp(16);
+        }
+        boolean rtl = org.telegram.messenger.LocaleController.isRTL;
+        int leftLimit = rtl ? menuWidth + AndroidUtilities.dp(8) : AndroidUtilities.dp(64);
+        int rightLimit = rtl ? root.getMeasuredWidth() - AndroidUtilities.dp(64) : root.getMeasuredWidth() - menuWidth - AndroidUtilities.dp(8);
+        card.setCollapse(progress, c, statusBar, bar - statusBar, leftLimit, rightLimit, searching);
         tabsBar.setTranslationY(Math.max(bar, card.getMeasuredHeight() - AndroidUtilities.dp(OVERLAP) - c));
         if (actionBar.getTitleTextView() != null) {
             actionBar.getTitleTextView().setAlpha(0f);
@@ -579,8 +638,14 @@ public class VeyraLogHeader {
             return;
         }
         int visible = root.getMeasuredHeight() - barHeight() - AndroidUtilities.dp(TABS_HEIGHT);
+        if (visible <= 0) {
+            return;
+        }
         for (int i = 0; i < pageViews.size(); i++) {
             View page = pageViews.get(i);
+            if (page.getVisibility() != View.VISIBLE) {
+                continue;
+            }
             int content;
             if (page instanceof RecyclerView) {
                 RecyclerView rv = (RecyclerView) page;
@@ -591,7 +656,15 @@ public class VeyraLogHeader {
                 } else {
                     View first = rv.getLayoutManager() != null ? rv.getLayoutManager().findViewByPosition(0) : null;
                     View last = rv.getLayoutManager() != null ? rv.getLayoutManager().findViewByPosition(count - 1) : null;
-                    content = first != null && last != null ? last.getBottom() - first.getTop() : Integer.MAX_VALUE / 2;
+                    if (first != null && last != null) {
+                        content = Math.max(0, last.getBottom() - first.getTop());
+                    } else if (rv.getChildCount() > 0) {
+                        int span = rv.getChildAt(rv.getChildCount() - 1).getBottom() - rv.getChildAt(0).getTop();
+                        // Don't strip protective bottom padding while a freshly switched list hasn't finished layout.
+                        content = span >= visible ? Integer.MAX_VALUE / 2 : Math.max(0, span);
+                    } else {
+                        content = 0;
+                    }
                 }
             } else if (page instanceof ScrollView && ((ScrollView) page).getChildCount() > 0) {
                 content = ((ScrollView) page).getChildAt(0).getMeasuredHeight();
@@ -603,7 +676,7 @@ public class VeyraLogHeader {
             if (Math.abs(page.getPaddingBottom() - padding) > 1) {
                 page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), padding);
                 if (page == activePage) {
-                    syncTries = Math.max(syncTries, 2); // its content changed: keep it where the header is
+                    syncTries = Math.max(syncTries, 3); // its content changed: keep it where the header is
                 }
             }
         }
@@ -617,21 +690,37 @@ public class VeyraLogHeader {
         if (page == null || syncTries <= 0 || page.getVisibility() == View.GONE) {
             return;
         }
-        int max = maxCollapse();
         int c = targetOffset();
-        int offset = Math.min(offsetOf(page), max);
-        if (Math.abs(offset - c) <= 1) {
-            syncTries = 0;
-            return;
-        }
         if (page instanceof RecyclerView) {
             RecyclerView rv = (RecyclerView) page;
             if (rv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE || !(rv.getLayoutManager() instanceof LinearLayoutManager)) {
                 return;
             }
+            RecyclerView.Adapter<?> adapter = rv.getAdapter();
+            if (adapter == null || adapter.getItemCount() == 0) {
+                syncTries = 0;
+                return;
+            }
+            View first = rv.getLayoutManager().findViewByPosition(0);
+            boolean aligned = first != null && Math.abs((rv.getPaddingTop() - first.getTop()) - c) <= 1;
+            if (aligned && !rv.isLayoutRequested()) {
+                syncTries = 0;
+                return;
+            }
             syncTries--;
-            scrollPageTo(page, c);
+            if (!aligned) {
+                scrollPageTo(page, c);
+            }
+            if (syncTries > 0) {
+                page.removeCallbacks(postSyncRunnable);
+                page.post(postSyncRunnable);
+            }
         } else if (page instanceof ScrollView) {
+            int offset = Math.min(offsetOf(page), maxCollapse());
+            if (Math.abs(offset - c) <= 1) {
+                syncTries = 0;
+                return;
+            }
             syncTries--;
             scrollPageTo(page, c);
         }

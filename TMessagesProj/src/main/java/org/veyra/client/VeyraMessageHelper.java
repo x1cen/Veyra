@@ -25,6 +25,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
@@ -61,11 +62,11 @@ public class VeyraMessageHelper extends BaseController {
         return localInstance;
     }
 
-    public void createDeleteHistoryAlert(BaseFragment fragment, TLRPC.Chat chat, TLRPC.TL_forumTopic forumTopic, long mergeDialogId, Theme.ResourcesProvider resourcesProvider) {
+    public void createDeleteHistoryAlert(BaseFragment fragment, TLGen_Chat chat, TLRPC.TL_forumTopic forumTopic, long mergeDialogId, Theme.ResourcesProvider resourcesProvider) {
         createDeleteHistoryAlert(fragment, chat, forumTopic, mergeDialogId, -1, resourcesProvider);
     }
 
-    private void createDeleteHistoryAlert(BaseFragment fragment, TLRPC.Chat chat, TLRPC.TL_forumTopic forumTopic, long mergeDialogId, int before, Theme.ResourcesProvider resourcesProvider) {
+    private void createDeleteHistoryAlert(BaseFragment fragment, TLGen_Chat chat, TLRPC.TL_forumTopic forumTopic, long mergeDialogId, int before, Theme.ResourcesProvider resourcesProvider) {
         if (fragment == null || fragment.getParentActivity() == null || chat == null) {
             return;
         }
@@ -248,8 +249,8 @@ public class VeyraMessageHelper extends BaseController {
         Utilities.globalQueue.postRunnable(() -> {
             ArrayList<Integer> messageIds = new ArrayList<>();
             CountDownLatch latch = new CountDownLatch(1);
-            TLRPC.InputPeer peer = getMessagesController().getInputPeer(dialogId);
-            TLRPC.InputPeer fromId = MessagesController.getInputPeer(getUserConfig().getCurrentUser());
+            TLGen_InputPeer peer = getMessagesController().getInputPeer(dialogId);
+            TLGen_InputPeer fromId = MessagesController.getInputPeer(getUserConfig().getCurrentUser());
             doSearchMessages(fragment, latch, messageIds, peer, replyMessageId, fromId, before, Integer.MAX_VALUE, 0);
             boolean completed = false;
             try {
@@ -284,24 +285,24 @@ public class VeyraMessageHelper extends BaseController {
         void run(int count, Runnable deleteAction);
     }
 
-    private void doSearchMessages(BaseFragment fragment, CountDownLatch latch, ArrayList<Integer> messageIds, TLRPC.InputPeer peer, int replyMessageId, TLRPC.InputPeer fromId, int before, int offsetId, long hash) {
-        TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
+    private void doSearchMessages(BaseFragment fragment, CountDownLatch latch, ArrayList<Integer> messageIds, TLGen_InputPeer peer, int replyMessageId, TLGen_InputPeer fromId, int before, int offsetId, long hash) {
+        TLMethod_messages_search req = new TLMethod_messages_search();
         req.peer = peer;
         req.limit = 100;
         req.q = "";
         req.offset_id = offsetId;
         req.from_id = fromId;
         req.flags |= 1;
-        req.filter = new TLRPC.TL_inputMessagesFilterEmpty();
+        req.filter = new TLGen_MessagesFilter_inputMessagesFilterEmpty();
         if (replyMessageId != 0) {
             req.top_msg_id = replyMessageId;
             req.flags |= 2;
         }
         req.hash = hash;
         getConnectionsManager().sendRequest(req, (response, error) -> {
-            if (response instanceof TLRPC.messages_Messages) {
-                TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
-                if (response instanceof TLRPC.TL_messages_messagesNotModified || res.messages.isEmpty()) {
+            if (response instanceof TLGen_messages_Messages) {
+                TLGen_messages_Messages res = (TLGen_messages_Messages) response;
+                if (response instanceof TLGen_messages_Messages_messagesNotModified || res.messages.isEmpty()) {
                     latch.countDown();
                     return;
                 }

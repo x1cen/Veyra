@@ -147,6 +147,7 @@ public class FilePathDatabase {
                 migrateDatabase(version);
                 //migration
             }
+            org.veyra.client.VeyraSaveDirs.migrateFilePathDatabase(database); // Veyra: rewrite legacy /Telegram/ paths to /Veyra/
             if (!fromBackup) {
                 createBackup();
             }

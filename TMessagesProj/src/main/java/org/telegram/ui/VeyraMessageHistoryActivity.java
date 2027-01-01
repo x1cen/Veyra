@@ -47,6 +47,7 @@ import org.telegram.messenger.browser.Browser;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_keyboard;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -282,14 +283,14 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             // The reactor's name and user id (also when the name is no longer known: the id still says who).
             String who = null;
             if (e.userId > 0) {
-                TLRPC.User u = org.veyra.client.VeyraScope.findUser(currentAccount, e.userId);
+                TLGen_User u = org.veyra.client.VeyraScope.findUser(currentAccount, e.userId);
                 if (u != null && UserObject.isUserSelf(u)) {
                     who = "You";
                 } else {
                     who = (u != null ? UserObject.getUserName(u) + " " : "User ") + "(ID " + e.userId + ")";
                 }
             } else if (e.userId < 0) {
-                TLRPC.Chat c = org.veyra.client.VeyraScope.findChat(currentAccount, -e.userId);
+                TLGen_Chat c = org.veyra.client.VeyraScope.findChat(currentAccount, -e.userId);
                 who = (c != null ? c.title + " " : "Chat ") + "(ID " + (-e.userId) + ")";
             }
             out.add(new RemovedReaction(who, e.reaction, Math.max(1, e.count), e.date, !"remove".equals(e.action)));
@@ -332,8 +333,8 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         actionBar.setAllowOverlayTitle(true);
         actionBar.setTitle(LocaleController.getString("EditHistory", R.string.EditHistory));
 
-        TLRPC.Chat chat = dialogId < 0 ? getMessagesController().getChat(-dialogId) : null;
-        TLRPC.User user = dialogId > 0 ? getMessagesController().getUser(dialogId) : null;
+        TLGen_Chat chat = dialogId < 0 ? getMessagesController().getChat(-dialogId) : null;
+        TLGen_User user = dialogId > 0 ? getMessagesController().getUser(dialogId) : null;
         String subtitle = "";
         if (user != null) {
             subtitle = UserObject.getUserName(user);
@@ -449,18 +450,18 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
     }
 
     // Who sent the message in a group: a person, "You", or the chat/channel it was posted as.
-    private String getSenderName(TLRPC.Chat chat) {
+    private String getSenderName(TLGen_Chat chat) {
         if (currentMessageObject == null) {
             return null;
         }
         long from = currentMessageObject.getFromChatId();
         if (from > 0) {
-            TLRPC.User u = getMessagesController().getUser(from);
+            TLGen_User u = getMessagesController().getUser(from);
             if (u != null) {
                 return UserObject.isUserSelf(u) ? "You" : UserObject.getUserName(u);
             }
         } else if (from < 0 && from != -chat.id) {
-            TLRPC.Chat c = getMessagesController().getChat(-from);
+            TLGen_Chat c = getMessagesController().getChat(-from);
             if (c != null) {
                 return c.title;
             }

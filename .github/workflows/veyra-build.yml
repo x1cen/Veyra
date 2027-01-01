@@ -6,7 +6,7 @@ on:
             veyra-version:
                 description: 'Veyra version'
                 type: string
-                default: '13.4.6'
+                default: '13.5.0'
             arch:
                 description: 'Target Architecture (auto = all for master, arm64-v8a + armeabi-v7a + universal for dev, arm64-v8a otherwise)'
                 type: choice
@@ -39,7 +39,7 @@ concurrency:
     group: veyra-build-${{ github.ref }}
     cancel-in-progress: false
 
-run-name: Building Veyra ${{ inputs.veyra-version || '13.4.6' }} [${{ (inputs.arch == 'auto' || !inputs.arch) && ((github.ref_name == 'main' || github.ref_name == 'veyra' || github.ref_name == 'master') && 'all' || (github.ref_name == 'dev' && 'arm64-v8a,armeabi-v7a' || 'arm64-v8a')) || inputs.arch }}]
+run-name: Building Veyra ${{ inputs.veyra-version || '13.5.0' }} [${{ (inputs.arch == 'auto' || !inputs.arch) && ((github.ref_name == 'main' || github.ref_name == 'veyra' || github.ref_name == 'master') && 'all' || (github.ref_name == 'dev' && 'arm64-v8a,armeabi-v7a' || 'arm64-v8a')) || inputs.arch }}]
 
 jobs:
     apk:
@@ -65,7 +65,7 @@ jobs:
             # Native debug symbol tables are only used for Play bundles; skipping them saves the extract/merge tasks.
             VEYRA_NATIVE_DEBUG_SYMBOLS: NONE
             CMAKE_BUILD_PARALLEL_LEVEL: "4"
-            VERSION_NAME: ${{ inputs.veyra-version || '13.4.6' }}
+            VERSION_NAME: ${{ inputs.veyra-version || '13.5.0' }}
             # Baked into the "veyra_build" resource and written into the release notes for the in-app updater.
             VEYRA_BUILD_NUMBER: ${{ github.run_number }}
             IS_STABLE: ${{ (github.ref_name == 'main' || github.ref_name == 'veyra' || github.ref_name == 'master') && inputs.prerelease != true }}
@@ -131,6 +131,54 @@ jobs:
                     printf 'sdk.dir=%s\ncmake.dir=%s\n' "${ANDROID_HOME}" "${CMAKE_DIR}" > local.properties
                     echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
                     "${CMAKE_DIR}/bin/cmake" --version
+
+            -   name: Set up Rust Android targets for native DNS tunnel
+                run: |
+                    set -euo pipefail
+                    if ! command -v rustup >/dev/null 2>&1; then
+                        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+                        echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
+                        export PATH="${HOME}/.cargo/bin:${PATH}"
+                    fi
+                    TARGETS=""
+                    case "${TARGET_ARCH}" in
+                        all|auto|"")
+                            TARGETS="aarch64-linux-android armv7-linux-androideabi x86_64-linux-android"
+                            ;;
+                        *)
+                            for abi in $(echo "${TARGET_ARCH}" | tr ',' ' '); do
+                                case "${abi}" in
+                                    arm64-v8a)   TARGETS="${TARGETS} aarch64-linux-android" ;;
+                                    armeabi-v7a) TARGETS="${TARGETS} armv7-linux-androideabi" ;;
+                                    x86_64)      TARGETS="${TARGETS} x86_64-linux-android" ;;
+                                    x86)         TARGETS="${TARGETS} i686-linux-android" ;;
+                                esac
+                            done
+                            ;;
+                    esac
+                    rustup target add ${TARGETS}
+                    echo "RUST_CACHE_ARCH=$(echo "${TARGET_ARCH}" | tr ',' '-')" >> "${GITHUB_ENV}"
+                    rustc --version
+                    cargo --version
+
+            -   name: Cache Cargo & native DNS tunnel artifacts
+                uses: actions/cache@v5
+                with:
+                    path: |
+                        ~/.cargo/registry/index
+                        ~/.cargo/registry/cache
+                        ~/.cargo/git/db
+                        TMessagesProj/jni/veyra-dnstunnel/target
+                    key: ${{ runner.os }}-rust-dnstunnel-${{ env.RUST_CACHE_ARCH }}-${{ hashFiles('TMessagesProj/jni/veyra-dnstunnel/Cargo.toml', 'TMessagesProj/jni/veyra-dnstunnel/build.rs', 'TMessagesProj/jni/veyra-dnstunnel/csrc/**', 'TMessagesProj/jni/veyra-dnstunnel/src/**') }}
+                    restore-keys: |
+                        ${{ runner.os }}-rust-dnstunnel-${{ env.RUST_CACHE_ARCH }}-
+                        ${{ runner.os }}-rust-dnstunnel-
+
+            -   name: Build native DNS tunnel library
+                run: |
+                    set -euo pipefail
+                    chmod +x TMessagesProj/jni/veyra-dnstunnel/scripts/build_android.sh
+                    TMessagesProj/jni/veyra-dnstunnel/scripts/build_android.sh
 
             -   name: Install ccache and nasm
                 run: |
@@ -258,7 +306,7 @@ jobs:
             -   name: Process and verify generated APKs
                 id: locate_apk
                 env:
-                    VERSION_NAME: ${{ inputs.veyra-version || '13.4.6' }}
+                    VERSION_NAME: ${{ inputs.veyra-version || '13.5.0' }}
                 run: |
                     APK_DIR="${GITHUB_WORKSPACE}/TMessagesProj_AppStandalone/build/outputs/apk/afat/standalone"
                     cd "$APK_DIR"
@@ -321,9 +369,9 @@ jobs:
                         **Veyra** `${{ env.VERSION_NAME }}` ${{ env.VEYRA_CHANNEL == 'stable' && '— Stable Release 🎉' || (env.VEYRA_CHANNEL == 'beta' && '— Beta Build (dev)' || '— Preview Build') }}
                         Target Architecture: `${{ env.TARGET_ARCH == 'all' && 'Universal + Dedicated per-architecture APKs (arm64-v8a, armeabi-v7a, x86, x86_64)' || env.TARGET_ARCH }}`
 
-                        ${{ inputs.veyra-changes || (env.VEYRA_CHANNEL == 'stable' && 'Veyra v13.4.6 — Stable Release' || 'Veyra v13.4.6 beta build from the dev branch.') }}
+                        ${{ inputs.veyra-changes || (env.VEYRA_CHANNEL == 'stable' && 'Veyra v13.5.0 — Stable Release' || 'Veyra v13.5.0 beta build from the dev branch.') }}
                 env:
                     GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-                    VERSION_NAME: ${{ inputs.veyra-version || '13.4.6' }}
-                    RNAME: Veyra ${{ inputs.veyra-version || '13.4.6' }}${{ env.VEYRA_CHANNEL == 'beta' && format(' Beta (build {0})', github.run_number) || (env.VEYRA_CHANNEL == 'preview' && format(' Preview (build {0})', github.run_number) || '') }}
-                    TNAME: v${{ inputs.veyra-version || '13.4.6' }}${{ env.VEYRA_CHANNEL != 'stable' && format('-{0}.{1}', env.VEYRA_CHANNEL, github.run_number) || '' }}
+                    VERSION_NAME: ${{ inputs.veyra-version || '13.5.0' }}
+                    RNAME: Veyra ${{ inputs.veyra-version || '13.5.0' }}${{ env.VEYRA_CHANNEL == 'beta' && format(' Beta (build {0})', github.run_number) || (env.VEYRA_CHANNEL == 'preview' && format(' Preview (build {0})', github.run_number) || '') }}
+                    TNAME: v${{ inputs.veyra-version || '13.5.0' }}${{ env.VEYRA_CHANNEL != 'stable' && format('-{0}.{1}', env.VEYRA_CHANNEL, github.run_number) || '' }}

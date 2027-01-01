@@ -115,7 +115,14 @@ public class VeyraUpdateLayout extends IUpdateLayout {
                 setUpdateText(LocaleController.formatString(R.string.AppUpdateDownloading, (int) (progress * 100)), animated);
             } else {
                 updateLayoutIcon.setIcon(MediaActionDrawable.ICON_DOWNLOAD, true, animated);
-                setUpdateText("Update Veyra", animated);
+                org.veyra.client.VeyraUpdater updater = org.veyra.client.VeyraUpdater.getInstance();
+                if (updater.hasPartialDownload()) {
+                    float partial = updater.getPartialProgress();
+                    updateLayoutIcon.setProgress(partial, false);
+                    setUpdateText("Resume Update (" + (int) (partial * 100) + "%)", animated);
+                } else {
+                    setUpdateText("Update Veyra", animated);
+                }
             }
             if (updateLayout.getTag() != null) {
                 return;

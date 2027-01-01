@@ -22,7 +22,7 @@ public final class VeyraSettingsBackup {
     public static final String FORMAT = "veyra-settings";
     public static final int VERSION = 1;
 
-    private static final String[] FULL_FILES = {"veyra_ui_config", "veyra_ghost", "veyra_scope"};
+    private static final String[] FULL_FILES = {"veyra_ui_config", "veyra_ghost", "veyra_scope", "veyra_action_watch"};
     private static final String UPDATER_FILE = "veyra_updater";
     private static final String[] UPDATER_KEYS = {"autoCheck", "betaChannel"};
     private static final String[] SKIPPED_KEYS = {"memberCounts"};
@@ -180,6 +180,7 @@ public final class VeyraSettingsBackup {
         VeyraUIConfig.load();
         VeyraGhost.load();
         VeyraScope.reloadAll();
+        VeyraActionWatch.reload();
         if (updater != null) {
             SharedPreferences up = prefs(UPDATER_FILE);
             VeyraUpdater u = VeyraUpdater.getInstance();

@@ -17,7 +17,7 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLObject;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -82,10 +82,10 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
     private void loadChats() {
         allChats.clear();
         HashSet<Long> seen = new HashSet<>();
-        ArrayList<TLRPC.Dialog> dialogs = getMessagesController().getAllDialogs();
+        ArrayList<TLGen_Dialog> dialogs = getMessagesController().getAllDialogs();
         if (dialogs != null) {
             for (int a = 0; a < dialogs.size(); a++) {
-                TLRPC.Dialog d = dialogs.get(a);
+                TLGen_Dialog d = dialogs.get(a);
                 if (d != null) {
                     addChat(d.id, seen);
                 }
@@ -116,12 +116,12 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         }
         TLObject obj = null;
         if (did > 0) {
-            TLRPC.User user = VeyraScope.findUser(currentAccount, did);
+            TLGen_User user = VeyraScope.findUser(currentAccount, did);
             if (user != null && !UserObject.isDeleted(user)) {
                 obj = user;
             }
         } else {
-            TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
+            TLGen_Chat chat = VeyraScope.findChat(currentAccount, -did);
             if (chat != null) {
                 obj = chat;
             }
@@ -168,7 +168,7 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
             shown.add(obj);
         }
         if (emptyView != null) {
-            emptyView.setText(currentTab == TAB_CHANGED && TextUtils.isEmpty(q) ? "No manual changes" : "No chats");
+            emptyView.setText(currentTab == TAB_CHANGED && TextUtils.isEmpty(q) ? "No exceptions" : "No chats");
         }
         if (listAdapter != null) {
             listAdapter.notifyDataSetChanged();
@@ -177,24 +177,24 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
     }
 
     private static long getDialogId(TLObject obj) {
-        if (obj instanceof TLRPC.User) {
-            return ((TLRPC.User) obj).id;
-        } else if (obj instanceof TLRPC.Chat) {
-            return -((TLRPC.Chat) obj).id;
+        if (obj instanceof TLGen_User) {
+            return ((TLGen_User) obj).id;
+        } else if (obj instanceof TLGen_Chat) {
+            return -((TLGen_Chat) obj).id;
         }
         return 0;
     }
 
     private String getName(TLObject obj) {
-        if (obj instanceof TLRPC.User) {
-            TLRPC.User user = (TLRPC.User) obj;
+        if (obj instanceof TLGen_User) {
+            TLGen_User user = (TLGen_User) obj;
             if (UserObject.isUserSelf(user)) {
                 return "Saved Messages";
             }
             String n = UserObject.getUserName(user);
             return n != null ? n : "";
-        } else if (obj instanceof TLRPC.Chat) {
-            String t = ((TLRPC.Chat) obj).title;
+        } else if (obj instanceof TLGen_Chat) {
+            String t = ((TLGen_Chat) obj).title;
             return t != null ? t : "";
         }
         return "";
@@ -202,10 +202,10 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
 
     private static String getUsername(TLObject obj) {
         String u = null;
-        if (obj instanceof TLRPC.User) {
-            u = ((TLRPC.User) obj).username;
-        } else if (obj instanceof TLRPC.Chat) {
-            u = ((TLRPC.Chat) obj).username;
+        if (obj instanceof TLGen_User) {
+            u = ((TLGen_User) obj).username;
+        } else if (obj instanceof TLGen_Chat) {
+            u = ((TLGen_Chat) obj).username;
         }
         return u != null ? u : "";
     }
@@ -215,7 +215,7 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         int peer = VeyraScope.classify(currentAccount, did);
         switch (peer) {
             case VeyraScope.PEER_PRIVATE:
-                type = VeyraScope.isContactChat(currentAccount, did) ? "Contact" : "Not a Contact";
+                type = VeyraScope.isContactChat(currentAccount, did) ? "Contact" : "Non-Contact";
                 break;
             case VeyraScope.PEER_BOT: type = "Bot"; break;
             case VeyraScope.PEER_PRIVATE_GROUP: type = "Private Group"; break;
@@ -227,14 +227,14 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         if (peer == VeyraScope.PEER_PRIVATE_GROUP || peer == VeyraScope.PEER_PUBLIC_GROUP) {
             int size = VeyraScope.groupSize(currentAccount, did, scope.effectiveThreshold(currentAccount));
             if (size == VeyraScope.SIZE_SMALL) {
-                type += " \u2022 Small";
+                type += " · Small";
             } else if (size == VeyraScope.SIZE_LARGE) {
-                type += " \u2022 Large";
+                type += " · Large";
             }
         }
         Boolean override = scope.getOverride(currentAccount, did);
         if (override != null) {
-            return type + (override ? " \u2022 Added by you" : " \u2022 Removed by you");
+            return type + (override ? " · Always on" : " · Always off");
         }
         return type;
     }
@@ -253,7 +253,7 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
                 included++;
             }
         }
-        actionBar.setSubtitle(included + " of " + shown.size() + " chats on");
+        actionBar.setSubtitle(included + " of " + shown.size() + " included");
     }
 
     private void setupTabs() {
@@ -317,8 +317,8 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
                 applyFilter();
             }
         });
-        searchItem.setSearchFieldHint("Search");
-        menu.addItem(MENU_SYNC, R.drawable.msg_retry).setContentDescription("Reset Manual Changes");
+        searchItem.setSearchFieldHint(org.telegram.messenger.LocaleController.getString(R.string.Search));
+        menu.addItem(MENU_SYNC, R.drawable.msg_retry).setContentDescription("Reset Exceptions");
 
         fragmentView = new FrameLayout(context);
         FrameLayout frameLayout = (FrameLayout) fragmentView;
@@ -365,15 +365,17 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         if (getParentActivity() == null) {
             return;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle("Reset Manual Changes");
-        builder.setMessage("Remove all manual changes? Every chat will follow your scope rules again.");
-        builder.setPositiveButton("Reset", (dialog, which) -> {
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
+        builder.setTitle("Reset Exceptions");
+        builder.setMessage("Remove all per-chat exceptions? Every chat will follow your scope rules again.");
+        builder.setPositiveButton(org.telegram.messenger.LocaleController.getString(R.string.Reset), (dialog, which) -> {
             scope.clearOverrides(currentAccount);
             applyFilter();
         });
-        builder.setNegativeButton("Cancel", null);
-        showDialog(builder.create());
+        builder.setNegativeButton(org.telegram.messenger.LocaleController.getString(R.string.Cancel), null);
+        AlertDialog alert = builder.create();
+        showDialog(alert);
+        alert.redPositive();
     }
 
     private class ListAdapter extends RecyclerListView.SelectionAdapter {
@@ -396,7 +398,9 @@ public class VeyraIncludedChatsActivity extends BaseFragment {
         @NonNull
         @Override
         public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            return new RecyclerListView.Holder(new GroupCreateUserCell(mContext, 1, 0, false));
+            GroupCreateUserCell cell = new GroupCreateUserCell(mContext, 1, 0, false, false, getResourceProvider());
+            cell.setBackground(Theme.getSelectorDrawable(false));
+            return new RecyclerListView.Holder(cell);
         }
 
         @Override

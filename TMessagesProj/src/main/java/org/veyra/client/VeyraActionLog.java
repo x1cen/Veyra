@@ -17,9 +17,8 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
-import org.telegram.tgnet.tl.TL_account;
 import org.telegram.tgnet.tl.TL_stories;
-import org.telegram.tgnet.tl.TL_update;
+import org.telegram.tlgen.*;
 
 import java.io.File;
 
@@ -196,7 +195,7 @@ public final class VeyraActionLog {
     }
 
     // Private chats with real people: no bots, no yourself, no Telegram service account.
-    private static boolean isLoggableUser(int account, TLRPC.User user) {
+    private static boolean isLoggableUser(int account, TLGen_User user) {
         if (user == null || user.bot || user.self || user.deleted || user.id <= 0 || isServiceId(user.id)) {
             return false;
         }
@@ -210,7 +209,7 @@ public final class VeyraActionLog {
         if (uid <= 0 || isServiceId(uid) || uid == UserConfig.getInstance(account).getClientUserId() || VeyraProtection.isProtectedUser(account, uid)) {
             return false;
         }
-        TLRPC.User user = null;
+        TLGen_User user = null;
         try {
             user = mc.getUser(uid);
         } catch (Throwable ignore) {
@@ -222,13 +221,49 @@ public final class VeyraActionLog {
         return isLoggableUserId(MessagesController.getInstance(account), account, uid);
     }
 
-    // Only people you have a chat with; members of groups you merely share aren't followed.
-    private static boolean hasPrivateChat(MessagesController mc, long uid) {
-        try {
-            return mc.dialogs_dict.get(uid) != null;
-        } catch (Throwable ignore) {
-            return false;
+    // Users we already have a profile baseline or log history for, so peer-deleting a chat does not
+    // silently stop logging their future updates.
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, java.util.Set<Long>> knownUsersByAccount = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final boolean[] knownUsersLoaded = new boolean[UserConfig.MAX_ACCOUNT_COUNT];
+
+    private static java.util.Set<Long> knownUsers(int account) {
+        return knownUsersByAccount.computeIfAbsent(account, k -> java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>()));
+    }
+
+    private static void ensureKnownUsersLoaded(int account) {
+        if (account < 0 || account >= knownUsersLoaded.length || knownUsersLoaded[account]) {
+            return;
         }
+        knownUsersLoaded[account] = true;
+        queue.postRunnable(() -> run(account, db -> {
+            java.util.Set<Long> set = knownUsers(account);
+            SQLiteCursor c = null;
+            try {
+                c = db.queryFinalized("SELECT DISTINCT uid FROM veyra_action_profile UNION SELECT DISTINCT uid FROM veyra_action_log");
+                while (c.next()) {
+                    set.add(c.longValue(0));
+                }
+            } finally {
+                if (c != null) c.dispose();
+            }
+            return null;
+        }));
+    }
+
+    // Only people you have (or had) a private chat with, or actively watch; random group members aren't followed.
+    private static boolean hasPrivateChat(MessagesController mc, int account, long uid) {
+        try {
+            if (mc.dialogs_dict.get(uid) != null) {
+                return true;
+            }
+        } catch (Throwable ignore) {
+        }
+        if (VeyraAntiDelete.isChatDeleted(account, uid, null) || VeyraActionWatch.isWatched(account, uid)) {
+            return true;
+        }
+        ensureKnownUsersLoaded(account);
+        java.util.Set<Long> set = knownUsersByAccount.get(account);
+        return set != null && set.contains(uid);
     }
 
     // ---- hooks ----
@@ -236,14 +271,14 @@ public final class VeyraActionLog {
     // MessagesController.putUser: a full (non-min) user object arrived from the server.
     // The controller is passed in: putUser also runs inside the MessagesController constructor
     // (addSupportUser), where MessagesController.getInstance would build another controller.
-    public static void onUserObject(MessagesController mc, int account, TLRPC.User user) {
+    public static void onUserObject(MessagesController mc, int account, TLGen_User user) {
         if (mc != null && user != null && !user.min && user.deleted && user.id > 0 && !isServiceId(user.id)
                 && !VeyraProtection.isProtectedUser(account, user.id)
-                && user.id != UserConfig.getInstance(account).getClientUserId() && hasPrivateChat(mc, user.id)) {
+                && user.id != UserConfig.getInstance(account).getClientUserId() && hasPrivateChat(mc, account, user.id)) {
             onAccountDeleted(mc, account, user);
             return;
         }
-        if (!isEnabled() || mc == null || user == null || user.min || !isLoggableUser(account, user) || !hasPrivateChat(mc, user.id)) {
+        if (!isEnabled() || mc == null || user == null || user.min || !isLoggableUser(account, user) || !hasPrivateChat(mc, account, user.id)) {
             return;
         }
         final long uid = user.id;
@@ -257,8 +292,14 @@ public final class VeyraActionLog {
         final String emoji = String.valueOf(DialogObject.getEmojiStatusDocumentId(user.emoji_status));
         final String lastSeen = lastSeenValue(user.status);
         final int storyMax = user.stories_max_id != null ? user.stories_max_id.max_id : 0;
-        if (photo != null && photo != 0) {
-            snapshotPhoto(account, uid, user.photo);
+        if (photo != null) {
+            TLGen_User previous = mc.getUser(uid);
+            if (previous != null && previous.photo != null && !previous.photo.personal && previous.photo.photo_id != photo) {
+                snapshotPhoto(account, uid, previous.photo);
+            }
+            if (photo != 0) {
+                snapshotPhoto(account, uid, user.photo);
+            }
         }
         queue.postRunnable(() -> {
             Profile p = profile(account, uid);
@@ -281,9 +322,9 @@ public final class VeyraActionLog {
     // The person deleted their Telegram account. putUser hasn't stored the new object yet, so the
     // controller still holds the account as it was: VeyraDeletedAccounts remembers its name, username
     // and photo. Without it (never loaded), the last values this log saw are used. Logged once.
-    private static void onAccountDeleted(MessagesController mc, int account, TLRPC.User user) {
+    private static void onAccountDeleted(MessagesController mc, int account, TLGen_User user) {
         final long uid = user.id;
-        TLRPC.User previous = null;
+        TLGen_User previous = null;
         try {
             previous = mc.getUser(uid);
         } catch (Throwable ignore) {
@@ -326,6 +367,10 @@ public final class VeyraActionLog {
             if (map != null) {
                 map.remove(uid);
             }
+            java.util.Set<Long> known = knownUsersByAccount.get(account);
+            if (known != null) {
+                known.remove(uid);
+            }
             deletePhotos(account, uid);
             VeyraActionWatch.setWatched(account, uid, false);
             notifyChanged(account, uid);
@@ -333,16 +378,16 @@ public final class VeyraActionLog {
     }
 
     // MessagesController.loadFullUser: the user's full info (bio) arrived from the server.
-    public static void onUserFull(MessagesController mc, int account, TLRPC.UserFull full) {
+    public static void onUserFull(MessagesController mc, int account, TLGen_UserFull full) {
         if (!isEnabled() || mc == null || full == null) {
             return;
         }
-        TLRPC.User user = full.user;
+        TLGen_User user = full.user;
         final long uid = full.id != 0 ? full.id : (user != null ? user.id : 0);
         if (user != null ? !isLoggableUser(account, user) : !isLoggableUserId(mc, account, uid)) {
             return;
         }
-        if (!hasPrivateChat(mc, uid)) {
+        if (!hasPrivateChat(mc, account, uid)) {
             return;
         }
         final String bio = full.about == null ? "" : full.about;
@@ -359,14 +404,14 @@ public final class VeyraActionLog {
 
     // MessagesController.processUpdateArray: every incoming update passes here once.
     // fromDifference: the update arrived late, through getDifference (its timing says nothing).
-    public static void onUpdate(MessagesController mc, int account, TLRPC.Update update, int date, boolean fromDifference) {
+    public static void onUpdate(MessagesController mc, int account, TLGen_Update update, int date, boolean fromDifference) {
         if (!isEnabled() || mc == null || update == null) {
             return;
         }
         try {
-            if (update instanceof TL_update.TL_updateUserName) {
-                TL_update.TL_updateUserName u = (TL_update.TL_updateUserName) update;
-                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
+            if (update instanceof TLGen_Update_updateUserName) {
+                TLGen_Update_updateUserName u = (TLGen_Update_updateUserName) update;
+                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, account, u.user_id)) return;
                 final String name = fullName(u.first_name, u.last_name);
                 final String username = usernames(null, u.usernames);
                 final long uid = u.user_id;
@@ -376,53 +421,35 @@ public final class VeyraActionLog {
                     changed |= compare(account, uid, p, TYPE_USERNAME, username);
                     if (changed) saveProfile(account, uid, p);
                 });
-            } else if (update instanceof TL_update.TL_updateUserPhoto) {
-                TL_update.TL_updateUserPhoto u = (TL_update.TL_updateUserPhoto) update;
-                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
-                if (u.photo != null && u.photo.personal) return;
-                final String photo = String.valueOf(u.photo == null ? 0 : u.photo.photo_id);
-                final long uid = u.user_id;
-                // The controller still holds the previous photo: keep a copy of both for the profile history.
-                TLRPC.User previous = mc.getUser(uid);
-                if (previous != null && previous.photo != null && !previous.photo.personal) {
-                    snapshotPhoto(account, uid, previous.photo);
-                }
-                if (u.photo != null) {
-                    snapshotPhoto(account, uid, u.photo);
-                }
-                queue.postRunnable(() -> {
-                    Profile p = profile(account, uid);
-                    if (compare(account, uid, p, TYPE_PHOTO, photo)) saveProfile(account, uid, p);
-                });
-            } else if (update instanceof TL_update.TL_updateUserPhone) {
-                TL_update.TL_updateUserPhone u = (TL_update.TL_updateUserPhone) update;
-                if (TextUtils.isEmpty(u.phone) || !isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
+            } else if (update instanceof TLGen_Update_updateUserPhone) {
+                TLGen_Update_updateUserPhone u = (TLGen_Update_updateUserPhone) update;
+                if (TextUtils.isEmpty(u.phone) || !isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, account, u.user_id)) return;
                 final String phone = u.phone;
                 final long uid = u.user_id;
                 queue.postRunnable(() -> {
                     Profile p = profile(account, uid);
                     if (compare(account, uid, p, TYPE_PHONE, phone)) saveProfile(account, uid, p);
                 });
-            } else if (update instanceof TL_update.TL_updateUserStatus) {
-                TL_update.TL_updateUserStatus u = (TL_update.TL_updateUserStatus) update;
+            } else if (update instanceof TLGen_Update_updateUserStatus) {
+                TLGen_Update_updateUserStatus u = (TLGen_Update_updateUserStatus) update;
                 final String seen = lastSeenValue(u.status);
-                if (seen != null && isLoggableUserId(mc, account, u.user_id) && hasPrivateChat(mc, u.user_id)) {
+                if (seen != null && isLoggableUserId(mc, account, u.user_id) && hasPrivateChat(mc, account, u.user_id)) {
                     final long seenUid = u.user_id;
                     queue.postRunnable(() -> {
                         Profile p = profile(account, seenUid);
                         if (compare(account, seenUid, p, TYPE_LAST_SEEN, seen)) saveProfile(account, seenUid, p);
                     });
                 }
-                if (!VeyraUIConfig.actionLogOnline) return;
+                if (!VeyraUIConfig.actionLogOnline && !VeyraActionWatch.wantsOnlineTracking(account, u.user_id)) return;
                 final String online;
-                if (u.status instanceof TLRPC.TL_userStatusOnline) {
+                if (u.status instanceof TLGen_UserStatus_userStatusOnline) {
                     online = "1";
-                } else if (u.status instanceof TLRPC.TL_userStatusOffline) {
+                } else if (u.status instanceof TLGen_UserStatus_userStatusOffline) {
                     online = "0";
                 } else {
                     return; // hidden by their privacy settings: nothing to tell
                 }
-                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
+                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, account, u.user_id)) return;
                 final long uid = u.user_id;
                 final int when = online.equals("0") && u.status.expires > 0 ? u.status.expires : now(account, date);
                 queue.postRunnable(() -> {
@@ -435,42 +462,51 @@ public final class VeyraActionLog {
                         insert(account, uid, when, TYPE_ONLINE, 0, old, online, 0, false);
                     }
                 });
-            } else if (update instanceof TL_update.TL_updateUserEmojiStatus) {
-                TL_update.TL_updateUserEmojiStatus u = (TL_update.TL_updateUserEmojiStatus) update;
-                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
+            } else if (update instanceof TLGen_Update_updateUserEmojiStatus) {
+                TLGen_Update_updateUserEmojiStatus u = (TLGen_Update_updateUserEmojiStatus) update;
+                if (!isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, account, u.user_id)) return;
                 final String emoji = String.valueOf(DialogObject.getEmojiStatusDocumentId(u.emoji_status));
                 final long uid = u.user_id;
                 queue.postRunnable(() -> {
                     Profile p = profile(account, uid);
                     if (compare(account, uid, p, TYPE_EMOJI_STATUS, emoji)) saveProfile(account, uid, p);
                 });
-            } else if (update instanceof TL_update.TL_updateUserTyping) {
-                TL_update.TL_updateUserTyping u = (TL_update.TL_updateUserTyping) update;
-                if (!VeyraUIConfig.actionLogTyping || u.top_msg_id != 0 || !isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, u.user_id)) return;
+            } else if (update instanceof TLGen_Update_updateUserTyping) {
+                TLGen_Update_updateUserTyping u = (TLGen_Update_updateUserTyping) update;
+                boolean trackUnsent = VeyraUIConfig.actionLogTyping || VeyraActionWatch.wantsTypingTracking(account, u.user_id);
+                boolean liveWatch = VeyraActionWatch.wantsLiveTyping(account, u.user_id);
+                if ((!trackUnsent && !liveWatch) || u.top_msg_id != 0 || !isLoggableUserId(mc, account, u.user_id) || !hasPrivateChat(mc, account, u.user_id)) return;
                 String kind;
-                if (u.action instanceof TLRPC.TL_sendMessageTypingAction) {
+                if (u.action instanceof TLGen_SendMessageAction_sendMessageTypingAction) {
                     kind = TYPING_TEXT;
-                } else if (u.action instanceof TLRPC.TL_sendMessageRecordAudioAction) {
+                } else if (u.action instanceof TLGen_SendMessageAction_sendMessageRecordAudioAction) {
                     kind = TYPING_VOICE;
-                } else if (u.action instanceof TLRPC.TL_sendMessageRecordRoundAction) {
+                } else if (u.action instanceof TLGen_SendMessageAction_sendMessageRecordRoundAction) {
                     kind = TYPING_ROUND;
-                } else if (u.action instanceof TLRPC.TL_sendMessageCancelAction) {
+                } else if (u.action instanceof TLGen_SendMessageAction_sendMessageCancelAction) {
                     kind = null;
                 } else {
                     return; // choosing a sticker, uploading, ...: not typing
                 }
-                onTyping(account, u.user_id, kind, now(account, 0));
-            } else if (update instanceof TL_update.TL_updateReadHistoryOutbox) {
-                TL_update.TL_updateReadHistoryOutbox u = (TL_update.TL_updateReadHistoryOutbox) update;
-                if (fromDifference || !(u.peer instanceof TLRPC.TL_peerUser)) return;
+                if (liveWatch && kind != null) {
+                    final long typingUid = u.user_id;
+                    final String liveKind = kind;
+                    queue.postRunnable(() -> VeyraActionWatch.onLiveTyping(account, typingUid, liveKind));
+                }
+                if (trackUnsent) {
+                    onTyping(account, u.user_id, kind, now(account, 0));
+                }
+            } else if (update instanceof TLGen_Update_updateReadHistoryOutbox) {
+                TLGen_Update_updateReadHistoryOutbox u = (TLGen_Update_updateReadHistoryOutbox) update;
+                if (fromDifference || !(u.peer instanceof TLGen_Peer_peerUser)) return;
                 final long uid = u.peer.user_id;
-                if (!isLoggableUserId(mc, account, uid) || !hasPrivateChat(mc, uid)) return;
+                if (!isLoggableUserId(mc, account, uid) || !hasPrivateChat(mc, account, uid)) return;
                 onReadOutbox(account, uid, u.max_id, now(account, date));
-            } else if (update instanceof TL_stories.TL_updateStory) {
-                TL_stories.TL_updateStory u = (TL_stories.TL_updateStory) update;
-                if (!(u.peer instanceof TLRPC.TL_peerUser) || !(u.story instanceof TL_stories.TL_storyItem)) return;
+            } else if (update instanceof TLGen_Update_updateStory) {
+                TLGen_Update_updateStory u = (TLGen_Update_updateStory) update;
+                if (!(u.peer instanceof TLGen_Peer_peerUser) || !(u.story instanceof TL_stories.TL_storyItem)) return;
                 final long uid = u.peer.user_id;
-                if (!isLoggableUserId(mc, account, uid) || !hasPrivateChat(mc, uid)) return;
+                if (!isLoggableUserId(mc, account, uid) || !hasPrivateChat(mc, account, uid)) return;
                 final int storyId = u.story.id;
                 queue.postRunnable(() -> {
                     Profile p = profile(account, uid);
@@ -486,23 +522,23 @@ public final class VeyraActionLog {
 
     // "1" = last seen visible (online/offline), "0" = hidden by their privacy settings, null = unknown or
     // hidden only because you hid yours (by_me): that says nothing about them.
-    private static String lastSeenValue(TLRPC.UserStatus status) {
+    private static String lastSeenValue(TLGen_UserStatus status) {
         if (status == null) {
             return null;
         }
-        if (status instanceof TLRPC.TL_userStatusOnline || status instanceof TLRPC.TL_userStatusOffline) {
+        if (status instanceof TLGen_UserStatus_userStatusOnline || status instanceof TLGen_UserStatus_userStatusOffline) {
             return "1";
         }
         if (status.by_me) {
             return null;
         }
-        if (status instanceof TLRPC.TL_userStatusRecently || status instanceof TLRPC.TL_userStatusLastWeek || status instanceof TLRPC.TL_userStatusLastMonth) {
+        if (status instanceof TLGen_UserStatus_userStatusRecently || status instanceof TLGen_UserStatus_userStatusLastWeek || status instanceof TLGen_UserStatus_userStatusLastMonth) {
             return "0";
         }
         return null;
     }
 
-    private static String birthdayValue(TL_account.TL_birthday b) {
+    private static String birthdayValue(TLGen_Birthday b) {
         if (b == null || b.day <= 0 || b.month <= 0) {
             return "";
         }
@@ -727,23 +763,29 @@ public final class VeyraActionLog {
         try {
             SQLiteDatabase db = MessagesStorage.getInstance(account).getDatabase();
             if (db == null) return;
-            String list = TextUtils.join(",", ids);
-            String sql = dialogId != 0
-                    ? String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND uid = %d", list, dialogId)
-                    : String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND is_channel = 0 AND uid > 0", list);
-            cursor = db.queryFinalized(sql);
-            while (cursor.next()) {
-                long uid = cursor.longValue(0);
-                TLRPC.Message msg = readMessage(cursor, 1);
-                if (msg == null || msg.isDeleted || uid <= 0 || VeyraAntiDelete.isSelfDeleted(account, uid, msg.id)) {
-                    continue;
+            for (int start = 0; start < ids.size(); start += 500) {
+                String list = TextUtils.join(",", ids.subList(start, Math.min(ids.size(), start + 500)));
+                String sql = dialogId != 0
+                        ? String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND uid = %d", list, dialogId)
+                        : String.format(Locale.US, "SELECT uid, data FROM messages_v2 WHERE mid IN(%s) AND is_channel = 0 AND uid > 0", list);
+                cursor = db.queryFinalized(sql);
+                while (cursor.next()) {
+                    long uid = cursor.longValue(0);
+                    TLRPC.Message msg = readMessage(cursor, 1);
+                    if (msg == null || msg.isDeleted || uid <= 0
+                            || VeyraAntiDelete.isSelfDeleted(account, uid, msg.id)
+                            || VeyraAntiDelete.isMessageDeleted(account, uid, msg.id)) {
+                        continue;
+                    }
+                    ArrayList<TLRPC.Message> arr = byUser.get(uid);
+                    if (arr == null) {
+                        arr = new ArrayList<>();
+                        byUser.put(uid, arr);
+                    }
+                    arr.add(msg);
                 }
-                ArrayList<TLRPC.Message> arr = byUser.get(uid);
-                if (arr == null) {
-                    arr = new ArrayList<>();
-                    byUser.put(uid, arr);
-                }
-                arr.add(msg);
+                cursor.dispose();
+                cursor = null;
             }
         } catch (Throwable t) {
             FileLog.e(t);
@@ -821,13 +863,19 @@ public final class VeyraActionLog {
         });
     }
 
-    // VeyraDatabase: the other person deleted the whole chat for both sides.
+    // VeyraDatabase / MessagesStorage: the other person deleted the whole chat for both sides.
     public static void onChatWiped(int account, long dialogId) {
         if (!isEnabled() || dialogId <= 0 || !isLoggableUserId(account, dialogId)) {
             return;
         }
         final int when = now(account, 0);
-        queue.postRunnable(() -> insert(account, dialogId, when, TYPE_CHAT_WIPED, 0, null, null, 0, false));
+        queue.postRunnable(() -> {
+            Entry last = lastEntry(account, dialogId, TYPE_CHAT_WIPED, 0);
+            if (last != null && Math.abs(when - last.date) <= MERGE_WINDOW) {
+                return;
+            }
+            insert(account, dialogId, when, TYPE_CHAT_WIPED, 0, null, null, 0, false);
+        });
     }
 
     // ---- reading ----
@@ -1029,7 +1077,13 @@ public final class VeyraActionLog {
 
     // Called when the Veyra database of an account was replaced or wiped.
     public static void resetCache(int account) {
-        queue.postRunnable(() -> profiles.remove(account));
+        queue.postRunnable(() -> {
+            profiles.remove(account);
+            knownUsersByAccount.remove(account);
+            if (account >= 0 && account < knownUsersLoaded.length) {
+                knownUsersLoaded[account] = false;
+            }
+        });
     }
 
     // Runs after every write that is already queued, e.g. before the database file is copied.
@@ -1096,11 +1150,23 @@ public final class VeyraActionLog {
 
     private static int insertsSincePrune;
 
+    private static boolean isTypeEnabledForUser(int account, long uid, int type) {
+        if (isTypeEnabled(type)) {
+            return true;
+        }
+        if (type == TYPE_ONLINE && VeyraActionWatch.wantsOnlineTracking(account, uid)) {
+            return true;
+        }
+        return type == TYPE_TYPED_NOT_SENT && VeyraActionWatch.wantsTypingTracking(account, uid);
+    }
+
     private static void insert(int account, long uid, int date, int type, int mid, String oldValue, String newValue, int extra, boolean merge) {
-        if (!isEnabled() || !isTypeEnabled(type)) {
+        if (!isEnabled() || !isTypeEnabledForUser(account, uid, type)) {
             return;
         }
+        knownUsers(account).add(uid);
         run(account, db -> {
+            boolean mergedUpdate = false;
             if (merge) {
                 SQLiteCursor c = null;
                 try {
@@ -1120,23 +1186,25 @@ public final class VeyraActionLog {
                             st.bindLong(4, id);
                             st.step();
                             st.dispose();
-                            return null;
+                            mergedUpdate = true;
                         }
                     }
                 } finally {
                     if (c != null) c.dispose();
                 }
             }
-            SQLitePreparedStatement st = db.executeFast("INSERT INTO veyra_action_log (uid, date, type, mid, old_value, new_value, extra) VALUES (?, ?, ?, ?, ?, ?, ?)");
-            st.bindLong(1, uid);
-            st.bindInteger(2, date);
-            st.bindInteger(3, type);
-            st.bindInteger(4, mid);
-            bind(st, 5, oldValue);
-            bind(st, 6, newValue);
-            st.bindInteger(7, extra);
-            st.step();
-            st.dispose();
+            if (!mergedUpdate) {
+                SQLitePreparedStatement st = db.executeFast("INSERT INTO veyra_action_log (uid, date, type, mid, old_value, new_value, extra) VALUES (?, ?, ?, ?, ?, ?, ?)");
+                st.bindLong(1, uid);
+                st.bindInteger(2, date);
+                st.bindInteger(3, type);
+                st.bindInteger(4, mid);
+                bind(st, 5, oldValue);
+                bind(st, 6, newValue);
+                st.bindInteger(7, extra);
+                st.step();
+                st.dispose();
+            }
             if (VeyraActionWatch.isWatched(account, uid)) {
                 Entry e = new Entry();
                 e.uid = uid;
@@ -1148,7 +1216,7 @@ public final class VeyraActionLog {
                 e.extra = extra;
                 VeyraActionWatch.onEvent(account, e);
             }
-            if (++insertsSincePrune >= 100) {
+            if (!mergedUpdate && ++insertsSincePrune >= 100) {
                 insertsSincePrune = 0;
                 db.executeFast(String.format(Locale.US,
                         "DELETE FROM veyra_action_log WHERE uid = %d AND id NOT IN (SELECT id FROM veyra_action_log WHERE uid = %d ORDER BY date DESC, id DESC LIMIT %d)",
@@ -1263,6 +1331,7 @@ public final class VeyraActionLog {
         if (p.dirty.isEmpty()) {
             return;
         }
+        knownUsers(account).add(uid);
         run(account, db -> {
             SQLitePreparedStatement st = db.executeFast("INSERT OR REPLACE INTO veyra_action_profile (uid, type, value) VALUES (?, ?, ?)");
             try {
@@ -1306,11 +1375,11 @@ public final class VeyraActionLog {
         return (f + " " + l).trim();
     }
 
-    private static String usernames(String single, ArrayList<TLRPC.TL_username> list) {
+    private static String usernames(String single, ArrayList<TLGen_Username> list) {
         StringBuilder sb = new StringBuilder();
         if (list != null) {
             for (int i = 0; i < list.size(); i++) {
-                TLRPC.TL_username u = list.get(i);
+                TLGen_Username u = list.get(i);
                 if (u != null && u.active && !TextUtils.isEmpty(u.username)) {
                     if (sb.length() > 0) sb.append(' ');
                     sb.append('@').append(u.username);

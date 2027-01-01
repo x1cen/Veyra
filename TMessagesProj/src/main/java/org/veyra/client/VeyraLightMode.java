@@ -17,6 +17,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 /**
  * Light Mode: spends as little bandwidth as possible on very slow connections.
@@ -60,6 +61,9 @@ public final class VeyraLightMode {
     }
 
     public static boolean isActive() {
+        if (org.veyra.client.dnstunnel.VeyraDnsTunnelManager.shouldApplyAutoLightMode()) {
+            return true;
+        }
         if (!VeyraUIConfig.lightEnabled) {
             return false;
         }
@@ -81,6 +85,9 @@ public final class VeyraLightMode {
 
     /** Why auto mode is on right now, or null. Only meaningful after {@link #isActive()}. */
     public static String autoReason() {
+        if (org.veyra.client.dnstunnel.VeyraDnsTunnelManager.shouldApplyAutoLightMode()) {
+            return "DNS Tunnel";
+        }
         return VeyraUIConfig.lightEnabled && VeyraUIConfig.lightAuto && autoSlow ? autoReason : null;
     }
 
@@ -169,15 +176,15 @@ public final class VeyraLightMode {
                 return true; // video avatar
             }
         }
-        if (parent instanceof TLRPC.TL_availableReaction) {
-            TLRPC.TL_availableReaction reaction = (TLRPC.TL_availableReaction) parent;
+        if (parent instanceof TLGen_AvailableReaction) {
+            TLGen_AvailableReaction reaction = (TLGen_AvailableReaction) parent;
             TLRPC.Document document = location.document;
             if (document != null && (isSame(document, reaction.center_icon) || isSame(document, reaction.static_icon))) {
                 return false; // the small icon on a reaction button
             }
             return VeyraUIConfig.lightNoEffects;
         }
-        if (parent instanceof TLRPC.TL_availableEffect) {
+        if (parent instanceof TLGen_AvailableEffect) {
             return VeyraUIConfig.lightNoEffects;
         }
         TLRPC.Document document = location.document;
@@ -383,7 +390,7 @@ public final class VeyraLightMode {
             if (controller.isDialogMuted(-channelId, 0)) {
                 return true;
             }
-            TLRPC.Dialog dialog = controller.dialogs_dict.get(-channelId);
+            TLGen_Dialog dialog = controller.dialogs_dict.get(-channelId);
             return dialog != null && dialog.folder_id == 1;
         } catch (Throwable ignore) {
             return false;

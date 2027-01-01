@@ -287,6 +287,10 @@ public class VeyraUpdateAlertDialog extends BottomSheet {
         addInfoRow(card, "Release", updater.isPrerelease() ? "Beta" : "Stable");
         if (updater.getFileSize() > 0) {
             addInfoRow(card, "Download size", AndroidUtilities.formatFileSize(updater.getFileSize()));
+            long partialBytes = updater.getPartialDownloadedBytes();
+            if (partialBytes > 0) {
+                addInfoRow(card, "Downloaded", AndroidUtilities.formatFileSize(partialBytes) + " / " + AndroidUtilities.formatFileSize(updater.getFileSize()));
+            }
         }
         if (updater.getPublishedAt() > 0) {
             addInfoRow(card, "Released", LocaleController.formatDateTime(updater.getPublishedAt(), true));
@@ -336,7 +340,12 @@ public class VeyraUpdateAlertDialog extends BottomSheet {
                 dismiss();
             });
         } else {
-            doneButton.setText(LocaleController.formatString(R.string.AppUpdateDownloadNow), false);
+            if (updater.hasPartialDownload()) {
+                int pct = (int) (updater.getPartialProgress() * 100);
+                doneButton.setText("Resume Download (" + pct + "%)", false);
+            } else {
+                doneButton.setText(LocaleController.formatString(R.string.AppUpdateDownloadNow), false);
+            }
             doneButton.setOnClickListener(v -> {
                 ApplicationLoader.applicationLoaderInstance.downloadUpdate();
                 dismiss();

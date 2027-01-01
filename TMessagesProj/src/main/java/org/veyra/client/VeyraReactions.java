@@ -14,6 +14,7 @@ import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -108,7 +109,7 @@ public final class VeyraReactions {
         final HashSet<String> mine = new HashSet<>();
         boolean min;
 
-        static State of(TLRPC.MessageReactions r, long selfId) {
+        static State of(TLGen_MessageReactions r, long selfId) {
             State s = new State();
             if (r == null) {
                 return s;
@@ -129,7 +130,7 @@ public final class VeyraReactions {
             }
             if (r.recent_reactions != null) {
                 for (int i = 0; i < r.recent_reactions.size(); i++) {
-                    TLRPC.MessagePeerReaction pr = r.recent_reactions.get(i);
+                    TLGen_MessagePeerReaction pr = r.recent_reactions.get(i);
                     if (pr == null || pr.peer_id == null) {
                         continue;
                     }
@@ -191,7 +192,7 @@ public final class VeyraReactions {
     };
 
     // MessagesStorage.updateMessageReactions (storage queue): the stored state and the new one.
-    public static void onReactionsUpdate(int account, long did, int mid, TLRPC.MessageReactions before, TLRPC.MessageReactions after) {
+    public static void onReactionsUpdate(int account, long did, int mid, TLGen_MessageReactions before, TLGen_MessageReactions after) {
         if (!isAnyEnabled() || did == 0 || mid <= 0 || DialogObject.isEncryptedDialog(did) || VeyraProtection.isProtectedDialog(account, did)) {
             return;
         }
@@ -214,7 +215,7 @@ public final class VeyraReactions {
     // basic groups get reaction changes as edited messages. The stored copy gives the earlier state.
     // hidden: the edit isn't shown as one (edit_hide), as for a reaction change. A visible edit (new text)
     // without a reactions field says nothing about reactions, so it must not read as "all taken back".
-    public static void onMessageEdited(int account, long did, int mid, TLRPC.MessageReactions after, boolean hidden) {
+    public static void onMessageEdited(int account, long did, int mid, TLGen_MessageReactions after, boolean hidden) {
         if (!isAnyEnabled() || did == 0 || mid <= 0 || DialogObject.isEncryptedDialog(did) || VeyraProtection.isProtectedDialog(account, did)) {
             return;
         }
@@ -228,7 +229,7 @@ public final class VeyraReactions {
         process(account, did, mid, stored.reactions, after, stored);
     }
 
-    private static void process(int account, long did, int mid, TLRPC.MessageReactions beforeObj, TLRPC.MessageReactions afterObj, TLRPC.Message msg) {
+    private static void process(int account, long did, int mid, TLGen_MessageReactions beforeObj, TLGen_MessageReactions afterObj, TLRPC.Message msg) {
         try {
             long selfId = UserConfig.getInstance(account).getClientUserId();
             String key = account + "_" + did + "_" + mid;

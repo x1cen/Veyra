@@ -1,0 +1,7 @@
+{
+    global:
+        Java_org_veyra_client_dnstunnel_*;
+        JNI_On*;
+    local:
+        *;
+};

@@ -100,7 +100,17 @@ public class ProxySettingsActivity extends BaseFragment {
     private TextSettingsCell shareCell;
     private TextSettingsCell pasteCell;
     private SimpleActionBarDoneButton doneItem;
-    private RadioCell[] typeCell = new RadioCell[3];
+    // Veyra: list native DNS tunnel protocols alongside Telegram's built-in proxy types.
+    private static final ProxySettings.Type[] VEYRA_PROXY_TYPES = {
+            ProxySettings.Type.SOCKS5,
+            ProxySettings.Type.MTPROTO,
+            ProxySettings.Type.WEB,
+            ProxySettings.Type.DNSTT,
+            ProxySettings.Type.SLIPSTREAM,
+            ProxySettings.Type.NOIZDNS,
+            ProxySettings.Type.VAYDNS
+    };
+    private RadioCell[] typeCell = new RadioCell[VEYRA_PROXY_TYPES.length];
     private ProxySettings.Type currentType;
 
     private ProxySettings pasteProxySettings;
@@ -116,6 +126,13 @@ public class ProxySettingsActivity extends BaseFragment {
     private boolean addingNewProxy;
 
     private SharedConfig.ProxyInfo currentProxyInfo;
+    // Veyra: per-SOCKS5/DNS toggles for routing calls (default On) and in-app browser (default Off), plus DNS tunnel UI helper.
+    private org.telegram.ui.Cells.TextCheckCell veyraProxyCallsCell;
+    private org.telegram.ui.Cells.TextCheckCell veyraProxyBrowserCell;
+    private ShadowSectionCell veyraProxyOptionsShadow;
+    private boolean veyraUseForCalls = true;
+    private boolean veyraUseForBrowser = false;
+    private VeyraProxySettingsHelper veyraDnsHelper;
 
     private boolean ignoreOnTextChange;
 
@@ -222,14 +239,33 @@ public class ProxySettingsActivity extends BaseFragment {
                         return;
                     }
 
-                    currentProxyInfo.settings = ProxySettings.builder()
-                        .setType(currentType)
-                        .setAddress(inputFields[FIELD_IP].getText().toString())
-                        .setPort(currentType == ProxySettings.Type.WEB ? 0 : Utilities.parseInt(inputFields[FIELD_PORT].getText().toString()))
-                        .setUser(currentType == ProxySettings.Type.SOCKS5 ? inputFields[FIELD_USER].getText().toString() : "")
-                        .setPassword(currentType == ProxySettings.Type.SOCKS5 ? inputFields[FIELD_PASSWORD].getText().toString() : "")
-                        .setSecret(currentType != ProxySettings.Type.SOCKS5 ? inputFields[FIELD_SECRET].getText().toString() : "")
-                        .build();
+                    if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentType)) { // Veyra: build DNS tunnel ProxySettings from inline fields + advanced config
+                        currentProxyInfo.settings = veyraDnsHelper.buildProxySettings(
+                                currentType,
+                                inputFields[FIELD_IP].getText().toString(),
+                                inputFields[FIELD_USER].getText().toString(),
+                                inputFields[FIELD_PASSWORD].getText().toString()
+                        );
+                    } else {
+                        currentProxyInfo.settings = ProxySettings.builder()
+                            .setType(currentType)
+                            .setAddress(inputFields[FIELD_IP].getText().toString())
+                            .setPort(currentType == ProxySettings.Type.WEB ? 0 : Utilities.parseInt(inputFields[FIELD_PORT].getText().toString()))
+                            .setUser(currentType == ProxySettings.Type.SOCKS5 ? inputFields[FIELD_USER].getText().toString() : "")
+                            .setPassword(currentType == ProxySettings.Type.SOCKS5 ? inputFields[FIELD_PASSWORD].getText().toString() : "")
+                            .setSecret(currentType != ProxySettings.Type.SOCKS5 ? inputFields[FIELD_SECRET].getText().toString() : "")
+                            .build();
+                    }
+                    if (!addingNewProxy) {
+                        currentProxyInfo.availableCheckTime = 0;
+                    }
+
+                    if (org.veyra.client.VeyraProxyRouting.supportsRouting(currentType)) {
+                        // Veyra: persist Calls and In-App Browser routing flags before applying proxy settings.
+                        org.veyra.client.VeyraProxyRouting.setProxyOptions(currentProxyInfo.settings, veyraUseForCalls, veyraUseForBrowser);
+                    } else {
+                        org.veyra.client.VeyraProxyRouting.syncBrowserProxy();
+                    }
 
                     SharedPreferences preferences = MessagesController.getGlobalMainSettings();
                     SharedPreferences.Editor editor = preferences.edit();
@@ -288,18 +324,22 @@ public class ProxySettingsActivity extends BaseFragment {
 
         final View.OnClickListener typeCellClickListener = view -> setProxyType(ProxySettings.intToType((Integer) view.getTag()), true);
 
-        for (int a = 0; a < 3; a++) {
-            ProxySettings.Type t = ProxySettings.intToType(a);
+        for (int a = 0; a < VEYRA_PROXY_TYPES.length; a++) {
+            ProxySettings.Type t = VEYRA_PROXY_TYPES[a];
+            boolean needDivider = a < VEYRA_PROXY_TYPES.length - 1;
 
             typeCell[a] = new RadioCell(context);
             ThemeBind.selectorBackground(typeCell[a], Theme.getSelectorDrawable(true), ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
-            typeCell[a].setTag(a);
-            if (a == 0) {
-                typeCell[a].setText(LocaleController.getString(R.string.UseProxySocks5), t == currentType, true);
-            } else if (a == 1) {
-                typeCell[a].setText(LocaleController.getString(R.string.UseProxyTelegram), t == currentType, true);
+            typeCell[a].setTag(ProxySettings.typeToInt(t));
+            if (t == ProxySettings.Type.SOCKS5) {
+                typeCell[a].setText(LocaleController.getString(R.string.UseProxySocks5), t == currentType, needDivider);
+            } else if (t == ProxySettings.Type.MTPROTO) {
+                typeCell[a].setText(LocaleController.getString(R.string.UseProxyTelegram), t == currentType, needDivider);
+            } else if (t == ProxySettings.Type.WEB) {
+                typeCell[a].setText(LocaleController.getString(R.string.UseProxyWeb), t == currentType, needDivider);
             } else {
-                typeCell[a].setText(LocaleController.getString(R.string.UseProxyWeb), t == currentType, false);
+                // Veyra: show DNSTT, Slipstream, NoizDNS, and VayDNS right alongside Telegram's proxy protocols.
+                typeCell[a].setText(org.veyra.client.dnstunnel.VeyraDnsProxy.radioLabel(t), t == currentType, needDivider);
             }
             linearLayout2.addView(typeCell[a], LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
             typeCell[a].setOnClickListener(typeCellClickListener);
@@ -448,7 +488,9 @@ public class ProxySettingsActivity extends BaseFragment {
                     break;
                 case FIELD_SECRET:
                     inputFields[a].setHintText(LocaleController.getString(R.string.UseProxySecret));
-                    inputFields[a].setText(currentProxyInfo.settings.getSecret());
+                    if (!org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentProxyInfo.settings.getType())) { // Veyra: keep DNS config JSON out of MTProto/WEB secret input
+                        inputFields[a].setText(currentProxyInfo.settings.getSecret());
+                    }
                     break;
             }
             inputFields[a].setSelection(inputFields[a].length());
@@ -458,6 +500,9 @@ public class ProxySettingsActivity extends BaseFragment {
 
             inputFields[a].setOnEditorActionListener((textView, i, keyEvent) -> {
                 if (i == EditorInfo.IME_ACTION_NEXT) {
+                    if (veyraDnsHelper != null && veyraDnsHelper.focusNextVisibleField(textView)) { // Veyra: step across visible fields including DNS inputs
+                        return true;
+                    }
                     int num = (Integer) textView.getTag();
                     if (num + 1 < inputFields.length) {
                         num++;
@@ -472,6 +517,20 @@ public class ProxySettingsActivity extends BaseFragment {
             });
         }
 
+        // Veyra: insert Telegram-styled Public Key and DNS Resolvers / DoH URL inline inputs into inputFieldsContainer.
+        veyraDnsHelper = new VeyraProxySettingsHelper(
+                this,
+                context,
+                currentProxyInfo.settings,
+                () -> checkShareDone(true),
+                () -> {
+                    if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentType) && bottomCells[1] != null) {
+                        bottomCells[1].setText(org.veyra.client.dnstunnel.VeyraDnsProxy.infoText(currentType, veyraDnsHelper.isDohActive(currentType)));
+                    }
+                }
+        );
+        veyraDnsHelper.attachInputFields(inputFieldsContainer, 2);
+
         for (int i = 0; i < 2; i++) {
             bottomCells[i] = new TextInfoPrivacyCell(context);
             if (i == 0) {
@@ -483,6 +542,33 @@ public class ProxySettingsActivity extends BaseFragment {
             linearLayout2.addView(bottomCells[i], LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
 
+        // Veyra: SOCKS5 & DNS tunnel routing toggles (Calls default On, In-App Browser default Off).
+        boolean veyraExistingRoutable = !addingNewProxy && org.veyra.client.VeyraProxyRouting.supportsRouting(currentProxyInfo.settings.getType());
+        veyraUseForCalls = !veyraExistingRoutable || org.veyra.client.VeyraProxyRouting.isUseForCalls(currentProxyInfo.settings);
+        veyraUseForBrowser = veyraExistingRoutable && org.veyra.client.VeyraProxyRouting.isUseForBrowser(currentProxyInfo.settings);
+
+        veyraProxyCallsCell = new org.telegram.ui.Cells.TextCheckCell(context);
+        ThemeBind.selectorBackground(veyraProxyCallsCell, Theme.getSelectorDrawable(true), ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
+        veyraProxyCallsCell.setTextAndValueAndCheck("Use for Calls", "Route voice and video calls through this proxy", veyraUseForCalls, true, true);
+        veyraProxyCallsCell.setOnClickListener(v -> {
+            veyraUseForCalls = !veyraUseForCalls;
+            veyraProxyCallsCell.setChecked(veyraUseForCalls);
+        });
+        linearLayout2.addView(veyraProxyCallsCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        veyraProxyBrowserCell = new org.telegram.ui.Cells.TextCheckCell(context);
+        ThemeBind.selectorBackground(veyraProxyBrowserCell, Theme.getSelectorDrawable(true), ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
+        veyraProxyBrowserCell.setTextAndValueAndCheck("Use for In-App Browser", "Route Telegram's in-app browser through this proxy", veyraUseForBrowser, true, false);
+        veyraProxyBrowserCell.setOnClickListener(v -> {
+            veyraUseForBrowser = !veyraUseForBrowser;
+            veyraProxyBrowserCell.setChecked(veyraUseForBrowser);
+        });
+        linearLayout2.addView(veyraProxyBrowserCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        veyraProxyOptionsShadow = new ShadowSectionCell(context);
+        linearLayout2.addView(veyraProxyOptionsShadow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        veyraDnsHelper.attachOptionRows(linearLayout2, veyraProxyOptionsShadow);
+
         pasteCell = new TextSettingsCell(fragmentView.getContext());
         ThemeBind.selectorBackground(pasteCell, Theme.getSelectorDrawable(true), ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
         pasteCell.setText(LocaleController.getString(R.string.PasteFromClipboard), false);
@@ -490,6 +576,28 @@ public class ProxySettingsActivity extends BaseFragment {
         pasteCell.setOnClickListener(v -> {
             if (pasteProxySettings != null) {
                 final ProxySettings.Type pasteType = pasteProxySettings.getType();
+                if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(pasteType)) { // Veyra: populate DNS tunnel fields from pasted slipnet:// or dnst:// link
+                    veyraDnsHelper.applyPastedSettings(
+                            pasteProxySettings,
+                            pasteString,
+                            inputFields[FIELD_IP],
+                            inputFields[FIELD_USER],
+                            inputFields[FIELD_PASSWORD]
+                    );
+                    if (currentType == pasteType) {
+                        AndroidUtilities.hideKeyboard(inputFieldsContainer.findFocus());
+                        veyraDnsHelper.onProxyTypeChanged(pasteType, true, inputFields[FIELD_IP], veyraProxyBrowserCell);
+                        bottomCells[1].setText(org.veyra.client.dnstunnel.VeyraDnsProxy.infoText(pasteType, veyraDnsHelper.isDohActive(pasteType)));
+                        checkShareDone(true);
+                    } else {
+                        setProxyType(pasteType, true, () -> {
+                            AndroidUtilities.hideKeyboard(inputFieldsContainer.findFocus());
+                            inputFields[FIELD_PORT].setText(null);
+                            inputFields[FIELD_SECRET].setText(null);
+                        });
+                    }
+                    return;
+                }
 
                 for (int i = 0; i < inputFields.length; i++) {
                     if (pasteType == ProxySettings.Type.SOCKS5 && i == FIELD_SECRET) {
@@ -570,13 +678,22 @@ public class ProxySettingsActivity extends BaseFragment {
             String secret = inputFields[FIELD_SECRET].getText().toString();
             String url;
             try {
+                if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentType)) { // Veyra: share DNS tunnel proxy as veyranet:// link + QR code
+                    ProxySettings dnsSettings = veyraDnsHelper.buildProxySettings(currentType, address, user, password);
+                    if (dnsSettings.isValid()) {
+                        showShareQrCode(context, dnsSettings.getLink());
+                    }
+                    return;
+                }
                 if (currentType == ProxySettings.Type.WEB) {
-                    showShareQrCode(context, ProxySettings.builder()
+                    ProxySettings webSettings = ProxySettings.builder()
                         .setType(currentType)
                         .setAddress(address)
                         .setSecret(secret)
-                        .build()
-                        .getLink());
+                        .build();
+                    if (webSettings.isValid()) { // Veyra: share normalized WEB proxy link + QR code
+                        showShareQrCode(context, webSettings.getLink());
+                    }
                     return;
                 }
                 if (!TextUtils.isEmpty(address)) {
@@ -720,11 +837,20 @@ public class ProxySettingsActivity extends BaseFragment {
         if (shareCell == null || doneItem == null || inputFields[FIELD_IP] == null || inputFields[FIELD_PORT] == null) {
             return;
         }
-        boolean enabled = currentType == ProxySettings.Type.WEB
-                ? !TextUtils.isEmpty(WebProxyTransport.normalizeHost(inputFields[FIELD_IP].getText().toString()))
-                    && WebProxyTransport.isValidSecret(inputFields[FIELD_SECRET].getText().toString())
-                : inputFields[FIELD_IP].length() != 0
+        boolean enabled;
+        if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentType)) { // Veyra: validate DNS tunnel domain, pubkey, and resolvers/DoH URL
+            enabled = veyraDnsHelper != null && veyraDnsHelper.isValid(currentType, inputFields[FIELD_IP].getText().toString());
+        } else if (currentType == ProxySettings.Type.WEB) { // Veyra: validate WEB proxy via ProxySettings (supports host/path, https://, and marked/base64 secrets)
+            enabled = ProxySettings.builder()
+                    .setType(ProxySettings.Type.WEB)
+                    .setAddress(inputFields[FIELD_IP].getText().toString())
+                    .setSecret(inputFields[FIELD_SECRET].getText().toString())
+                    .build()
+                    .isValid();
+        } else {
+            enabled = inputFields[FIELD_IP].length() != 0
                     && Utilities.parseInt(inputFields[FIELD_PORT].getText().toString()) != 0;
+        }
         setShareDoneEnabled(enabled, animated);
     }
 
@@ -797,10 +923,28 @@ public class ProxySettingsActivity extends BaseFragment {
                 ((View) inputFields[FIELD_USER].getParent()).setVisibility(View.GONE);
                 ((View) inputFields[FIELD_PORT].getParent()).setVisibility(View.GONE);
                 inputFields[FIELD_PORT].setText("443");
+            } else if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentType)) { // Veyra: toggle inline fields and info text for DNS tunnel types
+                bottomCells[0].setVisibility(View.GONE);
+                bottomCells[1].setVisibility(View.VISIBLE);
+                ((View) inputFields[FIELD_SECRET].getParent()).setVisibility(View.GONE);
+                ((View) inputFields[FIELD_PASSWORD].getParent()).setVisibility(View.VISIBLE);
+                ((View) inputFields[FIELD_USER].getParent()).setVisibility(View.VISIBLE);
+                ((View) inputFields[FIELD_PORT].getParent()).setVisibility(View.GONE);
             }
-            typeCell[0].setChecked(currentType == ProxySettings.Type.SOCKS5, animated);
-            typeCell[1].setChecked(currentType == ProxySettings.Type.MTPROTO, animated);
-            typeCell[2].setChecked(currentType == ProxySettings.Type.WEB, animated);
+            if (veyraDnsHelper != null) {
+                veyraDnsHelper.onProxyTypeChanged(currentType, animated, inputFields[FIELD_IP], veyraProxyBrowserCell);
+                if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentType)) {
+                    bottomCells[1].setText(org.veyra.client.dnstunnel.VeyraDnsProxy.infoText(currentType, veyraDnsHelper.isDohActive(currentType)));
+                }
+            }
+            // Veyra: Calls & In-App Browser toggles apply to SOCKS5 and native DNS tunnel proxies.
+            int veyraVis = org.veyra.client.VeyraProxyRouting.supportsRouting(currentType) ? View.VISIBLE : View.GONE;
+            if (veyraProxyCallsCell != null) veyraProxyCallsCell.setVisibility(veyraVis);
+            if (veyraProxyBrowserCell != null) veyraProxyBrowserCell.setVisibility(veyraVis);
+            if (veyraProxyOptionsShadow != null) veyraProxyOptionsShadow.setVisibility(veyraVis);
+            for (int i = 0; i < typeCell.length; i++) {
+                typeCell[i].setChecked(currentType == VEYRA_PROXY_TYPES[i], animated);
+            }
             checkShareDone(animated);
         }
     }
@@ -844,6 +988,9 @@ public class ProxySettingsActivity extends BaseFragment {
         } else {
             arrayList.add(new ThemeDescription(null, ThemeDescription.FLAG_TEXTCOLOR, null, null, null, null, Theme.key_windowBackgroundWhiteBlackText));
             arrayList.add(new ThemeDescription(null, ThemeDescription.FLAG_HINTTEXTCOLOR, null, null, null, null, Theme.key_windowBackgroundWhiteHintText));
+        }
+        if (veyraDnsHelper != null) { // Veyra: include DNS input fields in theme descriptions
+            veyraDnsHelper.addThemeDescriptions(arrayList);
         }
         arrayList.add(new ThemeDescription(headerCell, ThemeDescription.FLAG_BACKGROUND, null, null, null, null, Theme.key_windowBackgroundWhite));
         for (int a = 0; a < sectionCell.length; a++) {
@@ -892,6 +1039,9 @@ public class ProxySettingsActivity extends BaseFragment {
                     ThemeBind.editHeaderHintColor(inputFields[i], Theme.key_windowBackgroundWhiteBlueHeader);
                 }
             }
+            if (veyraDnsHelper != null) { // Veyra: keep DNS input fields synced with theme changes
+                veyraDnsHelper.updateThemedColors();
+            }
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -906,6 +1056,9 @@ public class ProxySettingsActivity extends BaseFragment {
                 if (inputFields[i] == null) continue;
                 ThemeBind.lineColors(inputFields[i], Theme.key_windowBackgroundWhiteInputField, Theme.key_windowBackgroundWhiteInputFieldActivated, Theme.key_text_RedRegular);
             }
+        }
+        if (veyraDnsHelper != null) { // Veyra: keep DNS input underlines synced with theme changes
+            veyraDnsHelper.delegateThemeColors();
         }
     }
 

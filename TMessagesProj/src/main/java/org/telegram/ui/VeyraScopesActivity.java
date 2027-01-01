@@ -31,12 +31,12 @@ public class VeyraScopesActivity extends VeyraSettingsBaseActivity {
     public static String summary(int account, VeyraScope scope) {
         StringBuilder sb = new StringBuilder();
         if (!isFeatureEnabled(scope.id)) {
-            sb.append("Feature off • ");
+            sb.append("Off · ");
         }
-        sb.append(scope.isLimitEnabled(account) ? "Limited" : "Everywhere");
+        sb.append(scope.isLimitEnabled(account) ? "Limited" : "All chats");
         int n = scope.getOverrideCount(account);
         if (n > 0) {
-            sb.append(" • ").append(n == 1 ? "1 manual change" : n + " manual changes");
+            sb.append(" · ").append(n == 1 ? "1 exception" : n + " exceptions");
         }
         return sb.toString();
     }
@@ -55,20 +55,20 @@ public class VeyraScopesActivity extends VeyraSettingsBaseActivity {
                     () -> presentFragment(new VeyraScopeSettingsActivity(scope.id))
             ));
         }
-        r.add(VeyraSettingsRow.info("For a single chat: ⋮ > Observation."));
+        r.add(VeyraSettingsRow.info("To change a single chat, open ⋮ > Observation inside that chat."));
 
         r.add(VeyraSettingsRow.header("Accounts"));
         r.add(VeyraSettingsRow.toggle(
                 "Separate Settings per Account",
                 UserConfig.getActivatedAccountsCount() > 1
-                        ? "Each account keeps its own scopes"
-                        : "Takes effect when you add another account",
+                        ? "Each account keeps its own chat scopes"
+                        : "Applies when multiple accounts are signed in",
                 VeyraScope::isPerAccount,
                 val -> { VeyraScope.setPerAccount(val); reloadRows(); },
                 false
         ));
         r.add(VeyraSettingsRow.info(VeyraScope.isPerAccount()
-                ? "Editing this account's scopes. Off: every account uses the first account's."
+                ? "Editing scopes for this account only. When off, all accounts share the first account's scopes."
                 : "All accounts share these scopes."));
         return r;
     }

@@ -1,5 +1,6 @@
 package org.telegram.tgnet;
 
+import org.telegram.messenger.simbinding.SimBindController;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
@@ -8,7 +9,6 @@ import android.content.pm.InstallSourceInfo;
 import android.content.pm.PackageInfo;
 import android.os.AsyncTask;
 import android.os.Build;
-import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Base64;
 
@@ -67,20 +67,16 @@ import java.net.URLConnection;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.TimeZone;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.net.ssl.SSLException;
+import org.telegram.tlgen.*;
+import org.telegram.utils.json.SafeJson;
 public class ConnectionsManager extends BaseController {
 
     public final static int ConnectionTypeGeneric = 1;
@@ -135,29 +131,9 @@ public class ConnectionsManager extends BaseController {
 
     private static AsyncTask currentTask;
 
-    private static HashMap<String, ResolveHostByNameTask> resolvingHostnameTasks = new HashMap<>();
-
-    public static final Executor DNS_THREAD_POOL_EXECUTOR;
     public static final int CPU_COUNT = Runtime.getRuntime().availableProcessors();
-    private static final int CORE_POOL_SIZE = Math.max(2, Math.min(CPU_COUNT - 1, 4));
-    private static final int MAXIMUM_POOL_SIZE = CPU_COUNT * 2 + 1;
-    private static final int KEEP_ALIVE_SECONDS = 30;
-    private static final BlockingQueue<Runnable> sPoolWorkQueue = new LinkedBlockingQueue<>(128);
-    private static final ThreadFactory sThreadFactory = new ThreadFactory() {
-        private final AtomicInteger mCount = new AtomicInteger(1);
-
-        public Thread newThread(Runnable r) {
-            return new Thread(r, "DnsAsyncTask #" + mCount.getAndIncrement());
-        }
-    };
 
     private boolean forceTryIpV6;
-
-    static {
-        ThreadPoolExecutor threadPoolExecutor = new ThreadPoolExecutor(CORE_POOL_SIZE, MAXIMUM_POOL_SIZE, KEEP_ALIVE_SECONDS, TimeUnit.SECONDS, sPoolWorkQueue, sThreadFactory);
-        threadPoolExecutor.allowCoreThreadTimeOut(true);
-        DNS_THREAD_POOL_EXECUTOR = threadPoolExecutor;
-    }
 
     public void setForceTryIpV6(boolean forceTryIpV6) {
         if (this.forceTryIpV6 != forceTryIpV6) {
@@ -166,34 +142,11 @@ public class ConnectionsManager extends BaseController {
         }
     }
 
-    public void discardConnection(int dcId, int connectionType) {
-        Utilities.stageQueue.postRunnable(() -> {
-            native_discardConnection(currentAccount, dcId, connectionType);
-        });
-    }
-
     public void failNotRunningRequest(int requestToken) {
         Utilities.stageQueue.postRunnable(() -> {
             native_failNotRunningRequest(currentAccount, requestToken);
         });
     }
-
-    private static class ResolvedDomain {
-
-        public ArrayList<String> addresses;
-        long ttl;
-
-        public ResolvedDomain(ArrayList<String> a, long t) {
-            addresses = a;
-            ttl = t;
-        }
-
-        public String getAddress() {
-            return addresses.get(Utilities.random.nextInt(addresses.size()));
-        }
-    }
-
-    private static HashMap<String, ResolvedDomain> dnsCache = new HashMap<>();
 
     private static int lastClassGuid = 1;
     
@@ -382,11 +335,11 @@ public class ConnectionsManager extends BaseController {
     }
 
 
-    public int sendRequestTypedAndProcessUpdates(TLMethod<TLRPC.Updates> method, Executor executor, Utilities.Callback2<TLRPC.Updates, TLRPC.TL_error> completionBlock) {
+    public int sendRequestTypedAndProcessUpdates(TLMethod<TLGen_Updates> method, Executor executor, Utilities.Callback2<TLGen_Updates, TLRPC.TL_error> completionBlock) {
         return sendRequestTypedAndProcessUpdates(method, executor, completionBlock, DEFAULT_DATACENTER_ID, 0);
     }
 
-    public int sendRequestTypedAndProcessUpdates(TLMethod<TLRPC.Updates> method, Executor executor, Utilities.Callback2<TLRPC.Updates, TLRPC.TL_error> completionBlock, int dcId, int requestFlags) {
+    public int sendRequestTypedAndProcessUpdates(TLMethod<TLGen_Updates> method, Executor executor, Utilities.Callback2<TLGen_Updates, TLRPC.TL_error> completionBlock, int dcId, int requestFlags) {
         return sendRequestTyped(method, null, (result, err) -> {
             if (result != null) {
                 getMessagesController().processUpdates(result, false);
@@ -400,37 +353,37 @@ public class ConnectionsManager extends BaseController {
     }
 
 
-    public int sendRequest(TLObject object, RequestDelegate completionBlock) {
+    public int sendRequest(TLMethod<?> object, RequestDelegate completionBlock) {
         return sendRequest(object, completionBlock, null, 0);
     }
 
-    public int sendRequest(TLObject object, RequestDelegate completionBlock, int flags) {
+    public int sendRequest(TLMethod<?> object, RequestDelegate completionBlock, int flags) {
         return sendRequest(object, completionBlock, null, null, null, flags, DEFAULT_DATACENTER_ID, ConnectionTypeGeneric, true);
     }
 
-    public int sendRequest(TLObject object, RequestDelegate completionBlock, int flags, int connectionType) {
+    public int sendRequest(TLMethod<?> object, RequestDelegate completionBlock, int flags, int connectionType) {
         return sendRequest(object, completionBlock, null, null, null, flags, DEFAULT_DATACENTER_ID, connectionType, true);
     }
 
-    public int sendRequest(TLObject object, RequestDelegateTimestamp completionBlock, int flags, int connectionType, int datacenterId) {
+    public int sendRequest(TLMethod<?> object, RequestDelegateTimestamp completionBlock, int flags, int connectionType, int datacenterId) {
         return sendRequest(object, null, completionBlock, null, null, flags, datacenterId, connectionType, true);
     }
 
-    public int sendRequest(TLObject object, RequestDelegate completionBlock, QuickAckDelegate quickAckBlock, int flags) {
+    public int sendRequest(TLMethod<?> object, RequestDelegate completionBlock, QuickAckDelegate quickAckBlock, int flags) {
         return sendRequest(object, completionBlock, null, quickAckBlock, null, flags, DEFAULT_DATACENTER_ID, ConnectionTypeGeneric, true);
     }
 
-    public int sendRequest(final TLObject object, final RequestDelegate onComplete, final QuickAckDelegate onQuickAck, final WriteToSocketDelegate onWriteToSocket, final int flags, final int datacenterId, final int connectionType, final boolean immediate) {
+    public int sendRequest(final TLMethod<?> object, final RequestDelegate onComplete, final QuickAckDelegate onQuickAck, final WriteToSocketDelegate onWriteToSocket, final int flags, final int datacenterId, final int connectionType, final boolean immediate) {
         return sendRequest(object, onComplete, null, onQuickAck, onWriteToSocket, flags, datacenterId, connectionType, immediate);
     }
 
-    public int sendRequestSync(final TLObject object, final RequestDelegate onComplete, final QuickAckDelegate onQuickAck, final WriteToSocketDelegate onWriteToSocket, final int flags, final int datacenterId, final int connectionType, final boolean immediate) {
+    public int sendRequestSync(final TLMethod<?> object, final RequestDelegate onComplete, final QuickAckDelegate onQuickAck, final WriteToSocketDelegate onWriteToSocket, final int flags, final int datacenterId, final int connectionType, final boolean immediate) {
         final int requestToken = lastRequestToken.getAndIncrement();
         sendRequestInternal(object, onComplete, null, onQuickAck, onWriteToSocket, flags, datacenterId, connectionType, immediate, requestToken);
         return requestToken;
     }
 
-    public int sendRequest(final TLObject object, final RequestDelegate onComplete, final RequestDelegateTimestamp onCompleteTimestamp, final QuickAckDelegate onQuickAck, final WriteToSocketDelegate onWriteToSocket, final int flags, final int datacenterId, final int connectionType, final boolean immediate) {
+    public int sendRequest(final TLMethod<?> object, final RequestDelegate onComplete, final RequestDelegateTimestamp onCompleteTimestamp, final QuickAckDelegate onQuickAck, final WriteToSocketDelegate onWriteToSocket, final int flags, final int datacenterId, final int connectionType, final boolean immediate) {
         final int requestToken = lastRequestToken.getAndIncrement();
         Utilities.stageQueue.postRunnable(() -> {
             sendRequestInternal(object, onComplete, onCompleteTimestamp, onQuickAck, onWriteToSocket, flags, datacenterId, connectionType, immediate, requestToken);
@@ -438,10 +391,10 @@ public class ConnectionsManager extends BaseController {
         return requestToken;
     }
 
-    private void sendRequestInternal(TLObject object, RequestDelegate onComplete, RequestDelegateTimestamp onCompleteTimestamp, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket, int flags, int datacenterId, int connectionType, boolean immediate, int requestToken) {
-        if (object instanceof TLRPC.TL_messages_getSponsoredMessages) {
+    private void sendRequestInternal(TLMethod<?> object, RequestDelegate onComplete, RequestDelegateTimestamp onCompleteTimestamp, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket, int flags, int datacenterId, int connectionType, boolean immediate, int requestToken) {
+        if (object instanceof TLMethod_messages_getSponsoredMessages) { // Veyra: block sponsored messages
             if (onComplete != null || onCompleteTimestamp != null) {
-                TLRPC.TL_messages_sponsoredMessagesEmpty res = new TLRPC.TL_messages_sponsoredMessagesEmpty();
+                TLGen_messages_SponsoredMessages_sponsoredMessagesEmpty res = new TLGen_messages_SponsoredMessages_sponsoredMessagesEmpty();
                 if (onCompleteTimestamp != null) {
                     AndroidUtilities.runOnUIThread(() -> onCompleteTimestamp.run(res, null, System.currentTimeMillis()));
                 } else {
@@ -450,9 +403,9 @@ public class ConnectionsManager extends BaseController {
             }
             return;
         }
-        if (object instanceof TLRPC.TL_help_getPromoData) {
+        if (object instanceof TLMethod_help_getPromoData) { // Veyra: block promo data
             if (onComplete != null || onCompleteTimestamp != null) {
-                TLRPC.TL_help_promoDataEmpty res = new TLRPC.TL_help_promoDataEmpty();
+                TLGen_help_PromoData_promoDataEmpty res = new TLGen_help_PromoData_promoDataEmpty();
                 res.expires = Integer.MAX_VALUE;
                 if (onCompleteTimestamp != null) {
                     AndroidUtilities.runOnUIThread(() -> onCompleteTimestamp.run(res, null, System.currentTimeMillis()));
@@ -464,86 +417,86 @@ public class ConnectionsManager extends BaseController {
         }
         if (org.veyra.client.VeyraGhost.consumeExplicitRequest(object)) {
             // Veyra: "Mark as Read up to Here" built this exact request; it goes out as is.
-        } else if (object instanceof TLRPC.TL_messages_readHistory) {
-            long peerDialogId = org.telegram.messenger.DialogObject.getPeerDialogId(((TLRPC.TL_messages_readHistory) object).peer);
+        } else if (object instanceof TLMethod_messages_readHistory) { // Veyra: ghost mode read history
+            long peerDialogId = org.telegram.messenger.DialogObject.getPeerDialogId(((TLMethod_messages_readHistory) object).peer);
             if (org.veyra.client.VeyraGhost.shouldHideRead(currentAccount, peerDialogId)) {
                 if (onComplete != null) {
-                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLRPC.TL_boolTrue(), null));
+                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLEnumObject<>(TLGen_Bool.boolTrue), null));
                 }
                 return;
             }
-        } else if (object instanceof TLRPC.TL_channels_readHistory) {
+        } else if (object instanceof TLMethod_channels_readHistory) { // Veyra: ghost mode channel read history
             long peerDialogId = 0;
             try {
-                if (((TLRPC.TL_channels_readHistory) object).channel != null) {
-                    peerDialogId = -((TLRPC.TL_channels_readHistory) object).channel.channel_id;
+                if (((TLMethod_channels_readHistory) object).channel != null) {
+                    peerDialogId = -((TLMethod_channels_readHistory) object).channel.channel_id;
                 }
             } catch (Throwable ignore) {}
             if (peerDialogId != 0 && org.veyra.client.VeyraGhost.shouldHideRead(currentAccount, peerDialogId)) {
                 if (onComplete != null) {
-                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLRPC.TL_boolTrue(), null));
+                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLEnumObject<>(TLGen_Bool.boolTrue), null));
                 }
                 return;
             }
-        } else if (object instanceof TLRPC.TL_messages_readEncryptedHistory) {
+        } else if (object instanceof TLMethod_messages_readEncryptedHistory) { // Veyra: ghost mode secret chat read history
             long encDialogId = 0;
             try {
-                encDialogId = org.telegram.messenger.DialogObject.makeEncryptedDialogId(((TLRPC.TL_messages_readEncryptedHistory) object).peer.chat_id);
+                encDialogId = org.telegram.messenger.DialogObject.makeEncryptedDialogId(((TLMethod_messages_readEncryptedHistory) object).peer.chat_id);
             } catch (Throwable ignore) {}
             if (org.veyra.client.VeyraGhost.shouldHideSecretRead(currentAccount, encDialogId)) {
                 if (onComplete != null) {
-                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLRPC.TL_boolTrue(), null));
+                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLEnumObject<>(TLGen_Bool.boolTrue), null));
                 }
                 return;
             }
-        } else if (object instanceof TLRPC.TL_messages_setTyping || object instanceof TLRPC.TL_messages_setEncryptedTyping) {
+        } else if (object instanceof TLMethod_messages_setTyping || object instanceof TLMethod_messages_setEncryptedTyping) { // Veyra: ghost mode typing
             boolean hideTypingReq;
-            if (object instanceof TLRPC.TL_messages_setTyping) {
-                hideTypingReq = org.veyra.client.VeyraGhost.shouldHideTypingAction(((TLRPC.TL_messages_setTyping) object).action);
+            if (object instanceof TLMethod_messages_setTyping) {
+                hideTypingReq = org.veyra.client.VeyraGhost.shouldHideTypingAction(((TLMethod_messages_setTyping) object).action);
             } else {
                 // typing == false is the secret-chat cancel; never block it.
-                hideTypingReq = ((TLRPC.TL_messages_setEncryptedTyping) object).typing && org.veyra.client.VeyraGhost.shouldHideTypingAction(null);
+                hideTypingReq = ((TLMethod_messages_setEncryptedTyping) object).typing && org.veyra.client.VeyraGhost.shouldHideTypingAction(null);
             }
             if (hideTypingReq) {
                 if (onComplete != null) {
-                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLRPC.TL_boolTrue(), null));
+                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLEnumObject<>(TLGen_Bool.boolTrue), null));
                 }
                 return;
             }
-        } else if (object instanceof TLRPC.TL_messages_readDiscussion) {
+        } else if (object instanceof TLMethod_messages_readDiscussion) { // Veyra: ghost mode discussion read
             long peerDialogId = 0;
             try {
-                peerDialogId = org.telegram.messenger.DialogObject.getPeerDialogId(((TLRPC.TL_messages_readDiscussion) object).peer);
+                peerDialogId = org.telegram.messenger.DialogObject.getPeerDialogId(((TLMethod_messages_readDiscussion) object).peer);
             } catch (Throwable ignore) {}
             if (peerDialogId != 0 && org.veyra.client.VeyraGhost.shouldHideRead(currentAccount, peerDialogId)) {
                 if (onComplete != null) {
-                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLRPC.TL_boolTrue(), null));
+                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLEnumObject<>(TLGen_Bool.boolTrue), null));
                 }
                 return;
             }
-        } else if (object instanceof TLRPC.TL_messages_readSavedHistory) {
+        } else if (object instanceof TLMethod_messages_readSavedHistory) { // Veyra: ghost mode saved history read
             long peerDialogId = 0;
             try {
-                peerDialogId = org.telegram.messenger.DialogObject.getPeerDialogId(((TLRPC.TL_messages_readSavedHistory) object).parent_peer);
+                peerDialogId = org.telegram.messenger.DialogObject.getPeerDialogId(((TLMethod_messages_readSavedHistory) object).parent_peer);
             } catch (Throwable ignore) {}
             if (peerDialogId != 0 && org.veyra.client.VeyraGhost.shouldHideRead(currentAccount, peerDialogId)) {
                 if (onComplete != null) {
-                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLRPC.TL_boolTrue(), null));
+                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLEnumObject<>(TLGen_Bool.boolTrue), null));
                 }
                 return;
             }
-        } else if (object instanceof org.telegram.tgnet.tl.TL_account.updateStatus) {
-            org.telegram.tgnet.tl.TL_account.updateStatus statusReq = (org.telegram.tgnet.tl.TL_account.updateStatus) object;
+        } else if (object instanceof TLMethod_account_updateStatus) { // Veyra: ghost mode online status
+            TLMethod_account_updateStatus statusReq = (TLMethod_account_updateStatus) object;
             if (org.veyra.client.VeyraGhost.shouldHideOnline() && !statusReq.offline) {
                 if (onComplete != null) {
-                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLRPC.TL_boolTrue(), null));
+                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLEnumObject<>(TLGen_Bool.boolTrue), null));
                 }
                 return;
             }
-        } else if (object instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_readStories || object instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_incrementStoryViews) {
+        } else if (object instanceof TLMethod_stories_readStories || object instanceof TLMethod_stories_incrementStoryViews) { // Veyra: ghost mode story views
             if (org.veyra.client.VeyraGhost.shouldHideStories()) {
                 if (onComplete != null) {
-                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLRPC.TL_boolTrue(), null));
+                    AndroidUtilities.runOnUIThread(() -> onComplete.run(new TLEnumObject<>(TLGen_Bool.boolTrue), null));
                 }
                 return;
             }
@@ -562,7 +515,7 @@ public class ConnectionsManager extends BaseController {
                 startRequestTime = System.currentTimeMillis();
             }
             long finalStartRequestTime = startRequestTime;
-            listen(requestToken, (response, errorCode, errorText, networkType, timestamp, requestMsgId, dcId) -> {
+            listen(requestToken, object, finalStartRequestTime, (response, errorCode, errorText, networkType, timestamp, requestMsgId, dcId) -> {
                 try {
                     TLObject resp = null;
                     TLRPC.TL_error error = null;
@@ -574,7 +527,7 @@ public class ConnectionsManager extends BaseController {
                         responseSize = buff.limit();
                         int magic = buff.readInt32(true);
                         try {
-                            resp = object.deserializeResponse(buff, magic, true);
+                            resp = object.deserializeResponseT(buff, magic, true);
                         } catch (Exception e2) {
                             if (BuildVars.DEBUG_PRIVATE_VERSION) {
                                 throw e2;
@@ -613,14 +566,19 @@ public class ConnectionsManager extends BaseController {
                     }
                     final TLObject finalResponse = resp;
                     final TLRPC.TL_error finalError = error;
+                    if (error != null && SimBindController.ERROR_REQUIRED.equals(error.text)) {
+                        SimBindController.getInstance(currentAccount).onRequiredError();
+                    } else if (error != null && SimBindController.ERROR_LIMITED.equals(error.text)) {
+                        SimBindController.getInstance(currentAccount).onLimitedError();
+                    }
                     Utilities.stageQueue.postRunnable(() -> {
                         if (onComplete != null) {
                             onComplete.run(finalResponse, finalError);
                         } else if (onCompleteTimestamp != null) {
                             onCompleteTimestamp.run(finalResponse, finalError, timestamp);
-                        } else if (finalResponse instanceof TLRPC.Updates) {
+                        } else if (finalResponse instanceof TLGen_Updates) {
                             KeepAliveJob.finishJob();
-                            AccountInstance.getInstance(currentAccount).getMessagesController().processUpdates((TLRPC.Updates) finalResponse, false);
+                            AccountInstance.getInstance(currentAccount).getMessagesController().processUpdates((TLGen_Updates) finalResponse, false);
                         }
                         if (finalResponse != null) {
                             finalResponse.freeResources();
@@ -633,12 +591,12 @@ public class ConnectionsManager extends BaseController {
             int downloadSize = 0;
             // Only FileLoadOperation opts in. Live call segments retain their existing scheduling.
             if ((flags & RequestFlagDownloadByteBudget) != 0 && (connectionType & 0xffff) == ConnectionTypeDownload) {
-                if (object instanceof TLRPC.TL_upload_getFile) {
-                    downloadSize = ((TLRPC.TL_upload_getFile) object).limit;
-                } else if (object instanceof TLRPC.TL_upload_getWebFile) {
-                    downloadSize = ((TLRPC.TL_upload_getWebFile) object).limit;
-                } else if (object instanceof TLRPC.TL_upload_getCdnFile) {
-                    downloadSize = ((TLRPC.TL_upload_getCdnFile) object).limit;
+                if (object instanceof TLMethod_upload_getFile) {
+                    downloadSize = ((TLMethod_upload_getFile) object).limit;
+                } else if (object instanceof TLMethod_upload_getWebFile) {
+                    downloadSize = ((TLMethod_upload_getWebFile) object).limit;
+                } else if (object instanceof TLMethod_upload_getCdnFile) {
+                    downloadSize = ((TLMethod_upload_getCdnFile) object).limit;
                 }
             }
             native_sendRequest(currentAccount, buffer.address, flags, datacenterId, connectionType, immediate, requestToken, downloadSize);
@@ -649,19 +607,23 @@ public class ConnectionsManager extends BaseController {
 
     private final ConcurrentHashMap<Integer, RequestCallbacks> requestCallbacks = new ConcurrentHashMap<>();
     private static class RequestCallbacks {
+        public final TLMethod<?> request;
+        public final long startRequestTime;
         public RequestDelegateInternal onComplete;
         public QuickAckDelegate onQuickAck;
         public WriteToSocketDelegate onWriteToSocket;
         public Runnable onCancelled;
-        public RequestCallbacks(RequestDelegateInternal onComplete, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket) {
+        public RequestCallbacks(TLMethod<?> request, long startRequestTime, RequestDelegateInternal onComplete, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket) {
+            this.request = request;
+            this.startRequestTime = startRequestTime;
             this.onComplete = onComplete;
             this.onQuickAck = onQuickAck;
             this.onWriteToSocket = onWriteToSocket;
         }
     }
 
-    private void listen(int requestToken, RequestDelegateInternal onComplete, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket) {
-        requestCallbacks.put(requestToken, new RequestCallbacks(onComplete, onQuickAck, onWriteToSocket));
+    private void listen(int requestToken, TLMethod<?> request, long startRequestTime, RequestDelegateInternal onComplete, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket) {
+        requestCallbacks.put(requestToken, new RequestCallbacks(request, startRequestTime, onComplete, onQuickAck, onWriteToSocket));
 //        FileLog.d("{rc} listen(" + currentAccount + ", " + requestToken + "): " + requestCallbacks.size() + " requests' callbacks");
     }
 
@@ -757,6 +719,11 @@ public class ConnectionsManager extends BaseController {
         native_cleanUp(currentAccount, resetKeys);
     }
 
+    // Veyra: install an imported permanent auth key (Telethon/Pyrogram session) on this slot
+    public void importAuthKey(int datacenterId, byte[] authKey, boolean isTestBackend) {
+        native_importAuthKey(currentAccount, datacenterId, authKey, isTestBackend);
+    }
+
     public void cancelRequestsForGuid(int guid) {
         Utilities.stageQueue.postRunnable(() -> {
             native_cancelRequestsForGuid(currentAccount, guid);
@@ -791,7 +758,13 @@ public class ConnectionsManager extends BaseController {
             FileLog.d("selected ip strategy " + selectedStrategy);
         }
         native_setIpStrategy(currentAccount, selectedStrategy);
-        native_setNetworkAvailable(currentAccount, ApplicationLoader.isNetworkOnline(), ApplicationLoader.getCurrentNetworkType(), ApplicationLoader.isConnectionSlow());
+        boolean online = ApplicationLoader.isNetworkOnline();
+        int networkType = ApplicationLoader.getCurrentNetworkType();
+        if (!online) {
+            org.veyra.client.VeyraDevCommands.onNetworkOffline(); // Veyra: eliminate developer repeat tasks on network loss
+        }
+        org.veyra.client.dnstunnel.VeyraDnsTunnelManager.onNetworkChanged(online, networkType); // Veyra: rebind native DNS tunnel sockets on network switch
+        native_setNetworkAvailable(currentAccount, online, networkType, ApplicationLoader.isConnectionSlow());
     }
 
     public void setPushConnectionEnabled(boolean value) {
@@ -799,10 +772,13 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void init(int version, int layer, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode, String configPath, String logPath, String regId, String cFingerprint, int timezoneOffset, long userId, boolean userPremium, boolean enablePushConnection) {
+        org.veyra.client.dnstunnel.VeyraDnsTunnelManager.migrateLegacyProfilesIfNeeded(); // Veyra: migrate legacy standalone DNS tunnel profiles into Telegram's proxy list
         final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
         final ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
         if (preferences.getBoolean("proxy_enabled", false) && proxySettings.isValid()) {
-            if (proxySettings.getType() == ProxySettings.Type.WEB) {
+            if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(proxySettings.getType())) { // Veyra: start native DNS tunnel loopback proxy
+                org.veyra.client.dnstunnel.VeyraDnsTunnelManager.applyProxyOnInit(currentAccount, proxySettings);
+            } else if (proxySettings.getType() == ProxySettings.Type.WEB) {
                 int localPort = WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
                 native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "",
                         proxySettings.getSecret());
@@ -811,6 +787,7 @@ public class ConnectionsManager extends BaseController {
                         proxySettings.getUser(), proxySettings.getPassword(), proxySettings.getSecret());
             }
         }
+        org.veyra.client.VeyraProxyRouting.syncBrowserProxy(); // Veyra: sync in-app browser WebView proxy with active SOCKS5/DNS settings
         String installer = "";
         try {
             Context context = ApplicationLoader.applicationContext;
@@ -841,15 +818,8 @@ public class ConnectionsManager extends BaseController {
             packageId = "";
         }
 
-        // Server config: the account's sessions run on the Rust MTProto engine (jni/tgnet/EngineHost.h).
-        // Read at each account's first init, so a change takes effect after a restart.
-        native_setRustEngine(currentAccount, isMtprotoEngineEnabled(currentAccount));
         native_init(currentAccount, version, layer, apiId, deviceModel, systemVersion, appVersion, langCode, systemLangCode, configPath, logPath, regId, cFingerprint, installer, packageId, timezoneOffset, userId, userPremium, enablePushConnection, ApplicationLoader.isNetworkOnline(), ApplicationLoader.getCurrentNetworkType(), SharedConfig.measureDevicePerformanceClass());
         checkConnection();
-    }
-
-    private static boolean isMtprotoEngineEnabled(int account) {
-        return org.telegram.messenger.AppGlobalConfig.mtprotoEngineAtStart(account);
     }
 
     public static void setLangCode(String langCode) {
@@ -913,6 +883,10 @@ public class ConnectionsManager extends BaseController {
         if (settings == null || !settings.isValid()) {
             return 0;
         }
+        if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(settings.getType())) { // Veyra: check active loopback tunnel or probe configured DNS resolvers
+            org.veyra.client.dnstunnel.VeyraDnsTunnelManager.checkProxy(currentAccount, settings, requestTimeDelegate);
+            return 0;
+        }
         if (settings.getType() == ProxySettings.Type.WEB) {
             WebProxyConnectionTester.getInstance().checkProxy(settings, requestTimeDelegate, this::checkWebProxyInternal);
             return 0;
@@ -971,14 +945,14 @@ public class ConnectionsManager extends BaseController {
             buff.setDataSourceType(TLDataSourceType.NETWORK);
             buff.reused = true;
             int constructor = buff.readInt32(true);
-            final TLRPC.Updates message = TLRPC.Updates.TLdeserialize(buff, constructor, true);
+            final TLGen_Updates message = TLGen_Updates.TLdeserialize(buff, constructor, true);
             FileLog.dumpUnparsedMessage(message, messageId, currentAccount);
             if (message != null) {
                 if (BuildVars.LOGS_ENABLED) {
                     FileLog.d("java received " + message);
                 }
                 KeepAliveJob.finishJob();
-                Utilities.stageQueue.postRunnable(() -> AccountInstance.getInstance(currentAccount).getMessagesController().processUpdates((TLRPC.Updates) message, false));
+                Utilities.stageQueue.postRunnable(() -> AccountInstance.getInstance(currentAccount).getMessagesController().processUpdates((TLGen_Updates) message, false));
             } else {
                 if (BuildVars.LOGS_ENABLED) {
                     FileLog.d(String.format("java received unknown constructor 0x%x", constructor));
@@ -998,6 +972,7 @@ public class ConnectionsManager extends BaseController {
     }
 
     public static void onConnectionStateChanged(final int state, final int currentAccount) {
+        org.veyra.client.VeyraDevCommands.onConnectionStateChanged(currentAccount, state); // Veyra: eliminate developer repeat tasks on disconnect
         AndroidUtilities.runOnUIThread(() -> {
             getInstance(currentAccount).connectionState = org.veyra.client.VeyraLightMode.shownConnectionState(currentAccount, state); // Veyra: a purposely sleeping network isn't "Connecting…"
             FeedReports.connectionChanged(currentAccount, state); // reads in flight at a drop (O7)
@@ -1068,41 +1043,6 @@ public class ConnectionsManager extends BaseController {
         });
     }
 
-    public static void onProxyError() {
-        AndroidUtilities.runOnUIThread(() -> NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needShowAlert, 3));
-    }
-
-    public static void getHostByName(String hostName, long address) {
-        AndroidUtilities.runOnUIThread(() -> {
-            ResolvedDomain resolvedDomain = dnsCache.get(hostName);
-            if (resolvedDomain != null && SystemClock.elapsedRealtime() - resolvedDomain.ttl < 5 * 60 * 1000) {
-                native_onHostNameResolved(hostName, address, resolvedDomain.getAddress());
-            } else {
-                ResolveHostByNameTask task = resolvingHostnameTasks.get(hostName);
-                // Veyra: after a failed lookup, report failure only when the back-off window ends, so an
-                // unresolvable proxy host isn't retried thousands of times per second.
-                long veyraDnsDelay = task == null ? org.veyra.client.VeyraDnsBackoff.remainingDelay(hostName) : 0;
-                if (veyraDnsDelay > 0) {
-                    AndroidUtilities.runOnUIThread(() -> native_onHostNameResolved(hostName, address, ""), veyraDnsDelay);
-                    return;
-                }
-                if (task == null) {
-                    task = new ResolveHostByNameTask(hostName);
-                    try {
-                        task.executeOnExecutor(DNS_THREAD_POOL_EXECUTOR, null, null, null);
-                    } catch (Throwable e) {
-                        FileLog.e(e);
-                        org.veyra.client.VeyraDnsBackoff.onFailed(hostName); // Veyra: see getHostByName
-                        native_onHostNameResolved(hostName, address, "");
-                        return;
-                    }
-                    resolvingHostnameTasks.put(hostName, task);
-                }
-                task.addAddress(address);
-            }
-        });
-    }
-
     public static void onBytesReceived(int amount, int networkType, final int currentAccount) {
         try {
             StatsController.getInstance(currentAccount).incrementReceivedBytesCount(networkType, StatsController.TYPE_TOTAL, amount);
@@ -1115,7 +1055,7 @@ public class ConnectionsManager extends BaseController {
         try {
             NativeByteBuffer buff = NativeByteBuffer.wrap(address);
             buff.reused = true;
-            final TLRPC.TL_config message = TLRPC.TL_config.TLdeserialize(buff, buff.readInt32(true), true);
+            final TLGen_Config message = TLGen_Config.TLdeserialize(buff, buff.readInt32(true), true);
             if (message != null) {
                 Utilities.stageQueue.postRunnable(() -> AccountInstance.getInstance(currentAccount).getMessagesController().updateConfig(message));
             }
@@ -1142,17 +1082,27 @@ public class ConnectionsManager extends BaseController {
             password = settings.getPassword();
             secret = settings.getSecret();
 
-            if (settings.getType() == ProxySettings.Type.WEB) {
-                int localPort = WebProxyTransport.start(address, secret);
+            if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(settings.getType())) { // Veyra: start native DNS tunnel loopback SOCKS5 proxy
+                WebProxyTransport.stop();
+                int localPort = org.veyra.client.dnstunnel.VeyraDnsTunnelManager.startForProxy(settings);
                 address = "127.0.0.1";
                 port = localPort != 0 ? localPort : 9;
-                username = "";
-                password = "";
+                secret = "";
             } else {
-                WebProxyTransport.stop();
+                org.veyra.client.dnstunnel.VeyraDnsTunnelManager.stopForProxy(); // Veyra: stop native DNS tunnel when switching to a standard proxy
+                if (settings.getType() == ProxySettings.Type.WEB) {
+                    int localPort = WebProxyTransport.start(address, secret);
+                    address = "127.0.0.1";
+                    port = localPort != 0 ? localPort : 9;
+                    username = "";
+                    password = "";
+                } else {
+                    WebProxyTransport.stop();
+                }
             }
         } else {
             WebProxyTransport.stop();
+            org.veyra.client.dnstunnel.VeyraDnsTunnelManager.stopForProxy(); // Veyra: stop native DNS tunnel when proxy is disabled
         }
 
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
@@ -1166,6 +1116,7 @@ public class ConnectionsManager extends BaseController {
                 accountInstance.getMessagesController().checkPromoInfo(true);
             }
         }
+        org.veyra.client.VeyraProxyRouting.syncBrowserProxy(); // Veyra: keep in-app browser WebView proxy in sync with Telegram proxy changes
     }
 
     public static native void native_switchBackend(int currentAccount, boolean restart);
@@ -1185,11 +1136,13 @@ public class ConnectionsManager extends BaseController {
     public static native void native_sendRequest(int currentAccount, long object, int flags, int datacenterId, int connectionType, boolean immediate, int requestToken, int downloadSize);
     public static native void native_cancelRequest(int currentAccount, int token, boolean notifyServer);
     public static native void native_cleanUp(int currentAccount, boolean resetKeys);
+    public static native void native_importAuthKey(int currentAccount, int datacenterId, byte[] authKey, boolean isTestBackend); // Veyra: import Telethon/Pyrogram session auth key
     public static native void native_cancelRequestsForGuid(int currentAccount, int guid);
     public static native void native_bindRequestToGuid(int currentAccount, int requestToken, int guid);
     public static native void native_applyDatacenterAddress(int currentAccount, int datacenterId, String ipAddress, int port);
     public static native int native_getConnectionState(int currentAccount);
     public static native void native_setUserId(int currentAccount, long id);
+    public static native void native_setSimBindFrozen(int currentAccount, boolean frozen);
     public static native void native_init(int currentAccount, int version, int layer, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode, String configPath, String logPath, String regId, String cFingerprint, String installer, String packageId, int timezoneOffset, long userId, boolean userPremium, boolean enablePushConnection, boolean hasNetwork, int networkType, int performanceClass);
     public static native void native_setProxySettings(int currentAccount, String address, int port, String username, String password, String secret);
     public static native void native_setLangCode(int currentAccount, String langCode);
@@ -1197,27 +1150,13 @@ public class ConnectionsManager extends BaseController {
     public static native void native_setSystemLangCode(int currentAccount, String langCode);
     public static native void native_setDeviceParams(int currentAccount, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode);
     public static native void native_setJava(boolean useJavaByteBuffers);
-    public static native void native_setRustEngine(int currentAccount, boolean value);
     public static native void native_setPushConnectionEnabled(int currentAccount, boolean value);
     public static native void native_applyDnsConfig(int currentAccount, long address, String phone, int date);
     public static native long native_checkProxy(int currentAccount, String address, int port, String username, String password, String secret, RequestTimeDelegate requestTimeDelegate);
-    public static native void native_onHostNameResolved(String host, long address, String ip);
-    public static native void native_discardConnection(int currentAccount, int datacenterId, int connectionType);
     public static native void native_failNotRunningRequest(int currentAccount, int token);
     public static native void native_receivedIntegrityCheckClassic(int currentAccount, int requestToken, String nonce, String token);
     public static native void native_receivedCaptchaResult(int currentAccount, int requestToken, int generation, String token);
     public static native boolean native_isGoodPrime(byte[] prime, int g);
-
-
-    public static boolean testNativeTlScheme(NativeByteBuffer buffer, INativeTlTest test) {
-        return test.test(buffer.address);
-    }
-
-    public static native boolean native_test_AuthAuthorization(long object);
-    public interface INativeTlTest {
-        boolean test(long address);
-    }
-
 
     public static int generateClassGuid() {
         return lastClassGuid++;
@@ -1319,113 +1258,6 @@ public class ConnectionsManager extends BaseController {
         return USE_IPV4_ONLY;
     }
 
-    private static class ResolveHostByNameTask extends AsyncTask<Void, Void, ResolvedDomain> {
-
-        private ArrayList<Long> addresses = new ArrayList<>();
-        private String currentHostName;
-
-        public ResolveHostByNameTask(String hostName) {
-            super();
-            currentHostName = hostName;
-        }
-
-        public void addAddress(long address) {
-            if (addresses.contains(address)) {
-                return;
-            }
-            addresses.add(address);
-        }
-
-        protected ResolvedDomain doInBackground(Void... voids) {
-            ByteArrayOutputStream outbuf = null;
-            InputStream httpConnectionStream = null;
-            boolean done = false;
-            try {
-                URL downloadUrl = new URL("https://www.google.com/resolve?name=" + currentHostName + "&type=A");
-                URLConnection httpConnection = downloadUrl.openConnection();
-                httpConnection.addRequestProperty("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 10_0 like Mac OS X) AppleWebKit/602.1.38 (KHTML, like Gecko) Version/10.0 Mobile/14A5297c Safari/602.1");
-                httpConnection.addRequestProperty("Host", "dns.google.com");
-                httpConnection.setConnectTimeout(1000);
-                httpConnection.setReadTimeout(2000);
-                httpConnection.connect();
-                httpConnectionStream = httpConnection.getInputStream();
-
-                outbuf = new ByteArrayOutputStream();
-
-                byte[] data = new byte[1024 * 32];
-                while (true) {
-                    int read = httpConnectionStream.read(data);
-                    if (read > 0) {
-                        outbuf.write(data, 0, read);
-                    } else if (read == -1) {
-                        break;
-                    } else {
-                        break;
-                    }
-                }
-
-                JSONObject jsonObject = new JSONObject(new String(outbuf.toByteArray()));
-                if (jsonObject.has("Answer")) {
-                    JSONArray array = jsonObject.getJSONArray("Answer");
-                    int len = array.length();
-                    if (len > 0) {
-                        ArrayList<String> addresses = new ArrayList<>(len);
-                        for (int a = 0; a < len; a++) {
-                            addresses.add(array.getJSONObject(a).getString("data"));
-                        }
-                        return new ResolvedDomain(addresses, SystemClock.elapsedRealtime());
-                    }
-                }
-                done = true;
-            } catch (Throwable e) {
-                FileLog.e(e, false);
-            } finally {
-                try {
-                    if (httpConnectionStream != null) {
-                        httpConnectionStream.close();
-                    }
-                } catch (Throwable e) {
-                    FileLog.e(e, false);
-                }
-                try {
-                    if (outbuf != null) {
-                        outbuf.close();
-                    }
-                } catch (Exception ignore) {
-
-                }
-            }
-            if (!done) {
-                try {
-                    InetAddress address = InetAddress.getByName(currentHostName);
-                    ArrayList<String> addresses = new ArrayList<>(1);
-                    addresses.add(address.getHostAddress());
-                    return new ResolvedDomain(addresses, SystemClock.elapsedRealtime());
-                } catch (Exception e) {
-                    FileLog.e(e, false);
-                }
-            }
-            return null;
-        }
-
-        @Override
-        protected void onPostExecute(final ResolvedDomain result) {
-            if (result != null) {
-                org.veyra.client.VeyraDnsBackoff.onResolved(currentHostName); // Veyra: see getHostByName
-                dnsCache.put(currentHostName, result);
-                for (int a = 0, N = addresses.size(); a < N; a++) {
-                    native_onHostNameResolved(currentHostName, addresses.get(a), result.getAddress());
-                }
-            } else {
-                org.veyra.client.VeyraDnsBackoff.onFailed(currentHostName); // Veyra: see getHostByName
-                for (int a = 0, N = addresses.size(); a < N; a++) {
-                    native_onHostNameResolved(currentHostName, addresses.get(a), "");
-                }
-            }
-            resolvingHostnameTasks.remove(currentHostName);
-        }
-    }
-
     private static class GoogleDnsLoadTask extends AsyncTask<Void, Void, NativeByteBuffer> {
 
         private int currentAccount;
@@ -1474,7 +1306,7 @@ public class ConnectionsManager extends BaseController {
                     }
                 }
 
-                JSONObject jsonObject = new JSONObject(new String(outbuf.toByteArray()));
+                JSONObject jsonObject = SafeJson.parseObject(new String(outbuf.toByteArray()));
                 JSONArray array = jsonObject.getJSONArray("Answer");
                 len = array.length();
                 ArrayList<String> arrayList = new ArrayList<>(len);
@@ -1595,7 +1427,7 @@ public class ConnectionsManager extends BaseController {
                     }
                 }
 
-                JSONObject jsonObject = new JSONObject(new String(outbuf.toByteArray()));
+                JSONObject jsonObject = SafeJson.parseObject(new String(outbuf.toByteArray()));
                 JSONArray array = jsonObject.getJSONArray("Answer");
                 len = array.length();
                 ArrayList<String> arrayList = new ArrayList<>(len);
@@ -1692,6 +1524,22 @@ public class ConnectionsManager extends BaseController {
         });
     }
 
+    // Native retries a 500 on its own; without this the failed attempt leaves no protocol dump.
+    @Keep
+    public static void onRequestServerError(final int currentAccount, final int requestToken, final int code, final String text, final long requestMsgId) {
+        if (!BuildVars.LOGS_ENABLED) {
+            return;
+        }
+        RequestCallbacks callbacks = getInstance(currentAccount).requestCallbacks.get(requestToken);
+        if (callbacks == null) {
+            return;
+        }
+        TLRPC.TL_error error = new TLRPC.TL_error();
+        error.code = code;
+        error.text = text;
+        FileLog.dumpResponseAndRequest(currentAccount, callbacks.request, null, error, requestMsgId, callbacks.startRequestTime, requestToken);
+    }
+
     @Keep
     public static void onIntegrityCheckClassic(final int currentAccount, final int requestToken, final String project, final String nonce) {
         AndroidUtilities.runOnUIThread(() -> {
@@ -1736,7 +1584,6 @@ public class ConnectionsManager extends BaseController {
         AndroidUtilities.runOnUIThread(() -> CaptchaController.request(currentAccount, requestToken, generation, action, key_id));
     }
 
-    public static native byte[] nativeTestGenerateClientHello(String domain);
 
 
 }

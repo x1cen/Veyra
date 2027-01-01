@@ -21,6 +21,7 @@ import android.text.style.RelativeSizeSpan;
 import android.text.style.StrikethroughSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -40,22 +41,28 @@ import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.ChatActionCell;
+import org.telegram.ui.Cells.ChatMessageCell;
+import org.telegram.ui.Cells.TextSelectionHelper;
 import org.telegram.ui.Components.AlertsCreator;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ColoredImageSpan;
 import org.telegram.ui.Components.EmptyTextProgressView;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.ScaleStateListAnimator;
@@ -63,6 +70,8 @@ import org.telegram.ui.Components.TypefaceSpan;
 import org.veyra.client.VeyraActionLog;
 import org.veyra.client.VeyraActionStats;
 import org.veyra.client.VeyraActionWatch;
+import org.veyra.client.VeyraAntiDelete;
+import org.veyra.client.VeyraDatabase;
 import org.veyra.client.VeyraEditHistoryManager;
 import org.veyra.client.VeyraUIConfig;
 
@@ -81,7 +90,7 @@ import java.util.List;
 // and time, and a body that fits the event (quoted message, before/after of an edit, old → new of a profile
 // field). Online/offline pairs are shown as one session. The period (calendar, VeyraPeriodSheet) limits the
 // timelines and General; search and calendar show once the tabs reach the action bar.
-public class VeyraActionLogActivity extends BaseFragment implements VeyraActionLog.Listener {
+public class VeyraActionLogActivity extends BaseFragment implements VeyraActionLog.Listener, VeyraActionWatch.Listener {
 
     private static final int MENU_OTHER = 1;
     private static final int MENU_SHARE = 2;
@@ -115,9 +124,143 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private static final int VIEW_ENTRY = 2;
     private static final int VIEW_HISTORY = 3;
     private static final int VIEW_LINK = 4;
+    private static final int VIEW_FILTERS = 5;
+    private static final int VIEW_CHAT_DAY = 6;
+    private static final int VIEW_CHAT_LABEL = 7;
+    private static final int VIEW_CHAT_BUBBLE = 8;
+    private static final int VIEW_CHAT_TOP_BAR = 9;
+    private static final int VIEW_CHAT_HEADER = 10;
+    private static final int VIEW_CHAT_EDIT_PREVIEW = 11;
+
+    private static final int MSG_FILTER_ALL = 0;
+    private static final int MSG_FILTER_DELETED = 1;
+    private static final int MSG_FILTER_EDITED = 2;
+    private static final int MSG_FILTER_WIPED = 3;
+
+    private static final int ACT_FILTER_ALL = 0;
+    private static final int ACT_FILTER_ONLINE = 1;
+    private static final int ACT_FILTER_TYPING = 2;
+    private static final int ACT_FILTER_STORIES = 3;
+    private static final int ACT_FILTER_LAST_SEEN = 4;
 
     // Top of the Messages tab: the chat's kept deleted messages.
     private static final class DeletedLink {
+    }
+
+    private static final class ChatTopBarRow {
+        final int[] ids;
+        final String[] titles;
+        final int selected;
+        final String archiveLabel;
+        final Runnable onOpenArchive;
+
+        ChatTopBarRow(int[] ids, String[] titles, int selected, String archiveLabel, Runnable onOpenArchive) {
+            this.ids = ids;
+            this.titles = titles;
+            this.selected = selected;
+            this.archiveLabel = archiveLabel;
+            this.onOpenArchive = onOpenArchive;
+        }
+    }
+
+    private static final class ChatDayRow {
+        final String title;
+
+        ChatDayRow(String title) {
+            this.title = title;
+        }
+    }
+
+    private static final class ChatHeaderRow {
+        final int accentColor;
+        final String badge;
+        final String meta;
+        final String actionLabel;
+        final boolean firstAfterDay;
+        final int date;
+        final Runnable onHeaderClick;
+        final Runnable onActionClick;
+
+        ChatHeaderRow(int accentColor, String badge, String meta, String actionLabel,
+                      boolean firstAfterDay, int date, Runnable onHeaderClick, Runnable onActionClick) {
+            this.accentColor = accentColor;
+            this.badge = badge;
+            this.meta = meta;
+            this.actionLabel = actionLabel;
+            this.firstAfterDay = firstAfterDay;
+            this.date = date;
+            this.onHeaderClick = onHeaderClick;
+            this.onActionClick = onActionClick;
+        }
+    }
+
+    private static final class ChatEditPreviewRow {
+        final String beforeText;
+        final String hintLabel;
+        final int date;
+        final Runnable onToggle;
+
+        ChatEditPreviewRow(String beforeText, String hintLabel, int date, Runnable onToggle) {
+            this.beforeText = beforeText;
+            this.hintLabel = hintLabel;
+            this.date = date;
+            this.onToggle = onToggle;
+        }
+    }
+
+    private static final class ChatLabelRow {
+        final int dotColor;
+        final String badge;
+        final String meta;
+        final boolean compact;
+        final int date;
+        final Runnable onClick;
+
+        ChatLabelRow(int dotColor, String badge, String meta, boolean compact, int date, Runnable onClick) {
+            this.dotColor = dotColor;
+            this.badge = badge;
+            this.meta = meta;
+            this.compact = compact;
+            this.date = date;
+            this.onClick = onClick;
+        }
+    }
+
+    private static final class ChatBubbleRow {
+        final Item item;
+        final boolean isBefore;
+        final boolean markDeleted;
+        final byte[] blob;
+        final String fallbackText;
+        final String prevTextForDiff;
+        final int date;
+        final String cacheKey;
+
+        ChatBubbleRow(Item item, boolean isBefore, boolean markDeleted, byte[] blob, String fallbackText, String prevTextForDiff, int date, String cacheKey) {
+            this.item = item;
+            this.isBefore = isBefore;
+            this.markDeleted = markDeleted;
+            this.blob = blob;
+            this.fallbackText = fallbackText;
+            this.prevTextForDiff = prevTextForDiff;
+            this.date = date;
+            this.cacheKey = cacheKey;
+        }
+    }
+
+    // Quick sub-filter chips at the top of Messages and Activity timelines.
+    private static final class FilterChips {
+        final int[] ids;
+        final String[] titles;
+        final int selected;
+        final boolean forMessages;
+
+        FilterChips(int[] ids, String[] titles, int selected, boolean forMessages) {
+            this.ids = ids;
+            this.titles = titles;
+            this.selected = selected;
+            this.forMessages = forMessages;
+        }
     }
 
     // Event colors: destructive, changes to messages, profile, presence.
@@ -148,9 +291,11 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private VeyraProfileCard headerCard;
 
     private ArrayList<VeyraActionLog.Entry> all = new ArrayList<>();
-    // What the list shows: ProfileHistory / DeletedLink, day headers (String) and Item.
+    // What the list shows: ProfileHistory / DeletedLink / FilterChips, day headers (String) and Item.
     private final ArrayList<Object> rows = new ArrayList<>();
     private int currentTab = VeyraActionLog.GROUP_ALL;
+    private int messagesSubFilter = MSG_FILTER_ALL;
+    private int activitySubFilter = ACT_FILTER_ALL;
     private boolean loaded;
     private ActionBarMenuItem otherItem;
     // Search text (lower case), null when not searching.
@@ -224,7 +369,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 || org.veyra.client.VeyraProtection.isProtectedUser(account, userId)) {
             return false;
         }
-        TLRPC.User user = org.telegram.messenger.MessagesController.getInstance(account).getUser(userId);
+        TLGen_User user = org.telegram.messenger.MessagesController.getInstance(account).getUser(userId);
         return user == null || !user.bot;
     }
 
@@ -234,14 +379,60 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             return false;
         }
         VeyraActionLog.addListener(this);
+        VeyraActionWatch.addListener(this);
         reload();
         return super.onFragmentCreate();
+    }
+
+    // Chat-style Messages tab state (loaded off UI thread)
+    private HashMap<Integer, byte[]> msgDeletedBlobs = new HashMap<>();
+    private HashMap<Integer, ArrayList<VeyraEditHistoryManager.EditEntry>> msgEditHistories = new HashMap<>();
+    private HashMap<Integer, byte[]> msgStorageBlobs = new HashMap<>();
+    private final HashMap<String, MessageObject> chatBubbleCache = new HashMap<>();
+    private final HashSet<String> expandedEdits = new HashSet<>();
+    private int nextChatDisplayId = Integer.MAX_VALUE - 20;
+    private TextSelectionHelper.ChatListTextSelectionHelper textSelectionHelper;
+    private ChatMessageCell.ChatMessageCellDelegate messageDelegate;
+    private ChatMessageCell menuCell;
+    private ItemOptions menuOptions;
+
+    private boolean isChatMessagesMode() {
+        return currentTab == VeyraActionLog.GROUP_MESSAGES;
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (textSelectionHelper != null && textSelectionHelper.isInSelectionMode()) {
+            if (invoked) {
+                textSelectionHelper.clear();
+            }
+            return false;
+        }
+        return super.onBackPressed(invoked);
     }
 
     @Override
     public void onFragmentDestroy() {
         VeyraActionLog.removeListener(this);
+        VeyraActionWatch.removeListener(this);
+        if (textSelectionHelper != null) {
+            textSelectionHelper.clear(true);
+        }
         super.onFragmentDestroy();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        VeyraActionWatch.clearAlertStack(currentAccount, userId);
+        updateWatchItems();
+    }
+
+    @Override
+    public void onWatchChanged(int account, long uid) {
+        if (account == -1 || (account == currentAccount && (uid == 0 || uid == userId))) {
+            updateWatchItems();
+        }
     }
 
     @Override
@@ -255,15 +446,49 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         VeyraActionLog.load(currentAccount, userId, list -> {
             all = list;
             loaded = true;
+            chatBubbleCache.clear();
             rebuild();
             checkInChat(list);
+            loadMessageBlobs(list);
+        });
+    }
+
+    private void loadMessageBlobs(ArrayList<VeyraActionLog.Entry> list) {
+        final int account = currentAccount;
+        final long did = dialogId;
+        ArrayList<Integer> mids = new ArrayList<>();
+        HashSet<Integer> seen = new HashSet<>();
+        for (int i = 0; i < list.size(); i++) {
+            VeyraActionLog.Entry e = list.get(i);
+            if (e.mid > 0 && (e.type == VeyraActionLog.TYPE_MESSAGE_DELETED || e.type == VeyraActionLog.TYPE_MESSAGE_EDITED) && seen.add(e.mid)) {
+                mids.add(e.mid);
+            }
+        }
+        if (mids.isEmpty()) {
+            return;
+        }
+        MessagesStorage storage = getMessagesStorage();
+        storage.getStorageQueue().postRunnable(() -> {
+            HashMap<Integer, byte[]> delBlobs = VeyraDatabase.getInstance(account).loadDeletedMessageBlobs(did);
+            HashMap<Integer, ArrayList<VeyraEditHistoryManager.EditEntry>> edits = VeyraEditHistoryManager.loadDialogEditHistories(account, did);
+            HashMap<Integer, byte[]> curBlobs = VeyraChatHistoryHelper.loadStorageBlobsForDialog(storage.getDatabase(), did, mids);
+            AndroidUtilities.runOnUIThread(() -> {
+                msgDeletedBlobs = delBlobs;
+                msgEditHistories = edits;
+                msgStorageBlobs = curBlobs;
+                chatBubbleCache.clear();
+                if (isChatMessagesMode() && fragmentView != null) {
+                    rebuild();
+                }
+            });
         });
     }
 
     // ---- opening logged messages in the chat ----
 
-    // Logged messages Telegram's storage still has ("<userId>_<mid>"); null until checked.
+    // Logged messages Telegram's storage still has ("<dialogId>_<mid>"); null until checked.
     private HashSet<String> inChat;
+    private int earliestMessageDate;
 
     private static boolean isMessageEntry(VeyraActionLog.Entry e) {
         return e.mid > 0 && (e.type == VeyraActionLog.TYPE_MESSAGE_DELETED || e.type == VeyraActionLog.TYPE_MESSAGE_EDITED
@@ -282,7 +507,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             return;
         }
         HashMap<Long, HashSet<Integer>> wanted = new HashMap<>();
-        wanted.put(userId, mids);
+        wanted.put(dialogId, mids);
         VeyraActionLog.findInChat(currentAccount, wanted, found -> {
             inChat = found;
             if (adapter != null) {
@@ -301,17 +526,18 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (e.type != VeyraActionLog.TYPE_MESSAGE_DELETED) {
             return IN_CHAT_YES;
         }
+        if (msgDeletedBlobs.containsKey(e.mid)) {
+            return IN_CHAT_YES;
+        }
         if (inChat == null) {
             return IN_CHAT_UNKNOWN;
         }
-        return inChat.contains(userId + "_" + e.mid) ? IN_CHAT_YES : IN_CHAT_GONE;
+        return inChat.contains(dialogId + "_" + e.mid) ? IN_CHAT_YES : IN_CHAT_GONE;
     }
 
     private void openInChat(Item item) {
-        Bundle args = new Bundle();
-        args.putLong("user_id", userId);
-        args.putInt("message_id", item.entry.mid);
-        presentFragment(new ChatActivity(args));
+        VeyraChatHistoryHelper.openMessageInChat(this, currentAccount, dialogId, item.entry.mid,
+                item.entry.type == VeyraActionLog.TYPE_MESSAGE_DELETED);
     }
 
     private void openLoggedPhotos(List<File> files, List<BackupImageView> views, int index) {
@@ -370,12 +596,16 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }, null);
     }
 
-    private TLRPC.User user() {
-        return getMessagesController().getUser(userId);
+    private TLGen_User user() {
+        TLGen_User u = getMessagesController().getUser(userId);
+        if (u == null) {
+            u = org.veyra.client.VeyraScope.findUser(currentAccount, userId);
+        }
+        return u;
     }
 
     private String userName() {
-        TLRPC.User user = user();
+        TLGen_User user = user();
         return user != null ? UserObject.getUserName(user) : "";
     }
 
@@ -444,7 +674,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     }
 
     private void showRangePicker() {
-        long min = all.isEmpty() ? 0 : all.get(all.size() - 1).date * 1000L;
+        long minLog = all.isEmpty() ? 0 : all.get(all.size() - 1).date * 1000L;
+        long minMsg = earliestMessageDate > 0 ? earliestMessageDate * 1000L : 0;
+        long min = (minLog > 0 && minMsg > 0) ? Math.min(minLog, minMsg) : (minLog > 0 ? minLog : minMsg);
         VeyraPeriodSheet.show(this, rangePreset, rangeFrom, rangeTo, min, (preset, from, to) -> {
             if (preset == RANGE_CUSTOM) {
                 rangePreset = RANGE_CUSTOM;
@@ -467,7 +699,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             return;
         }
         long min = all.get(all.size() - 1).date * 1000L;
-        org.telegram.ui.ActionBar.BottomSheet.Builder builder = AlertsCreator.createCalendarPickerDialog(getParentActivity(), min, this::jumpTo, null);
+        org.telegram.ui.ActionBar.BottomSheet.Builder builder = AlertsCreator.createCalendarPickerDialog(getParentActivity(), min, this::jumpTo, getResourceProvider());
         if (builder != null) {
             showDialog(builder.create());
         }
@@ -483,8 +715,20 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         int target = -1;
         for (int i = 0; i < rows.size(); i++) {
             Object o = rows.get(i);
-            if (o instanceof Item && ((Item) o).date() < dayEnd) {
-                target = i > 0 && rows.get(i - 1) instanceof String ? i - 1 : i;
+            int rowDate = 0;
+            if (o instanceof Item) {
+                rowDate = ((Item) o).date();
+            } else if (o instanceof ChatBubbleRow) {
+                rowDate = ((ChatBubbleRow) o).date;
+            } else if (o instanceof ChatHeaderRow) {
+                rowDate = ((ChatHeaderRow) o).date;
+            } else if (o instanceof ChatEditPreviewRow) {
+                rowDate = ((ChatEditPreviewRow) o).date;
+            } else if (o instanceof ChatLabelRow) {
+                rowDate = ((ChatLabelRow) o).date;
+            }
+            if (rowDate > 0 && rowDate < dayEnd) {
+                target = i > 0 && (rows.get(i - 1) instanceof String || rows.get(i - 1) instanceof ChatDayRow) ? i - 1 : i;
                 break;
             }
         }
@@ -672,6 +916,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
         String[] titles = titleList.toArray(new String[0]);
         tabsCell.set(VeyraSettingsRow.tabs(ids, titles, currentTab, id -> {
+            if (listView != null) {
+                listView.stopScroll();
+            }
             currentTab = id;
             rebuild();
             if (header != null) {
@@ -711,6 +958,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         setupTabs();
         // General shows the overview and the stats; while searching it lists matches of every category.
         boolean settings = currentTab == TAB_SETTINGS;
+        if (settings && searchItem != null && searchItem.isSearchFieldVisible() && actionBar != null) {
+            actionBar.closeSearchField();
+            return;
+        }
         boolean stats = isGeneralPage();
         if (statsScroll != null) {
             statsScroll.setVisibility(stats ? View.VISIBLE : View.GONE);
@@ -720,6 +971,19 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             if (settings) {
                 settingsPage.refresh();
             }
+        }
+        boolean chatMessages = isChatMessagesMode();
+        if (listView != null) {
+            listView.setVisibility(stats || settings ? View.GONE : View.VISIBLE);
+            listView.setEmptyView(stats || settings ? null : emptyView);
+            if (!stats && !settings) {
+                listView.setBackgroundColor(chatMessages ? 0 : Theme.getColor(Theme.key_windowBackgroundWhite));
+                listView.setSelectorDrawableColor(chatMessages ? 0 : Theme.getColor(Theme.key_listSelector));
+                listView.invalidate();
+            }
+        }
+        if (emptyView != null && (stats || settings)) {
+            emptyView.setVisibility(View.GONE);
         }
         if (header != null) {
             header.setActivePage(activePage());
@@ -742,6 +1006,45 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             return;
         }
         ArrayList<Item> items = buildItems();
+        FilterChips chips = (!chatMessages && query == null) ? buildSubFilters(items) : null;
+
+        // Deduplicate repeated edits of the same message in the Messages tab so one heavily-edited
+        // message renders once (original -> latest) instead of exploding into dozens of duplicate bubbles.
+        HashMap<Integer, Integer> editCountsByMid = null;
+        HashMap<Integer, String> earliestOldByMid = null;
+        HashSet<Integer> seenEditMids = null;
+        int msgDelCount = 0;
+        int msgEdCount = 0;
+        int msgWipedCount = 0;
+        if (chatMessages) {
+            editCountsByMid = new HashMap<>();
+            earliestOldByMid = new HashMap<>();
+            seenEditMids = new HashSet<>();
+            for (int i = 0; i < items.size(); i++) {
+                Item it = items.get(i);
+                int t = it.entry.type;
+                if (VeyraActionLog.groupOf(t) != VeyraActionLog.GROUP_MESSAGES) continue;
+                if (query != null && !itemText(it).toLowerCase().contains(query)) continue;
+                if (t == VeyraActionLog.TYPE_MESSAGE_EDITED) {
+                    int mid = it.entry.mid;
+                    if (mid > 0) {
+                        int prev = editCountsByMid.containsKey(mid) ? editCountsByMid.get(mid) : 0;
+                        editCountsByMid.put(mid, prev + 1);
+                        if (!isEmpty(it.entry.oldValue)) {
+                            earliestOldByMid.put(mid, it.entry.oldValue);
+                        }
+                        if (prev == 0) msgEdCount++;
+                    } else {
+                        msgEdCount++;
+                    }
+                } else if (t == VeyraActionLog.TYPE_MESSAGE_DELETED || t == VeyraActionLog.TYPE_MESSAGES_DELETED) {
+                    msgDelCount++;
+                } else if (t == VeyraActionLog.TYPE_CHAT_WIPED) {
+                    msgWipedCount++;
+                }
+            }
+        }
+
         int shown = 0;
         long lastDay = -1;
         Item previous = null;
@@ -753,7 +1056,31 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             if (query != null && !itemText(item).toLowerCase().contains(query)) {
                 continue;
             }
+            if (query == null && !matchesSubFilter(item.entry.type)) {
+                continue;
+            }
             long day = dayKey(item.date());
+            if (chatMessages) {
+                if (item.entry.type == VeyraActionLog.TYPE_MESSAGE_EDITED && item.entry.mid > 0) {
+                    if (!seenEditMids.add(item.entry.mid)) {
+                        continue;
+                    }
+                }
+                boolean firstAfterDay = day != lastDay;
+                if (firstAfterDay) {
+                    rows.add(new ChatDayRow(dayTitle(item.date())));
+                    lastDay = day;
+                }
+                int mergedEdits = (item.entry.type == VeyraActionLog.TYPE_MESSAGE_EDITED && item.entry.mid > 0
+                        && editCountsByMid.containsKey(item.entry.mid))
+                        ? editCountsByMid.get(item.entry.mid) : 1;
+                String earliestOld = (item.entry.type == VeyraActionLog.TYPE_MESSAGE_EDITED && item.entry.mid > 0
+                        && earliestOldByMid.containsKey(item.entry.mid))
+                        ? earliestOldByMid.get(item.entry.mid) : item.entry.oldValue;
+                appendChatMessageRows(item, firstAfterDay, mergedEdits, earliestOld);
+                shown++;
+                continue;
+            }
             if (day != lastDay) {
                 if (previous != null) {
                     previous.lastOfDay = true;
@@ -769,8 +1096,33 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (previous != null) {
             previous.lastOfDay = true;
         }
-        if (shown > 0 && currentTab == VeyraActionLog.GROUP_MESSAGES && query == null) {
-            rows.add(0, new DeletedLink());
+        int insertAt = 0;
+        if (chatMessages && query == null && (shown > 0 || messagesSubFilter != MSG_FILTER_ALL)) {
+            int msgTotal = msgDelCount + msgEdCount + msgWipedCount;
+            ArrayList<Integer> ids = new ArrayList<>();
+            ArrayList<String> titles = new ArrayList<>();
+            ids.add(MSG_FILTER_ALL);
+            titles.add("All \u00B7 " + msgTotal);
+            if (msgDelCount > 0 || messagesSubFilter == MSG_FILTER_DELETED) {
+                ids.add(MSG_FILTER_DELETED);
+                titles.add("Deleted \u00B7 " + msgDelCount);
+            }
+            if (msgEdCount > 0 || messagesSubFilter == MSG_FILTER_EDITED) {
+                ids.add(MSG_FILTER_EDITED);
+                titles.add("Edited \u00B7 " + msgEdCount);
+            }
+            if (msgWipedCount > 0 || messagesSubFilter == MSG_FILTER_WIPED) {
+                ids.add(MSG_FILTER_WIPED);
+                titles.add("Cleared \u00B7 " + msgWipedCount);
+            }
+            rows.add(insertAt++, new ChatTopBarRow(
+                    toIntArray(ids),
+                    titles.toArray(new String[0]),
+                    messagesSubFilter,
+                    "Archive \u203A",
+                    this::openDeletedMessages));
+        } else if (chips != null) {
+            rows.add(insertAt++, chips);
         }
         if (currentTab == VeyraActionLog.GROUP_PROFILE && query == null) {
             ProfileHistory history = buildHistory();
@@ -806,12 +1158,140 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
     }
 
+    private void switchToTab(int tab, int subFilter) {
+        if (tab != VeyraActionLog.GROUP_ALL && tab != TAB_SETTINGS && !has(tab)) {
+            return;
+        }
+        if (listView != null) {
+            listView.stopScroll();
+        }
+        currentTab = tab;
+        if (tab == VeyraActionLog.GROUP_MESSAGES) {
+            messagesSubFilter = subFilter;
+        } else if (tab == VeyraActionLog.GROUP_ACTIVITY) {
+            activitySubFilter = subFilter;
+        }
+        rebuild();
+        if (header != null) {
+            header.resetScroll(activePage());
+        }
+    }
+
+    private boolean matchesSubFilter(int type) {
+        if (currentTab == VeyraActionLog.GROUP_MESSAGES) {
+            switch (messagesSubFilter) {
+                case MSG_FILTER_DELETED:
+                    return type == VeyraActionLog.TYPE_MESSAGE_DELETED || type == VeyraActionLog.TYPE_MESSAGES_DELETED;
+                case MSG_FILTER_EDITED:
+                    return type == VeyraActionLog.TYPE_MESSAGE_EDITED;
+                case MSG_FILTER_WIPED:
+                    return type == VeyraActionLog.TYPE_CHAT_WIPED;
+                default:
+                    return true;
+            }
+        }
+        if (currentTab == VeyraActionLog.GROUP_ACTIVITY) {
+            switch (activitySubFilter) {
+                case ACT_FILTER_ONLINE:
+                    return type == VeyraActionLog.TYPE_ONLINE;
+                case ACT_FILTER_TYPING:
+                    return type == VeyraActionLog.TYPE_TYPED_NOT_SENT;
+                case ACT_FILTER_STORIES:
+                    return type == VeyraActionLog.TYPE_STORY;
+                case ACT_FILTER_LAST_SEEN:
+                    return type == VeyraActionLog.TYPE_LAST_SEEN;
+                default:
+                    return true;
+            }
+        }
+        return true;
+    }
+
+    private FilterChips buildSubFilters(ArrayList<Item> items) {
+        if (currentTab == VeyraActionLog.GROUP_MESSAGES) {
+            int total = 0, del = 0, ed = 0, wiped = 0;
+            for (int i = 0; i < items.size(); i++) {
+                int t = items.get(i).entry.type;
+                if (VeyraActionLog.groupOf(t) != VeyraActionLog.GROUP_MESSAGES) continue;
+                total++;
+                if (t == VeyraActionLog.TYPE_MESSAGE_DELETED || t == VeyraActionLog.TYPE_MESSAGES_DELETED) del++;
+                else if (t == VeyraActionLog.TYPE_MESSAGE_EDITED) ed++;
+                else if (t == VeyraActionLog.TYPE_CHAT_WIPED) wiped++;
+            }
+            int nonZero = (del > 0 ? 1 : 0) + (ed > 0 ? 1 : 0) + (wiped > 0 ? 1 : 0);
+            if (nonZero < 2 && messagesSubFilter == MSG_FILTER_ALL) {
+                return null;
+            }
+            ArrayList<Integer> ids = new ArrayList<>();
+            ArrayList<String> titles = new ArrayList<>();
+            ids.add(MSG_FILTER_ALL);
+            titles.add("All · " + total);
+            if (del > 0 || messagesSubFilter == MSG_FILTER_DELETED) {
+                ids.add(MSG_FILTER_DELETED);
+                titles.add("Deleted · " + del);
+            }
+            if (ed > 0 || messagesSubFilter == MSG_FILTER_EDITED) {
+                ids.add(MSG_FILTER_EDITED);
+                titles.add("Edited · " + ed);
+            }
+            if (wiped > 0 || messagesSubFilter == MSG_FILTER_WIPED) {
+                ids.add(MSG_FILTER_WIPED);
+                titles.add("Chat cleared · " + wiped);
+            }
+            return new FilterChips(toIntArray(ids), titles.toArray(new String[0]), messagesSubFilter, true);
+        }
+        if (currentTab == VeyraActionLog.GROUP_ACTIVITY) {
+            int total = 0, online = 0, typing = 0, stories = 0, lastSeen = 0;
+            for (int i = 0; i < items.size(); i++) {
+                int t = items.get(i).entry.type;
+                if (VeyraActionLog.groupOf(t) != VeyraActionLog.GROUP_ACTIVITY) continue;
+                total++;
+                if (t == VeyraActionLog.TYPE_ONLINE) online++;
+                else if (t == VeyraActionLog.TYPE_TYPED_NOT_SENT) typing++;
+                else if (t == VeyraActionLog.TYPE_STORY) stories++;
+                else if (t == VeyraActionLog.TYPE_LAST_SEEN) lastSeen++;
+            }
+            int nonZero = (online > 0 ? 1 : 0) + (typing > 0 ? 1 : 0) + (stories > 0 ? 1 : 0) + (lastSeen > 0 ? 1 : 0);
+            if (nonZero < 2 && activitySubFilter == ACT_FILTER_ALL) {
+                return null;
+            }
+            ArrayList<Integer> ids = new ArrayList<>();
+            ArrayList<String> titles = new ArrayList<>();
+            ids.add(ACT_FILTER_ALL);
+            titles.add("All · " + total);
+            if (online > 0 || activitySubFilter == ACT_FILTER_ONLINE) {
+                ids.add(ACT_FILTER_ONLINE);
+                titles.add("Online · " + online);
+            }
+            if (typing > 0 || activitySubFilter == ACT_FILTER_TYPING) {
+                ids.add(ACT_FILTER_TYPING);
+                titles.add("Typing · " + typing);
+            }
+            if (stories > 0 || activitySubFilter == ACT_FILTER_STORIES) {
+                ids.add(ACT_FILTER_STORIES);
+                titles.add("Stories · " + stories);
+            }
+            if (lastSeen > 0 || activitySubFilter == ACT_FILTER_LAST_SEEN) {
+                ids.add(ACT_FILTER_LAST_SEEN);
+                titles.add("Last seen · " + lastSeen);
+            }
+            return new FilterChips(toIntArray(ids), titles.toArray(new String[0]), activitySubFilter, false);
+        }
+        return null;
+    }
+
+    private static int[] toIntArray(ArrayList<Integer> list) {
+        int[] a = new int[list.size()];
+        for (int i = 0; i < list.size(); i++) a[i] = list.get(i);
+        return a;
+    }
+
     private boolean isGeneralPage() {
         return currentTab == VeyraActionLog.GROUP_ALL && query == null;
     }
 
     private void openDeletedMessages() {
-        presentFragment(new VeyraDeletedMessagesActivity(userId, userName()));
+        presentFragment(new VeyraDeletedMessagesActivity(dialogId, userName()));
     }
 
     private void updateSubtitle() {
@@ -837,12 +1317,15 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
     // "Today, 4 December 2026", "Yesterday, …", "Monday, 1 December 2026".
     static String dayTitle(int date) {
-        long today = dayKey((int) (System.currentTimeMillis() / 1000));
+        Calendar cal = Calendar.getInstance();
+        long today = cal.get(Calendar.YEAR) * 1000L + cal.get(Calendar.DAY_OF_YEAR);
+        cal.add(Calendar.DAY_OF_YEAR, -1);
+        long yesterday = cal.get(Calendar.YEAR) * 1000L + cal.get(Calendar.DAY_OF_YEAR);
         long day = dayKey(date);
         String prefix;
         if (day == today) {
             prefix = "Today";
-        } else if (day == dayKey((int) (System.currentTimeMillis() / 1000) - 86400)) {
+        } else if (day == yesterday) {
             prefix = "Yesterday";
         } else {
             prefix = LocaleController.getInstance().getFormatterWeekLong().format(date * 1000L);
@@ -862,8 +1345,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
     // ---- stats ----
 
-    private static final int[] STATS_RANGES = {7, 30, 90, 365, RANGE_ALL, RANGE_CUSTOM};
-    private static final String[] STATS_RANGE_TITLES = {"7 days", "30 days", "90 days", "1 year", "All time", "Custom…"};
+    private static final int[] STATS_RANGES = {RANGE_TODAY, 7, 30, 90, 365, RANGE_ALL, RANGE_CUSTOM};
+    private static final String[] STATS_RANGE_TITLES = {"Today", "7 days", "30 days", "90 days", "1 year", "All time", "Custom…"};
+    private String lastCardSignature;
 
     private void computeStats() {
         if (statsLayout == null) {
@@ -873,9 +1357,15 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (statsLayout.getChildCount() == 0) {
             addPeriodChips();
         }
-        VeyraActionLog.readDelay(currentAccount, userId, read -> VeyraActionStats.compute(currentAccount, userId, rangeFrom, rangeTo, all, result -> {
+        if (!loaded) {
+            return;
+        }
+        VeyraActionLog.readDelay(currentAccount, userId, read -> VeyraActionStats.compute(currentAccount, dialogId, rangeFrom, rangeTo, all, result -> {
             if (generation != statsGeneration || fragmentView == null || !isGeneralPage()) {
                 return;
+            }
+            if (result.earliestMessageDate > 0) {
+                earliestMessageDate = result.earliestMessageDate;
             }
             result.readCount = read[0];
             result.readAverage = read[1];
@@ -894,7 +1384,8 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (card == null) {
             return;
         }
-        card.setUser(currentAccount, userId, user(), userName());
+        TLGen_User u = user();
+        String name = userName();
         ArrayList<VeyraActionLog.Entry> shown = visible();
         int deleted = 0, edited = 0, reactions = 0;
         for (int i = 0; i < shown.size(); i++) {
@@ -909,6 +1400,35 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 reactions++;
             }
         }
+        int watchMask = VeyraUIConfig.actionLogEnabled ? VeyraActionWatch.getMask(currentAccount, userId) : 0;
+        boolean watchActive = watchMask != 0;
+        boolean watchPaused = watchActive && (VeyraActionWatch.isGloballyPaused() || VeyraActionWatch.isSnoozed(currentAccount, userId));
+        String watchNote = watchActive ? VeyraActionWatch.getNote(currentAccount, userId) : "";
+        String sig = name + "|" + (u != null ? u.hashCode() : 0) + "|" + shown.size() + "|" + deleted + "|" + edited + "|" + reactions
+                + "|" + watchMask + "|" + watchPaused + "|" + watchNote;
+        if (sig.equals(lastCardSignature)) {
+            return;
+        }
+        lastCardSignature = sig;
+        card.setUser(currentAccount, userId, u, name);
+        if (VeyraUIConfig.actionLogEnabled) {
+            String watchLabel;
+            int dotColor;
+            if (!watchActive) {
+                watchLabel = "Watch";
+                dotColor = 0x99FFFFFF;
+            } else if (watchPaused) {
+                watchLabel = VeyraActionWatch.isGloballyPaused() ? "Watch · Paused" : "Watch · Snoozed";
+                dotColor = COLOR_ORANGE;
+            } else {
+                int rulesCount = Integer.bitCount(watchMask & VeyraActionWatch.WATCH_ALL_EXTENDED);
+                watchLabel = TextUtils.isEmpty(watchNote) ? ("Watching · " + rulesCount) : ("Watching · " + watchNote);
+                dotColor = COLOR_GREEN;
+            }
+            card.setWatchAction(watchLabel, dotColor, watchActive && !watchPaused, this::showWatchRules);
+        } else {
+            card.setWatchAction(null, 0, false, null);
+        }
         card.setStats(new String[]{String.valueOf(shown.size()), String.valueOf(deleted), String.valueOf(edited), String.valueOf(reactions)},
                 new String[]{"Events", "Deleted", "Edited", "Reactions"});
         if (header != null) {
@@ -919,7 +1439,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
     private View statsHeader() {
         Context context = getParentActivity() != null ? getParentActivity() : fragmentView.getContext();
         VeyraStatsViews.ChipsRow chips = new VeyraStatsViews.ChipsRow(context);
-        chips.set(STATS_RANGES, STATS_RANGE_TITLES, rangePreset == RANGE_TODAY ? -2 : rangePreset, id -> {
+        chips.set(STATS_RANGES, STATS_RANGE_TITLES, rangePreset, id -> {
             if (id == RANGE_CUSTOM) {
                 pickCustomRange();
             } else {
@@ -969,6 +1489,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         period.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
         period.setText(fullDate(r.from) + " – " + fullDate(r.to) + "  ·  " + count(r.totalDays, "day", "days"));
         statsLayout.addView(period, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 10, 20, 4));
+
+        // Contextual status banners (peer-deleted chat / deleted account), visible even if the active period is empty.
+        addStatusBanners(context, r);
 
         if (!r.hasData()) {
             TextView empty = new TextView(context);
@@ -1060,8 +1583,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             lineIcons.add(R.drawable.msg_calendar2);
         }
         if (deleted > 0) {
+            int totalTheirsSent = r.theirMessages + Math.max(0, r.deletedTheirs - r.keptDeletedTheirs);
             lines.add(VeyraStatsViews.bold(them + " deleted ", count(deleted, "message", "messages"),
-                    (r.deletedMine > 0 ? " (" + r.deletedMine + " of yours)" : "") + (r.theirMessages > 0 ? ", " + percent(r.deletedTheirs, r.theirMessages + r.deletedTheirs) + " of what they wrote." : ".")));
+                    (r.deletedMine > 0 ? " (" + r.deletedMine + " of yours)" : "") + (totalTheirsSent > 0 ? ", " + percent(Math.min(r.deletedTheirs, totalTheirsSent), totalTheirsSent) + " of what they wrote." : ".")));
             lineColors.add(COLOR_RED);
             lineIcons.add(R.drawable.msg_delete);
         }
@@ -1081,58 +1605,91 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                     LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
         }
 
-        VeyraStatsViews.KpiGrid kpis = new VeyraStatsViews.KpiGrid(context);
-        kpis.add(String.valueOf(s.total), "Events", s.since > 0 ? "Since " + fullDate(s.since) : "Nothing logged in this period", COLOR_TEAL);
-        kpis.add(String.valueOf(messages), "Messages",
+        // 1. Overview
+        VeyraStatsViews.KpiGrid overview = new VeyraStatsViews.KpiGrid(context);
+        overview.add(String.valueOf(s.total), "Events", s.since > 0 ? "Since " + fullDate(s.since) : "Nothing logged in this period", COLOR_TEAL);
+        overview.add(String.valueOf(messages), "Messages",
                 "Them " + r.theirMessages + "  ·  You " + r.myMessages
                         + (r.activeDays > 0 ? "\n" + String.format(java.util.Locale.US, "%.1f", messages / (float) r.activeDays) + " per active day" : ""), COLOR_BLUE);
-        kpis.add(r.activeDays + " / " + r.totalDays, "Active days", percent(r.activeDays, r.totalDays) + " of the period"
+        overview.add(r.activeDays + " / " + r.totalDays, "Active days", percent(r.activeDays, r.totalDays) + " of the period"
                 + (r.longestStreak > 1 ? "\nLongest run " + count(r.longestStreak, "day", "days") : ""), COLOR_TEAL);
         if (r.conversations > 0) {
-            kpis.add(String.valueOf(r.conversations), "Conversations", String.format(java.util.Locale.US, "%.1f", r.conversationAvgMessages) + " messages each\nAbout "
+            overview.add(String.valueOf(r.conversations), "Conversations", String.format(java.util.Locale.US, "%.1f", r.conversationAvgMessages) + " messages each\nAbout "
                     + VeyraActionStats.formatDuration(r.conversationAvgSeconds) + " long", COLOR_PURPLE);
         }
-        kpis.add(duration(r.theirReplyMedian), "Their reply time", "Typical (median)" + (r.theirReplyAverage >= 0 ? "\nAverage " + duration(r.theirReplyAverage) : "")
-                + (r.theirReplyP90 >= 0 ? "\n9 of 10 within " + duration(r.theirReplyP90) : ""), COLOR_BLUE);
-        kpis.add(duration(r.myReplyMedian), "Your reply time", "Typical (median)" + (r.myReplyAverage >= 0 ? "\nAverage " + duration(r.myReplyAverage) : "")
-                + (r.myReplyP90 >= 0 ? "\n9 of 10 within " + duration(r.myReplyP90) : ""), COLOR_GREEN);
-        kpis.add(percent(r.startedByThem, started), "They start chats", count(started, "conversation", "conversations") + "\nThem " + r.startedByThem + "  ·  You " + r.startedByMe, COLOR_PURPLE);
-        kpis.add(peakHour >= 0 ? hour(peakHour) : "—", "Their busiest hour", peakHour >= 0 ? count(r.theirByHour[peakHour], "message", "messages") + " in that hour"
-                + (peakDow >= 0 ? "\nBusiest weekday: " + dayNames(true)[peakDow] : "") : "No messages from them", COLOR_ORANGE);
-        if (r.busiestDayCount > 0) {
-            kpis.add(String.valueOf(r.busiestDayCount), "Busiest day", fullDate(r.busiestDay), COLOR_ORANGE);
+        addKpiSection(context, "Overview", null, overview);
+
+        // 2. Response & Pace
+        VeyraStatsViews.KpiGrid pace = new VeyraStatsViews.KpiGrid(context);
+        if (r.theirReplyMedian >= 0 || r.myReplyMedian >= 0) {
+            pace.add(duration(r.theirReplyMedian), "Their reply time", "Typical (median)" + (r.theirReplyAverage >= 0 ? "\nAverage " + duration(r.theirReplyAverage) : "")
+                    + (r.theirReplyP90 >= 0 ? "\n9 of 10 within " + duration(r.theirReplyP90) : ""), COLOR_BLUE);
+            pace.add(duration(r.myReplyMedian), "Your reply time", "Typical (median)" + (r.myReplyAverage >= 0 ? "\nAverage " + duration(r.myReplyAverage) : "")
+                    + (r.myReplyP90 >= 0 ? "\n9 of 10 within " + duration(r.myReplyP90) : ""), COLOR_GREEN);
         }
-        if (r.longestConversationMessages > 1) {
-            kpis.add(String.valueOf(r.longestConversationMessages), "Longest conversation", "messages in " + VeyraActionStats.formatDuration(r.longestConversationSeconds)
-                    + "\n" + fullDate(r.longestConversationDate), COLOR_BLUE);
+        if (started > 0) {
+            pace.add(percent(r.startedByThem, started), "They start chats", count(started, "conversation", "conversations") + "\nThem " + r.startedByThem + "  ·  You " + r.startedByMe, COLOR_PURPLE);
+        }
+        if (r.readCount > 0) {
+            pace.add(duration(r.readAverage), "They read you in", "Average over " + count(r.readCount, "read", "reads") + "\nAll time, not only this period", COLOR_PURPLE);
         }
         if (r.theirBurst > 0 || r.myBurst > 0) {
-            kpis.add(String.format(java.util.Locale.US, "%.1f", r.theirBurst), "Messages in a row", "Them, before you answer\nYou: " + String.format(java.util.Locale.US, "%.1f", r.myBurst), COLOR_TEAL);
+            pace.add(String.format(java.util.Locale.US, "%.1f", r.theirBurst), "Messages in a row", "Them, before you answer\nYou: " + String.format(java.util.Locale.US, "%.1f", r.myBurst), COLOR_TEAL);
         }
         if (r.lastTheirs > 0) {
-            kpis.add(VeyraActionStats.formatDuration(Math.max(0, (int) (System.currentTimeMillis() / 1000) - r.lastTheirs)).replace("under a minute", "now"),
+            pace.add(VeyraActionStats.formatDuration(Math.max(0, (int) (System.currentTimeMillis() / 1000) - r.lastTheirs)).replace("under a minute", "now"),
                     "Since their last message", dateTime(r.lastTheirs), COLOR_GREEN);
         }
-        kpis.add(String.valueOf(deleted), "Deleted", "Theirs " + r.deletedTheirs + "  ·  Yours " + r.deletedMine, COLOR_RED);
-        kpis.add(String.valueOf(r.edits), "Edited", r.theirMessages > 0 ? percent(r.edits, r.theirMessages) + " of their messages" : null, COLOR_ORANGE);
-        kpis.add(String.valueOf(r.reactionsAdded), "Reactions", r.reactionsRemoved > 0 ? count(r.reactionsRemoved, "taken back", "taken back") : "None taken back", COLOR_PURPLE);
-        kpis.add(String.valueOf(s.profile), "Profile changes", "Name, photo, username, bio…", COLOR_BLUE);
-        if (r.readCount > 0) {
-            kpis.add(duration(r.readAverage), "They read you in", "Average over " + count(r.readCount, "read", "reads") + "\nAll time, not only this period", COLOR_PURPLE);
+        addKpiSection(context, "Response & Pace", null, pace);
+
+        // 3. Peaks & Timing
+        VeyraStatsViews.KpiGrid peaks = new VeyraStatsViews.KpiGrid(context);
+        if (peakHour >= 0) {
+            peaks.add(hour(peakHour), "Their busiest hour", count(r.theirByHour[peakHour], "message", "messages") + " in that hour"
+                    + (peakDow >= 0 ? "\nBusiest weekday: " + dayNames(true)[peakDow] : ""), COLOR_ORANGE);
         }
+        if (r.busiestDayCount > 0) {
+            peaks.add(String.valueOf(r.busiestDayCount), "Busiest day", fullDate(r.busiestDay), COLOR_ORANGE);
+        }
+        if (r.longestConversationMessages > 1) {
+            peaks.add(String.valueOf(r.longestConversationMessages), "Longest conversation", "messages in " + VeyraActionStats.formatDuration(r.longestConversationSeconds)
+                    + "\n" + fullDate(r.longestConversationDate), COLOR_BLUE);
+        }
+        addKpiSection(context, "Peaks & Timing", null, peaks);
+
+        // 4. Changes & Activity (tappable tiles jump directly to the matching timeline tab/sub-filter)
+        VeyraStatsViews.KpiGrid integrity = new VeyraStatsViews.KpiGrid(context);
+        Runnable openDel = has(VeyraActionLog.GROUP_MESSAGES)
+                ? () -> switchToTab(VeyraActionLog.GROUP_MESSAGES, MSG_FILTER_DELETED)
+                : (deleted > 0 ? this::openDeletedMessages : null);
+        integrity.add(String.valueOf(deleted), "Deleted", "Theirs " + r.deletedTheirs + "  ·  Yours " + r.deletedMine, COLOR_RED, openDel);
+        String editDetail = r.theirMessages > 0 && r.edits <= r.theirMessages
+                ? percent(r.edits, r.theirMessages) + " of their messages"
+                : (r.edits > 0 ? "Before & after kept" : null);
+        integrity.add(String.valueOf(r.edits), "Edited", editDetail, COLOR_ORANGE,
+                has(VeyraActionLog.GROUP_MESSAGES) && r.edits > 0 ? () -> switchToTab(VeyraActionLog.GROUP_MESSAGES, MSG_FILTER_EDITED) : null);
+        integrity.add(String.valueOf(r.reactionsAdded), "Reactions", r.reactionsRemoved > 0 ? count(r.reactionsRemoved, "taken back", "taken back") : "None taken back", COLOR_PURPLE,
+                has(VeyraActionLog.GROUP_REACTIONS) ? () -> switchToTab(VeyraActionLog.GROUP_REACTIONS, 0) : null);
+        integrity.add(String.valueOf(s.profile), "Profile changes", "Name, photo, username, bio…", COLOR_BLUE,
+                has(VeyraActionLog.GROUP_PROFILE) ? () -> switchToTab(VeyraActionLog.GROUP_PROFILE, 0) : null);
         if (r.typedNotSent > 0 || VeyraUIConfig.actionLogTyping) {
-            kpis.add(String.valueOf(r.typedNotSent), "Typed, didn't send", "Typing or recording that ended without a message", COLOR_ORANGE);
+            integrity.add(String.valueOf(r.typedNotSent), "Typed, didn't send", "Typing or recording that ended without a message", COLOR_ORANGE,
+                    has(VeyraActionLog.GROUP_ACTIVITY) && r.typedNotSent > 0 ? () -> switchToTab(VeyraActionLog.GROUP_ACTIVITY, ACT_FILTER_TYPING) : null);
         }
         if (r.storiesPosted > 0 || VeyraUIConfig.actionLogStories) {
-            kpis.add(String.valueOf(r.storiesPosted), "Stories posted", "Counted while Veyra could see them", COLOR_TEAL);
+            integrity.add(String.valueOf(r.storiesPosted), "Stories posted", "Counted while Veyra could see them", COLOR_TEAL,
+                    has(VeyraActionLog.GROUP_ACTIVITY) && r.storiesPosted > 0 ? () -> switchToTab(VeyraActionLog.GROUP_ACTIVITY, ACT_FILTER_STORIES) : null);
         }
         if (r.onlineSessions > 0) {
-            kpis.add(VeyraActionStats.formatDuration(r.onlineSeconds), "Online time",
+            integrity.add(VeyraActionStats.formatDuration(r.onlineSeconds), "Online time",
                     count(r.onlineSessions, "session", "sessions") + "\nAverage " + VeyraActionStats.formatDuration(r.onlineSeconds / r.onlineSessions)
-                            + (r.longestSession >= 60 ? "\nLongest " + VeyraActionStats.formatDuration(r.longestSession) : ""), COLOR_GREEN);
+                            + (r.longestSession >= 60 ? "\nLongest " + VeyraActionStats.formatDuration(r.longestSession) : ""), COLOR_GREEN,
+                    has(VeyraActionLog.GROUP_ACTIVITY) ? () -> switchToTab(VeyraActionLog.GROUP_ACTIVITY, ACT_FILTER_ONLINE) : null);
         }
-        kpis.finish();
-        statsLayout.addView(kpis, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 12, 12, 0));
+        addKpiSection(context, "Changes & Activity", "Tap a card to inspect", integrity);
+
+        statsLayout.addView(VeyraStatsViews.sectionHeader(context, "Charts & Breakdown", null),
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 18, 20, 0));
 
         String per = r.bucketType == VeyraActionStats.BUCKET_DAY ? "Per day" : r.bucketType == VeyraActionStats.BUCKET_WEEK ? "Per week" : "Per month";
         String[] meThem = {them, "You"};
@@ -1280,9 +1837,51 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         addStatsFootnote(context);
     }
 
+    private void addStatusBanners(Context context, VeyraActionStats.Result r) {
+        int latestWipeDate = 0;
+        boolean hasAccountDeleted = false;
+        for (int i = 0; i < all.size(); i++) {
+            VeyraActionLog.Entry e = all.get(i);
+            if (e.type == VeyraActionLog.TYPE_CHAT_WIPED && e.date > latestWipeDate) {
+                latestWipeDate = e.date;
+            } else if (e.type == VeyraActionLog.TYPE_ACCOUNT_DELETED) {
+                hasAccountDeleted = true;
+            }
+        }
+        TLGen_User u = user();
+        boolean chatWiped = VeyraAntiDelete.isChatDeleted(currentAccount, dialogId, u) || latestWipeDate > 0;
+        if (chatWiped) {
+            String sub = latestWipeDate > 0
+                    ? "Cleared on " + dateTime(latestWipeDate) + ". Kept messages, stats and ongoing logs stay preserved in Veyra."
+                    : "Kept messages, stats and ongoing logs stay preserved on this device.";
+            statsLayout.addView(VeyraStatsViews.alertBanner(context, COLOR_RED, R.drawable.msg_delete,
+                    "Chat cleared for both sides", sub, "Deleted Messages", this::openDeletedMessages),
+                    LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
+        }
+        boolean accountDeleted = (u != null && UserObject.isDeleted(u)) || hasAccountDeleted;
+        if (accountDeleted) {
+            boolean canProfile = has(VeyraActionLog.GROUP_PROFILE);
+            statsLayout.addView(VeyraStatsViews.alertBanner(context, COLOR_ORANGE, R.drawable.msg_info,
+                    "Deleted account", "Veyra preserves their last known profile, activity log and kept messages on this device.",
+                    canProfile ? "Profile History" : null,
+                    canProfile ? () -> switchToTab(VeyraActionLog.GROUP_PROFILE, 0) : null),
+                    LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
+        }
+    }
+
+    private void addKpiSection(Context context, String title, String badge, VeyraStatsViews.KpiGrid grid) {
+        if (grid.isEmpty()) {
+            return;
+        }
+        statsLayout.addView(VeyraStatsViews.sectionHeader(context, title, badge),
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 16, 20, 0));
+        grid.finish();
+        statsLayout.addView(grid, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 8, 12, 0));
+    }
+
     // First name of the person, for chart legends and sentences.
     private String shortName() {
-        TLRPC.User u = user();
+        TLGen_User u = user();
         String name = u != null ? UserObject.getFirstName(u) : null;
         if (TextUtils.isEmpty(name)) name = userName();
         if (TextUtils.isEmpty(name)) return "Them";
@@ -1408,7 +2007,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 rebuild();
             }
         });
-        searchItem.setSearchFieldHint("Search"); // on General: every category
+        searchItem.setSearchFieldHint(LocaleController.getString(R.string.Search)); // on General: every category
         VeyraLogHeader.styleSearchField(searchItem);
         rangeItem = menu.addItem(MENU_RANGE, R.drawable.msg_calendar2);
         rangeItem.setContentDescription("Period");
@@ -1432,14 +2031,63 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         emptyView = new EmptyTextProgressView(context);
         header.addPadded(emptyView);
 
-        listView = new RecyclerListView(context);
+        textSelectionHelper = new TextSelectionHelper.ChatListTextSelectionHelper();
+        textSelectionHelper.setCallback(new TextSelectionHelper.Callback() {
+            @Override
+            public void onStateChanged(boolean isSelected) {
+                if (!isSelected && menuOptions == null) {
+                    clearMenuCell();
+                }
+            }
+
+            @Override
+            public void onTextCopied() {
+                BulletinFactory.of(VeyraActionLogActivity.this)
+                        .createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
+            }
+        });
+
+        listView = new RecyclerListView(context) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent ev) {
+                if (textSelectionHelper != null && textSelectionHelper.isInSelectionMode()
+                        && textSelectionHelper.getOverlayView(getContext()).checkOnTap(ev)) {
+                    ev.setAction(MotionEvent.ACTION_CANCEL);
+                }
+                return super.dispatchTouchEvent(ev);
+            }
+
+            @Override
+            protected void dispatchDraw(Canvas canvas) {
+                if (isChatMessagesMode() && !rows.isEmpty()) {
+                    VeyraChatHistoryHelper.drawChatWallpaper(canvas, this, true);
+                }
+                super.dispatchDraw(canvas);
+            }
+        };
         listView.setLayoutManager(layoutManager = VeyraLogHeader.newLayoutManager(context));
         listView.setVerticalScrollBarEnabled(true);
         listView.setClipToPadding(false);
         listView.setPadding(0, 0, 0, AndroidUtilities.dp(16));
         listView.setEmptyView(emptyView);
+        messageDelegate = VeyraChatHistoryHelper.createDelegate(this, currentAccount, listView, textSelectionHelper, this::showChatBubbleOptions);
         adapter = new ListAdapter(context);
         listView.setAdapter(adapter);
+        listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE && textSelectionHelper != null) {
+                    textSelectionHelper.stopScrolling();
+                }
+            }
+
+            @Override
+            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                if (textSelectionHelper != null) {
+                    textSelectionHelper.onParentScrolled();
+                }
+            }
+        });
         listView.setOnItemClickListener((view, position) -> {
             if (position >= 0 && position < rows.size() && rows.get(position) instanceof DeletedLink) {
                 openDeletedMessages();
@@ -1455,6 +2103,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             }
         });
         listView.setOnItemLongClickListener((view, position) -> {
+            if (view instanceof ChatMessageCell) {
+                showChatBubbleOptions((ChatMessageCell) view);
+                return true;
+            }
             Item item = itemAt(position);
             if (item == null) {
                 return false;
@@ -1464,6 +2116,14 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             return true;
         });
         header.addPage(listView);
+        View selOverlay = textSelectionHelper.getOverlayView(context);
+        if (selOverlay != null) {
+            if (selOverlay.getParent() instanceof ViewGroup) {
+                ((ViewGroup) selOverlay.getParent()).removeView(selOverlay);
+            }
+            header.pages.addView(selOverlay, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        }
+        textSelectionHelper.setParentView(listView);
 
         // The General page (overview and stats) covers the list and its empty view while it is selected.
         statsScroll = new ScrollView(context);
@@ -1480,6 +2140,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         settingsPage.watchUserId = userId;
         settingsPage.onChanged = onChanged;
         settingsPage.onWatchRules = this::showWatchRules;
+        settingsPage.onWatchChanged = this::updateWatchItems;
         settingsPage.openDeleted = this::openDeletedMessages;
         settingsPage.clearLog = this::confirmClear;
         settingsPage.logInfo = "Clearing deletes this person's Action Log on this device; kept messages stay.";
@@ -1497,44 +2158,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (settingsPage != null) {
             settingsPage.refresh();
         }
+        updateCard();
     }
 
-    // Which of the person's events post a notification; all ticked when they aren't watched yet.
+    // Opens the rich Watcher configuration sheet (presets, rules, priority, cooldown, snooze, note).
     private void showWatchRules() {
-        Context context = getParentActivity();
-        if (context == null) {
-            return;
-        }
-        int current = VeyraActionWatch.getMask(currentAccount, userId);
-        final int start = current != 0 ? current : VeyraActionWatch.WATCH_ALL;
-        final int[] mask = {start};
-        LinearLayout list = new LinearLayout(context);
-        list.setOrientation(LinearLayout.VERTICAL);
-        for (int i = 0; i < VeyraActionWatch.CATEGORIES.length; i++) {
-            final int bit = VeyraActionWatch.CATEGORIES[i];
-            org.telegram.ui.Cells.CheckBoxCell cell = new org.telegram.ui.Cells.CheckBoxCell(context, 1);
-            cell.setBackground(Theme.getSelectorDrawable(false));
-            cell.setText(VeyraActionWatch.CATEGORY_TITLES[i], "", (start & bit) != 0, false);
-            cell.setOnClickListener(v -> {
-                boolean on = !cell.isChecked();
-                cell.setChecked(on, true);
-                mask[0] = on ? mask[0] | bit : mask[0] & ~bit;
-            });
-            list.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
-        }
-        AlertDialog.Builder builder = new AlertDialog.Builder(context);
-        builder.setTitle(current != 0 ? "Notify Me About" : "Watch " + userName());
-        builder.setMessage("A notification for each new event of these kinds. Only categories the Action Log records are notified.");
-        builder.setView(list);
-        builder.setPositiveButton(current != 0 ? "Save" : "Watch", (d, w) -> {
-            VeyraActionWatch.setMask(currentAccount, userId, mask[0]);
-            updateWatchItems();
-            BulletinFactory.of(VeyraActionLogActivity.this).createSimpleBulletin(
-                    mask[0] != 0 ? R.raw.silent_unmute : R.raw.silent_mute,
-                    mask[0] != 0 ? "Watching " + userName() : "Stopped watching " + userName()).show();
-        });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
+        VeyraWatchSheet.show(this, userId, this::updateWatchItems);
     }
 
     private Item itemAt(int position) {
@@ -1768,10 +2397,18 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (rangeFrom > 0 || rangeTo > 0) {
             sb.append(rangeLabel()).append('\n');
         }
+        int added = 0;
         for (int i = 0; i < rows.size(); i++) {
             Object o = rows.get(i);
             if (o instanceof Item) {
                 sb.append('\n').append(itemText((Item) o));
+                added++;
+            }
+        }
+        if (added == 0 && (isGeneralPage() || currentTab == TAB_SETTINGS)) {
+            ArrayList<Item> items = buildItems();
+            for (int i = 0; i < items.size(); i++) {
+                sb.append('\n').append(itemText(items.get(i)));
             }
         }
         return sb.toString();
@@ -1791,11 +2428,11 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (getParentActivity() == null) {
             return;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
         builder.setTitle("Clear Log");
-        builder.setMessage("Delete the whole Action Log of " + userName() + "? This can't be undone.");
-        builder.setPositiveButton("Clear", (dialog, which) -> VeyraActionLog.clear(currentAccount, userId, null));
-        builder.setNegativeButton("Cancel", null);
+        builder.setMessage("Delete all Action Log entries for " + userName() + "? This can't be undone.");
+        builder.setPositiveButton(LocaleController.getString(R.string.Clear), (dialog, which) -> VeyraActionLog.clear(currentAccount, userId, null));
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog alert = builder.create();
         showDialog(alert);
         alert.redPositive();
@@ -2008,7 +2645,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         private static final int ICON_TOP = 10;
 
         private final ImageView iconView;
+        private final GradientDrawable iconBg;
         private final TextView titleView;
+        private final TextView tagView;
+        private final GradientDrawable tagBg;
         private final TextView timeView;
         private final TextView bodyView;
         private final TextView quoteView;
@@ -2027,6 +2667,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             setWillNotDraw(false);
 
             iconView = new ImageView(context);
+            iconBg = new GradientDrawable();
+            iconBg.setShape(GradientDrawable.OVAL);
+            iconView.setBackground(iconBg);
             iconView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             iconView.setPadding(AndroidUtilities.dp(6), AndroidUtilities.dp(6), AndroidUtilities.dp(6), AndroidUtilities.dp(6));
             addView(iconView, LayoutHelper.createFrame(ICON_SIZE, ICON_SIZE, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, LINE_X - ICON_SIZE / 2, ICON_TOP, LINE_X - ICON_SIZE / 2, 0));
@@ -2036,13 +2679,31 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
 
             LinearLayout top = new LinearLayout(context);
             top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
             titleView = new TextView(context);
             titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
             titleView.setTypeface(AndroidUtilities.bold());
             titleView.setMaxLines(2);
             titleView.setEllipsize(TextUtils.TruncateAt.END);
             titleView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-            top.addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+            tagView = new TextView(context);
+            tagView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+            tagView.setTypeface(AndroidUtilities.bold());
+            tagView.setSingleLine(true);
+            tagView.setPadding(AndroidUtilities.dp(7), AndroidUtilities.dp(2), AndroidUtilities.dp(7), AndroidUtilities.dp(2));
+            tagBg = new GradientDrawable();
+            tagBg.setCornerRadius(AndroidUtilities.dp(9));
+            tagView.setBackground(tagBg);
+            tagView.setVisibility(GONE);
+
+            if (LocaleController.isRTL) {
+                top.addView(tagView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+                top.addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+            } else {
+                top.addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+                top.addView(tagView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
+            }
             content.addView(top, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             // Full date and time under the title.
@@ -2093,12 +2754,9 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             boolean session = item.sessionStart > 0;
             int color = color(e.type);
 
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.OVAL);
-            bg.setColor(Theme.multAlpha(color, 0.15f));
-            iconView.setBackground(bg);
+            iconBg.setColor(Theme.multAlpha(color, 0.15f));
             iconView.setImageResource(icon(e.type));
-            iconView.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
+            iconView.setColorFilter(color, PorterDuff.Mode.SRC_IN);
 
             int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
             int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
@@ -2113,6 +2771,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             Paint.FontMetricsInt fm = quoteView.getPaint().getFontMetricsInt();
             titleView.setText(Emoji.replaceEmoji(session ? sessionTitle(item) : title(e), titleView.getPaint().getFontMetricsInt(), false));
             timeView.setText(session ? fullDate(item.sessionStart) : dateTime(e.date));
+            bindTag(item, color);
 
             CharSequence body = null;
             CharSequence quote = null;
@@ -2141,7 +2800,12 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                         quote2 = labeled("After", COLOR_GREEN, isEmpty(e.newValue) ? "(empty)" : e.newValue, fm);
                         quote2Color = COLOR_GREEN;
                         break;
-                    // Reactions: only the line ("Reacted 👍"); tapping the row opens the message.
+                    case VeyraActionLog.TYPE_REACTION_ADDED:
+                    case VeyraActionLog.TYPE_REACTION_REMOVED:
+                        if (!isEmpty(e.oldValue)) {
+                            quote = messageText(e.oldValue, color, fm);
+                        }
+                        break;
                     case VeyraActionLog.TYPE_NAME:
                     case VeyraActionLog.TYPE_USERNAME:
                     case VeyraActionLog.TYPE_PHONE:
@@ -2207,6 +2871,56 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             lineAbove = !item.firstOfDay;
             lineBelow = !item.lastOfDay;
             invalidate();
+        }
+
+        private void bindTag(Item item, int color) {
+            VeyraActionLog.Entry e = item.entry;
+            String label = null;
+            int pillColor = color;
+            if (item.sessionStart > 0) {
+                int dur = Math.max(0, e.date - item.sessionStart);
+                if (dur > 0) {
+                    label = VeyraActionStats.formatDuration(dur).replace("under a minute", "<1m");
+                    pillColor = COLOR_GREEN;
+                }
+            } else {
+                switch (e.type) {
+                    case VeyraActionLog.TYPE_MESSAGE_DELETED:
+                        label = e.extra == 1 ? "Yours" : "Theirs";
+                        pillColor = e.extra == 1 ? COLOR_BLUE : COLOR_RED;
+                        break;
+                    case VeyraActionLog.TYPE_MESSAGES_DELETED:
+                        if (e.extra > 0) label = e.extra + " msgs";
+                        break;
+                    case VeyraActionLog.TYPE_MESSAGE_EDITED:
+                        label = "Edited";
+                        break;
+                    case VeyraActionLog.TYPE_REACTION_ADDED:
+                        label = "Added";
+                        break;
+                    case VeyraActionLog.TYPE_REACTION_REMOVED:
+                        label = "Removed";
+                        pillColor = COLOR_RED;
+                        break;
+                    case VeyraActionLog.TYPE_TYPED_NOT_SENT:
+                        label = "Unsent";
+                        break;
+                    case VeyraActionLog.TYPE_CHAT_WIPED:
+                        label = "Cleared";
+                        break;
+                    case VeyraActionLog.TYPE_ACCOUNT_DELETED:
+                        label = "Deleted";
+                        break;
+                }
+            }
+            if (TextUtils.isEmpty(label)) {
+                tagView.setVisibility(GONE);
+            } else {
+                tagView.setText(label);
+                tagView.setTextColor(pillColor);
+                tagBg.setColor(Theme.multAlpha(pillColor, 0.13f));
+                tagView.setVisibility(VISIBLE);
+            }
         }
 
         private static File setPhoto(AvatarRingView ring, int account, long uid, String value) {
@@ -2328,6 +3042,10 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
     }
 
+    private interface CopyListener {
+        void onCopy(String fieldTitle, String value);
+    }
+
     // Every value of name, username, bio, phone and birthday, and the saved profile photos.
     private static final class ProfileHistoryCell extends LinearLayout {
 
@@ -2338,14 +3056,15 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
             setPadding(AndroidUtilities.dp(20), AndroidUtilities.dp(14), AndroidUtilities.dp(20), AndroidUtilities.dp(14));
         }
 
-        void set(ProfileHistory h, PhotoClickListener onPhotoClick) {
+        void set(ProfileHistory h, PhotoClickListener onPhotoClick, CopyListener onCopy) {
             removeAllViews();
             int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
             int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
             int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader);
+            boolean rtl = LocaleController.isRTL;
             addView(header("Profile History", blue));
             if (!h.photos.isEmpty()) {
-                addView(label("Photos", gray), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 6));
+                addView(label("Photos · " + h.photos.size(), gray), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 6));
                 android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(getContext());
                 scroll.setHorizontalScrollBarEnabled(false);
                 scroll.setClipChildren(false);
@@ -2370,41 +3089,98 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                             onPhotoClick.onPhotoClick(photoFiles, photoViews, photoIndex);
                         }
                     });
-                    strip.addView(ring, LayoutHelper.createLinear(68, 68, i == 0 ? 0 : 6, 0, 6, 0));
+                    int startMargin = i == 0 ? 0 : 6;
+                    int endMargin = 6;
+                    strip.addView(ring, LayoutHelper.createLinear(68, 68,
+                            rtl ? endMargin : startMargin, 0,
+                            rtl ? startMargin : endMargin, 0));
                 }
-                scroll.addView(strip);
+                scroll.addView(strip, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, rtl ? Gravity.RIGHT : Gravity.LEFT));
                 addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             }
             for (int f = 0; f < h.fields.size(); f++) {
+                if (f > 0 || !h.photos.isEmpty()) {
+                    View div = new View(getContext());
+                    div.setBackgroundColor(Theme.multAlpha(gray, 0.14f));
+                    addView(div, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 12, 0, 0));
+                }
                 Field field = h.fields.get(f);
-                addView(label(field.title, gray), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 12, 0, 2));
+                addView(label(field.title, gray), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 4));
                 for (int i = 0; i < field.values.size(); i++) {
                     Value v = field.values.get(i);
-                    TextView row = new TextView(getContext());
-                    row.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-                    row.setTextColor(black);
-                    row.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-                    row.setMaxLines(4);
-                    row.setEllipsize(TextUtils.TruncateAt.END);
                     String text = field.type == VeyraActionLog.TYPE_BIRTHDAY ? birthday(v.value) : v.value;
-                    SpannableStringBuilder sb = new SpannableStringBuilder();
-                    sb.append(Emoji.replaceEmoji(isEmpty(text) ? "(none)" : text, row.getPaint().getFontMetricsInt(), false));
-                    if (isEmpty(text)) {
-                        sb.setSpan(new ForegroundColorSpan(gray), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    boolean empty = isEmpty(text);
+                    boolean isCurrent = v.until == 0;
+
+                    LinearLayout item = new LinearLayout(getContext());
+                    item.setOrientation(VERTICAL);
+                    item.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(8), AndroidUtilities.dp(12), AndroidUtilities.dp(8));
+                    int cardBg = isCurrent ? Theme.multAlpha(blue, 0.08f) : Theme.multAlpha(gray, 0.06f);
+                    if (!empty && onCopy != null) {
+                        item.setBackground(Theme.createSimpleSelectorRoundRectDrawable(AndroidUtilities.dp(10),
+                                cardBg, Theme.multAlpha(blue, 0.16f)));
+                        final String copyVal = text;
+                        item.setOnClickListener(view -> onCopy.onCopy(field.title, copyVal));
+                    } else {
+                        GradientDrawable bg = new GradientDrawable();
+                        bg.setCornerRadius(AndroidUtilities.dp(10));
+                        bg.setColor(cardBg);
+                        item.setBackground(bg);
                     }
-                    int start = sb.length();
-                    sb.append('\n').append(period(v));
-                    sb.setSpan(new ForegroundColorSpan(gray), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    sb.setSpan(new RelativeSizeSpan(0.8f), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    row.setText(sb);
-                    addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 5, 0, 0));
+
+                    LinearLayout valRow = new LinearLayout(getContext());
+                    valRow.setOrientation(HORIZONTAL);
+                    valRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                    TextView valView = new TextView(getContext());
+                    valView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+                    valView.setTextColor(empty ? gray : black);
+                    valView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+                    valView.setMaxLines(4);
+                    valView.setEllipsize(TextUtils.TruncateAt.END);
+                    valView.setText(Emoji.replaceEmoji(empty ? "(none)" : text, valView.getPaint().getFontMetricsInt(), false));
+
+                    TextView badge = null;
+                    if (isCurrent) {
+                        badge = new TextView(getContext());
+                        badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+                        badge.setTypeface(AndroidUtilities.bold());
+                        badge.setTextColor(blue);
+                        badge.setSingleLine(true);
+                        badge.setPadding(AndroidUtilities.dp(7), AndroidUtilities.dp(2), AndroidUtilities.dp(7), AndroidUtilities.dp(2));
+                        GradientDrawable pill = new GradientDrawable();
+                        pill.setCornerRadius(AndroidUtilities.dp(9));
+                        pill.setColor(Theme.multAlpha(blue, 0.14f));
+                        badge.setBackground(pill);
+                        badge.setText("Current");
+                    }
+
+                    if (rtl && badge != null) {
+                        valRow.addView(badge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+                        valRow.addView(valView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+                    } else {
+                        valRow.addView(valView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+                        if (badge != null) {
+                            valRow.addView(badge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
+                        }
+                    }
+                    item.addView(valRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+                    TextView dateView = new TextView(getContext());
+                    dateView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+                    dateView.setTextColor(gray);
+                    dateView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+                    dateView.setText(period(v) + (!empty && onCopy != null ? "  ·  tap to copy" : ""));
+                    item.addView(dateView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+
+                    addView(item, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, i == 0 ? 0 : 6, 0, 0));
                 }
             }
         }
 
         private static String period(Value v) {
             if (v.until == 0) {
-                return v.since > 0 ? "Since " + fullDate(v.since) + "  ·  current" : "Current";
+                return v.since > 0 ? "Since " + fullDate(v.since) : "Current";
             }
             if (v.since == 0) {
                 return "Until " + fullDate(v.until);
@@ -2438,6 +3214,132 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         }
     }
 
+    private void appendChatMessageRows(Item item, boolean firstAfterDay, int mergedEdits, String earliestOld) {
+        VeyraActionLog.Entry e = item.entry;
+        String t = time(e.date);
+        if (e.type == VeyraActionLog.TYPE_MESSAGE_DELETED) {
+            String badge = e.extra == 1 ? "Deleted yours" : "Deleted";
+            Runnable openChat = e.mid > 0 ? () -> openInChat(item) : null;
+            rows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_DELETED, badge, t,
+                    openChat != null ? "In Chat \u203A" : null, firstAfterDay, e.date, openChat, openChat));
+            byte[] blob = e.mid > 0 ? msgDeletedBlobs.get(e.mid) : null;
+            if (blob == null && e.mid > 0) blob = msgStorageBlobs.get(e.mid);
+            String fallback = !isEmpty(e.oldValue) ? e.oldValue : "(message unavailable)";
+            rows.add(new ChatBubbleRow(item, false, true, blob, fallback, null, e.date, "del_" + e.id + "_" + e.mid));
+        } else if (e.type == VeyraActionLog.TYPE_MESSAGE_EDITED) {
+            ArrayList<VeyraEditHistoryManager.EditEntry> hist = e.mid > 0 ? msgEditHistories.get(e.mid) : null;
+            int versions = Math.max(mergedEdits, hist != null ? hist.size() : 0);
+            String badge = versions > 1 ? "Edited \u00B7 " + versions + "x" : "Edited";
+            String oldText = !isEmpty(earliestOld) ? earliestOld : e.oldValue;
+            byte[] curBlob = e.mid > 0 ? msgStorageBlobs.get(e.mid) : null;
+            if (curBlob == null && e.mid > 0) curBlob = msgDeletedBlobs.get(e.mid);
+            byte[] beforeBlob = VeyraChatHistoryHelper.findMatchingEditBlob(hist, oldText, e.date);
+            final byte[] histRefBlob = curBlob != null ? curBlob : beforeBlob;
+            final String editKey = e.mid > 0 ? ("mid_" + e.mid) : ("id_" + e.id);
+            final boolean expanded = expandedEdits.contains(editKey);
+            Runnable toggleExpand = () -> {
+                if (expandedEdits.contains(editKey)) {
+                    expandedEdits.remove(editKey);
+                } else {
+                    expandedEdits.add(editKey);
+                }
+                rebuild();
+            };
+            Runnable openHistory = e.mid > 0 ? () -> VeyraChatHistoryHelper.openEditHistory(this, currentAccount, dialogId, e.mid,
+                    histRefBlob, !isEmpty(e.newValue) ? e.newValue : oldText, e.date, false) : null;
+            rows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_EDITED, badge, t,
+                    expanded ? "Hide \u25B4" : "Original \u25BE", firstAfterDay, e.date, openHistory, toggleExpand));
+            if (expanded) {
+                rows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_BEFORE, "Before edit", null, true, e.date, null));
+                rows.add(new ChatBubbleRow(item, true, false, beforeBlob,
+                        !isEmpty(oldText) ? oldText : "(empty)", null, e.date, "ed_b_" + e.id + "_" + e.mid));
+                rows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_AFTER, "After edit", null, true, e.date, null));
+                rows.add(new ChatBubbleRow(item, false, false, curBlob,
+                        !isEmpty(e.newValue) ? e.newValue : "(empty)", oldText, e.date, "ed_a_" + e.id + "_" + e.mid));
+            } else {
+                rows.add(new ChatBubbleRow(item, false, false, curBlob,
+                        !isEmpty(e.newValue) ? e.newValue : "(empty)", oldText, e.date, "ed_a_" + e.id + "_" + e.mid));
+                rows.add(new ChatEditPreviewRow(oldText,
+                        versions > 1 ? "Compare (" + versions + ") \u25BE" : "Show bubble \u25BE",
+                        e.date, toggleExpand));
+            }
+        } else if (e.type == VeyraActionLog.TYPE_MESSAGES_DELETED) {
+            String badge = e.extra > 0 ? "Deleted " + e.extra + " messages" : "Deleted messages";
+            rows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_DELETED, badge, t,
+                    "Archive \u203A", firstAfterDay, e.date, this::openDeletedMessages, this::openDeletedMessages));
+        } else if (e.type == VeyraActionLog.TYPE_CHAT_WIPED) {
+            rows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_DELETED, "Chat cleared", t,
+                    "Archive \u203A", firstAfterDay, e.date, this::openDeletedMessages, this::openDeletedMessages));
+        } else {
+            rows.add(item);
+        }
+    }
+
+    private MessageObject ensureChatBubble(ChatBubbleRow br) {
+        MessageObject cached = chatBubbleCache.get(br.cacheKey);
+        if (cached != null) return cached;
+        VeyraActionLog.Entry e = br.item.entry;
+        boolean out = e.type == VeyraActionLog.TYPE_MESSAGE_DELETED && e.extra == 1;
+        long sender = out ? UserConfig.getInstance(currentAccount).getClientUserId() : userId;
+        int displayId = nextChatDisplayId--;
+        MessageObject obj = VeyraChatHistoryHelper.buildMessageObject(
+                currentAccount, dialogId, e.mid, displayId,
+                br.blob, br.fallbackText, br.date, out, sender, br.markDeleted, false);
+        if (!br.isBefore && !TextUtils.isEmpty(br.prevTextForDiff) && obj.messageOwner != null && !TextUtils.isEmpty(obj.messageOwner.message)) {
+            VeyraChatHistoryHelper.applyDiffHighlight(obj, br.prevTextForDiff, obj.messageOwner.message);
+        }
+        chatBubbleCache.put(br.cacheKey, obj);
+        return obj;
+    }
+
+    private void clearMenuCell() {
+        if (menuCell != null) {
+            menuCell.setDrawSelectionBackground(false);
+            menuCell = null;
+        }
+    }
+
+    private void showChatBubbleOptions(ChatMessageCell cell) {
+        if (getParentActivity() == null || cell == null || cell.getMessageObject() == null || menuOptions != null) {
+            return;
+        }
+        if (textSelectionHelper != null && textSelectionHelper.isInSelectionMode()) {
+            textSelectionHelper.clear();
+        }
+        clearMenuCell();
+        ChatBubbleRow br = cell.getTag() instanceof ChatBubbleRow ? (ChatBubbleRow) cell.getTag() : null;
+        ItemOptions options = ItemOptions.makeOptions(this, cell);
+        if (br != null && br.item.entry.mid > 0) {
+            VeyraActionLog.Entry e = br.item.entry;
+            options.add(R.drawable.msg_message, "Open in Chat", () -> openInChat(br.item));
+            if (e.type == VeyraActionLog.TYPE_MESSAGE_EDITED) {
+                byte[] ref = msgStorageBlobs.get(e.mid);
+                if (ref == null) ref = msgDeletedBlobs.get(e.mid);
+                final byte[] finalRef = ref;
+                options.add(R.drawable.msg_edit, "Full Edit History", () ->
+                        VeyraChatHistoryHelper.openEditHistory(this, currentAccount, dialogId, e.mid,
+                                finalRef, !isEmpty(e.newValue) ? e.newValue : e.oldValue, e.date, false));
+            }
+        }
+        VeyraChatHistoryHelper.addStandardMessageActions(this, currentAccount, options, cell, textSelectionHelper, () -> {
+            if (menuCell != cell) {
+                clearMenuCell();
+                menuCell = cell;
+            }
+        });
+        if (options.getItemsCount() == 0) return;
+        menuCell = cell;
+        cell.setDrawSelectionBackground(true);
+        options.setOnDismiss(() -> {
+            menuOptions = null;
+            if (textSelectionHelper == null || !textSelectionHelper.isInSelectionMode()) {
+                clearMenuCell();
+            }
+        });
+        menuOptions = options;
+        options.show();
+    }
+
     private class ListAdapter extends RecyclerListView.SelectionAdapter {
         private final Context context;
 
@@ -2453,12 +3355,23 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         @Override
         public int getItemViewType(int position) {
             Object o = rows.get(position);
-            return o instanceof Item ? VIEW_ENTRY : o instanceof DeletedLink ? VIEW_LINK : o instanceof ProfileHistory ? VIEW_HISTORY : VIEW_DAY;
+            if (o instanceof Item) return VIEW_ENTRY;
+            if (o instanceof DeletedLink) return VIEW_LINK;
+            if (o instanceof ProfileHistory) return VIEW_HISTORY;
+            if (o instanceof FilterChips) return VIEW_FILTERS;
+            if (o instanceof ChatTopBarRow) return VIEW_CHAT_TOP_BAR;
+            if (o instanceof ChatDayRow) return VIEW_CHAT_DAY;
+            if (o instanceof ChatHeaderRow) return VIEW_CHAT_HEADER;
+            if (o instanceof ChatEditPreviewRow) return VIEW_CHAT_EDIT_PREVIEW;
+            if (o instanceof ChatLabelRow) return VIEW_CHAT_LABEL;
+            if (o instanceof ChatBubbleRow) return VIEW_CHAT_BUBBLE;
+            return VIEW_DAY;
         }
 
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
-            return holder.getItemViewType() == VIEW_ENTRY || holder.getItemViewType() == VIEW_LINK;
+            int t = holder.getItemViewType();
+            return t == VIEW_ENTRY || t == VIEW_LINK || t == VIEW_CHAT_BUBBLE;
         }
 
         @NonNull
@@ -2474,6 +3387,26 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 view = cell;
             } else if (viewType == VIEW_HISTORY) {
                 view = new ProfileHistoryCell(context);
+            } else if (viewType == VIEW_FILTERS) {
+                VeyraStatsViews.ChipsRow row = new VeyraStatsViews.ChipsRow(context);
+                row.setPadding(0, AndroidUtilities.dp(8), 0, AndroidUtilities.dp(6));
+                view = row;
+            } else if (viewType == VIEW_CHAT_TOP_BAR) {
+                view = new VeyraChatHistoryHelper.MessagesTopBarCell(context);
+            } else if (viewType == VIEW_CHAT_DAY) {
+                ChatActionCell actionCell = new ChatActionCell(context);
+                actionCell.setDelegate(new ChatActionCell.ChatActionCellDelegate() {});
+                view = actionCell;
+            } else if (viewType == VIEW_CHAT_HEADER) {
+                view = new VeyraChatHistoryHelper.EventHeaderCell(context);
+            } else if (viewType == VIEW_CHAT_EDIT_PREVIEW) {
+                view = new VeyraChatHistoryHelper.EditPreviewCell(context);
+            } else if (viewType == VIEW_CHAT_LABEL) {
+                view = new VeyraChatHistoryHelper.EventLabelCell(context);
+            } else if (viewType == VIEW_CHAT_BUBBLE) {
+                ChatMessageCell cell = new ChatMessageCell(context, currentAccount);
+                cell.setDelegate(messageDelegate);
+                view = cell;
             } else {
                 view = new DayCell(context);
             }
@@ -2489,9 +3422,70 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 Item item = (Item) o;
                 ((EntryCell) holder.itemView).set(item, currentAccount, inChatState(item), VeyraActionLogActivity.this::openLoggedPhotos);
             } else if (type == VIEW_LINK) {
-                ((org.telegram.ui.Cells.TextCell) holder.itemView).setTextAndIcon("Deleted Messages in This Chat", R.drawable.msg_delete, true);
+                org.telegram.ui.Cells.TextCell cell = (org.telegram.ui.Cells.TextCell) holder.itemView;
+                cell.setBackgroundColor(isChatMessagesMode()
+                        ? Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhite), 0.92f)
+                        : Theme.getColor(Theme.key_windowBackgroundWhite));
+                cell.setTextAndIcon("Deleted & Edited Messages in This Chat", R.drawable.msg_delete, true);
             } else if (type == VIEW_HISTORY) {
-                ((ProfileHistoryCell) holder.itemView).set((ProfileHistory) o, VeyraActionLogActivity.this::openLoggedPhotos);
+                ((ProfileHistoryCell) holder.itemView).set((ProfileHistory) o, VeyraActionLogActivity.this::openLoggedPhotos, (fieldTitle, value) -> {
+                    AndroidUtilities.addToClipboard(value);
+                    BulletinFactory.of(VeyraActionLogActivity.this).createCopyBulletin(fieldTitle + " copied").show();
+                });
+            } else if (type == VIEW_FILTERS) {
+                FilterChips fc = (FilterChips) o;
+                VeyraStatsViews.ChipsRow row = (VeyraStatsViews.ChipsRow) holder.itemView;
+                row.setBackgroundColor(isChatMessagesMode()
+                        ? Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhite), 0.90f)
+                        : 0);
+                row.set(fc.ids, fc.titles, fc.selected, id -> {
+                    if (fc.forMessages) {
+                        if (messagesSubFilter != id) {
+                            messagesSubFilter = id;
+                            rebuild();
+                        }
+                    } else {
+                        if (activitySubFilter != id) {
+                            activitySubFilter = id;
+                            rebuild();
+                        }
+                    }
+                });
+            } else if (type == VIEW_CHAT_TOP_BAR) {
+                ChatTopBarRow tb = (ChatTopBarRow) o;
+                ((VeyraChatHistoryHelper.MessagesTopBarCell) holder.itemView).set(
+                        tb.ids, tb.titles, tb.selected, id -> {
+                            if (messagesSubFilter != id) {
+                                messagesSubFilter = id;
+                                rebuild();
+                            }
+                        }, tb.archiveLabel, tb.onOpenArchive);
+            } else if (type == VIEW_CHAT_DAY) {
+                ((ChatActionCell) holder.itemView).setCustomText(((ChatDayRow) o).title);
+            } else if (type == VIEW_CHAT_HEADER) {
+                ChatHeaderRow hr = (ChatHeaderRow) o;
+                ((VeyraChatHistoryHelper.EventHeaderCell) holder.itemView).set(
+                        hr.accentColor, hr.badge, hr.meta, hr.actionLabel, hr.firstAfterDay,
+                        hr.onHeaderClick, hr.onActionClick);
+            } else if (type == VIEW_CHAT_EDIT_PREVIEW) {
+                ChatEditPreviewRow pr = (ChatEditPreviewRow) o;
+                ((VeyraChatHistoryHelper.EditPreviewCell) holder.itemView).set(pr.beforeText, pr.hintLabel, pr.onToggle);
+            } else if (type == VIEW_CHAT_LABEL) {
+                ChatLabelRow lr = (ChatLabelRow) o;
+                ((VeyraChatHistoryHelper.EventLabelCell) holder.itemView).set(lr.dotColor, lr.badge, lr.meta, lr.compact, lr.onClick);
+            } else if (type == VIEW_CHAT_BUBBLE) {
+                ChatBubbleRow br = (ChatBubbleRow) o;
+                ChatMessageCell cell = (ChatMessageCell) holder.itemView;
+                cell.isChat = false;
+                cell.isMegagroup = false;
+                cell.isForum = false;
+                cell.setTag(br);
+                MessageObject msg = ensureChatBubble(br);
+                if (msg != null) {
+                    cell.setMessageObject(msg, null, false, false, false);
+                    cell.setHighlighted(false);
+                    cell.setHighlightedText(query);
+                }
             } else {
                 ((DayCell) holder.itemView).set((String) o);
             }

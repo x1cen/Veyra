@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.text.SpannableStringBuilder;
@@ -17,6 +18,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -24,6 +26,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.TypefaceSpan;
 
 import java.util.Calendar;
@@ -47,6 +50,117 @@ public final class VeyraStatsViews {
         bg.setCornerRadius(dp(radius));
         bg.setColor(color);
         return bg;
+    }
+
+    // Section header for grouping KPI tiles and charts cleanly.
+    public static LinearLayout sectionHeader(Context context, String title, String badge) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        boolean rtl = LocaleController.isRTL;
+
+        TextView titleView = new TextView(context);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader));
+        titleView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+        titleView.setText(title);
+
+        TextView badgeView = null;
+        if (!TextUtils.isEmpty(badge)) {
+            badgeView = new TextView(context);
+            badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+            badgeView.setTypeface(AndroidUtilities.bold());
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            badgeView.setTextColor(gray);
+            badgeView.setBackground(card(Theme.multAlpha(gray, 0.12f), 10));
+            badgeView.setPadding(dp(8), dp(2), dp(8), dp(2));
+            badgeView.setSingleLine(true);
+            badgeView.setText(badge);
+        }
+
+        if (rtl && badgeView != null) {
+            row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+            row.addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        } else {
+            row.addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+            if (badgeView != null) {
+                row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
+            }
+        }
+        return row;
+    }
+
+    // Tinted alert banner card with icon badge, explanation and optional pill action button.
+    public static LinearLayout alertBanner(Context context, int accent, int iconRes, String title, String subtitle,
+                                           String actionLabel, Runnable onAction) {
+        LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = card(Theme.multAlpha(accent, 0.10f), 14);
+        bg.setStroke(Math.max(1, dp(1)), Theme.multAlpha(accent, 0.24f));
+        card.setBackground(bg);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        boolean rtl = LocaleController.isRTL;
+        LinearLayout top = new LinearLayout(context);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView iconView = new ImageView(context);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setShape(GradientDrawable.OVAL);
+        iconBg.setColor(Theme.multAlpha(accent, 0.18f));
+        iconView.setBackground(iconBg);
+        iconView.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        iconView.setPadding(dp(7), dp(7), dp(7), dp(7));
+        iconView.setImageResource(iconRes);
+        iconView.setColorFilter(accent, PorterDuff.Mode.SRC_IN);
+
+        LinearLayout texts = new LinearLayout(context);
+        texts.setOrientation(LinearLayout.VERTICAL);
+
+        TextView titleView = new TextView(context);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+        titleView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+        titleView.setText(title);
+        texts.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (!TextUtils.isEmpty(subtitle)) {
+            TextView subView = new TextView(context);
+            subView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            subView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            subView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+            subView.setLineSpacing(dp(1), 1f);
+            subView.setText(subtitle);
+            texts.addView(subView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+        }
+
+        if (rtl) {
+            top.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 12, 0));
+            top.addView(iconView, LayoutHelper.createLinear(34, 34));
+        } else {
+            top.addView(iconView, LayoutHelper.createLinear(34, 34, 0, 0, 12, 0));
+            top.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        }
+        card.addView(top, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (!TextUtils.isEmpty(actionLabel) && onAction != null) {
+            TextView btn = new TextView(context);
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            btn.setTypeface(AndroidUtilities.bold());
+            btn.setTextColor(0xFFFFFFFF);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(14), dp(7), dp(14), dp(7));
+            btn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(16), accent, Theme.multAlpha(0xFF000000, 0.16f)));
+            btn.setText(actionLabel);
+            btn.setOnClickListener(v -> onAction.run());
+            ScaleStateListAnimator.apply(btn, 0.03f, 1.3f);
+            card.addView(btn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
+                    rtl ? Gravity.RIGHT : Gravity.LEFT, rtl ? 0 : 46, 10, rtl ? 46 : 0, 0));
+        }
+        return card;
     }
 
     // A white rounded card with a title, an optional subtitle and a content view.
@@ -76,11 +190,9 @@ public final class VeyraStatsViews {
         return card;
     }
 
-    // A row of colored dots with series names.
+    // A wrapping row of colored dots with series names (stays aligned cleanly in RTL and never clips).
     public static View legend(Context context, String[] names, int[] colors) {
-        LinearLayout row = new LinearLayout(context);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+        LegendFlow flow = new LegendFlow(context);
         for (int i = 0; i < names.length; i++) {
             TextView v = new TextView(context);
             v.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
@@ -89,36 +201,102 @@ public final class VeyraStatsViews {
             sb.setSpan(new ForegroundColorSpan(colors[i]), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             sb.append(names[i]);
             v.setText(sb);
-            row.addView(v, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 14, 0));
+            flow.addView(v);
         }
-        return row;
+        return flow;
+    }
+
+    private static final class LegendFlow extends android.view.ViewGroup {
+        private final int hGap = dp(14);
+        private final int vGap = dp(4);
+
+        LegendFlow(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int width = MeasureSpec.getSize(widthMeasureSpec);
+            int x = 0, y = 0, lineH = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                c.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                int cw = c.getMeasuredWidth();
+                if (x > 0 && x + cw > width) {
+                    x = 0;
+                    y += lineH + vGap;
+                    lineH = 0;
+                }
+                x += cw + hGap;
+                lineH = Math.max(lineH, c.getMeasuredHeight());
+            }
+            setMeasuredDimension(width, getChildCount() == 0 ? 0 : y + lineH);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int width = r - l;
+            boolean rtl = LocaleController.isRTL;
+            int x = 0, y = 0, lineH = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                int cw = c.getMeasuredWidth();
+                int ch = c.getMeasuredHeight();
+                if (x > 0 && x + cw > width) {
+                    x = 0;
+                    y += lineH + vGap;
+                    lineH = 0;
+                }
+                int left = rtl ? width - x - cw : x;
+                c.layout(left, y, left + cw, y + ch);
+                x += cw + hGap;
+                lineH = Math.max(lineH, ch);
+            }
+        }
     }
 
     // ---- KPI tiles ----
 
-    // Two tiles per row. Each: big value, label, small detail line.
+    // Two tiles per row. Each: big value, label, small detail line, optional click action.
     public static final class KpiGrid extends LinearLayout {
         private LinearLayout currentRow;
+        private int count;
 
         public KpiGrid(Context context) {
             super(context);
             setOrientation(VERTICAL);
         }
 
+        public boolean isEmpty() {
+            return count == 0;
+        }
+
         public void add(String value, String label, String detail, int accent) {
+            add(value, label, detail, accent, null);
+        }
+
+        public void add(String value, String label, String detail, int accent, Runnable onClick) {
+            count++;
             if (currentRow == null || currentRow.getChildCount() >= 2) {
                 currentRow = new LinearLayout(getContext());
                 currentRow.setOrientation(HORIZONTAL);
                 addView(currentRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, getChildCount() == 0 ? 0 : 10, 0, 0));
             }
             boolean first = currentRow.getChildCount() == 0;
+            int bgColor = Theme.getColor(Theme.key_windowBackgroundWhite);
             TextView tile = new TextView(getContext());
             tile.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
             tile.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
             tile.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
             tile.setPadding(dp(14), dp(12), dp(14), dp(12));
             tile.setLineSpacing(dp(1), 1f);
-            tile.setBackground(card(Theme.getColor(Theme.key_windowBackgroundWhite), 14));
+            if (onClick != null) {
+                tile.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(14), bgColor, Theme.multAlpha(accent, 0.14f)));
+                tile.setOnClickListener(v -> onClick.run());
+                ScaleStateListAnimator.apply(tile, 0.02f, 1.2f);
+            } else {
+                tile.setBackground(card(bgColor, 14));
+            }
 
             SpannableStringBuilder sb = new SpannableStringBuilder(value);
             sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -129,6 +307,12 @@ public final class VeyraStatsViews {
             sb.append(label);
             sb.setSpan(new ForegroundColorSpan(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText)), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (onClick != null) {
+                int arrowStart = sb.length();
+                sb.append(LocaleController.isRTL ? " ‹" : " ›");
+                sb.setSpan(new ForegroundColorSpan(accent), arrowStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new TypefaceSpan(AndroidUtilities.bold()), arrowStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
             if (!TextUtils.isEmpty(detail)) {
                 sb.append('\n').append(detail);
             }
@@ -147,7 +331,7 @@ public final class VeyraStatsViews {
 
     // ---- bar chart ----
 
-    // Stacked bars, one per bucket. Tap a bar to see its values.
+    // Stacked bars, one per bucket. Tap a bar or drag horizontally to read its values.
     public static final class BarChartView extends View {
         private static final int CHART_HEIGHT = 150;
         private static final int LABELS_HEIGHT = 22;
@@ -170,6 +354,10 @@ public final class VeyraStatsViews {
         private final TextPaint tipPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final Paint tipBg = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
+        private final android.graphics.Path topBarPath = new android.graphics.Path();
+        private final float[] topRadii = new float[8];
+        private float downX, downY;
+        private boolean scrubbing;
 
         public BarChartView(Context context) {
             super(context);
@@ -224,25 +412,58 @@ public final class VeyraStatsViews {
             return pos * slot;
         }
 
+        private void selectAtX(float x) {
+            float slot = getWidth() / (float) labels.length;
+            int pos = (int) Math.max(0, Math.min(labels.length - 1, x / slot));
+            int index = LocaleController.isRTL ? labels.length - 1 - pos : pos;
+            if (index != selected) {
+                selected = index;
+                invalidate();
+            }
+        }
+
         @SuppressLint("ClickableViewAccessibility")
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             if (labels.length == 0) {
                 return false;
             }
-            if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) {
-                getParent().requestDisallowInterceptTouchEvent(true);
-                float slot = getWidth() / (float) labels.length;
-                int pos = (int) Math.max(0, Math.min(labels.length - 1, event.getX() / slot));
-                int index = LocaleController.isRTL ? labels.length - 1 - pos : pos;
-                if (index != selected) {
-                    selected = index;
-                    invalidate();
+            int action = event.getActionMasked();
+            float slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downX = event.getX();
+                downY = event.getY();
+                scrubbing = false;
+                return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = Math.abs(event.getX() - downX);
+                float dy = Math.abs(event.getY() - downY);
+                if (!scrubbing) {
+                    if (dx > slop && dx > dy * 1.15f) {
+                        scrubbing = true;
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    } else if (dy > slop) {
+                        return false;
+                    } else {
+                        return true;
+                    }
+                }
+                selectAtX(event.getX());
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                if (scrubbing) {
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                    scrubbing = false;
+                } else if (Math.abs(event.getX() - downX) <= slop && Math.abs(event.getY() - downY) <= slop) {
+                    selectAtX(event.getX());
                 }
                 return true;
             }
-            if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                getParent().requestDisallowInterceptTouchEvent(false);
+            if (action == MotionEvent.ACTION_CANCEL) {
+                if (scrubbing && getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                scrubbing = false;
                 return true;
             }
             return super.onTouchEvent(event);
@@ -275,6 +496,7 @@ public final class VeyraStatsViews {
             float barWidth = Math.max(dp(1), slot * (n > 60 ? 0.8f : 0.66f));
             float radius = Math.min(dp(3), barWidth / 2);
             float chartHeight = bottom - top - dp(16); // headroom for the top label
+            float minTopY = bottom - chartHeight;
             for (int i = 0; i < n; i++) {
                 float x = barLeft(i, slot) + (slot - barWidth) / 2;
                 float y = bottom;
@@ -283,8 +505,11 @@ public final class VeyraStatsViews {
                     int v = i < series[s].length ? series[s][i] : 0;
                     if (v <= 0) continue;
                     float h = Math.max(dp(1.5f), chartHeight * v / max);
+                    float nextY = Math.max(minTopY, y - h);
+                    float actualH = y - nextY;
+                    if (actualH <= 0f) continue;
                     barPaint.setColor(dim ? Theme.multAlpha(colors[s], 0.35f) : colors[s]);
-                    rect.set(x, y - h, x + barWidth, y);
+                    rect.set(x, nextY, x + barWidth, y);
                     boolean topmost = true;
                     for (int t = s + 1; t < series.length; t++) {
                         if (i < series[t].length && series[t][i] > 0) {
@@ -292,13 +517,16 @@ public final class VeyraStatsViews {
                             break;
                         }
                     }
-                    if (topmost && radius > 0 && h > radius) {
-                        canvas.drawRoundRect(rect, radius, radius, barPaint);
-                        canvas.drawRect(x, y - h + radius, x + barWidth, y, barPaint);
+                    if (topmost && radius > 0 && actualH > radius) {
+                        topRadii[0] = topRadii[1] = topRadii[2] = topRadii[3] = radius;
+                        topRadii[4] = topRadii[5] = topRadii[6] = topRadii[7] = 0f;
+                        topBarPath.rewind();
+                        topBarPath.addRoundRect(rect, topRadii, android.graphics.Path.Direction.CW);
+                        canvas.drawPath(topBarPath, barPaint);
                     } else {
                         canvas.drawRect(rect, barPaint);
                     }
-                    y -= h;
+                    y = nextY;
                 }
             }
 
@@ -360,7 +588,6 @@ public final class VeyraStatsViews {
     // ---- weekday x hour heatmap ----
 
     public static final class HeatmapView extends View {
-        private static final int LABEL_WIDTH = 34;
         private static final int TOOLTIP_HEIGHT = 26;
 
         private int[][] values = new int[7][24];
@@ -370,12 +597,15 @@ public final class VeyraStatsViews {
         private int selectedHour = -1;
         private String unit = "messages";
         private final String[] dayNames = new String[7];
+        private float labelWidthPx;
 
         private final Paint cellPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint labelPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint tipPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final Paint tipBg = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
+        private float downX, downY;
+        private boolean scrubbing;
 
         public HeatmapView(Context context) {
             super(context);
@@ -384,10 +614,13 @@ public final class VeyraStatsViews {
             tipPaint.setTypeface(AndroidUtilities.bold());
             Calendar c = Calendar.getInstance();
             int first = c.getFirstDayOfWeek();
+            float maxW = 0;
             for (int i = 0; i < 7; i++) {
                 c.set(Calendar.DAY_OF_WEEK, (first - 1 + i) % 7 + 1);
                 dayNames[i] = LocaleController.getInstance().getFormatterWeek().format(c.getTimeInMillis());
+                maxW = Math.max(maxW, labelPaint.measureText(dayNames[i]));
             }
+            labelWidthPx = Math.max(dp(34), Math.min(dp(56), maxW + dp(8)));
         }
 
         public void set(int[][] values, int color, String unit) {
@@ -401,42 +634,74 @@ public final class VeyraStatsViews {
         }
 
         private float cellSize() {
-            return (getWidth() - dp(LABEL_WIDTH)) / 24f;
+            return (getWidth() - labelWidthPx) / 24f;
         }
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int width = MeasureSpec.getSize(widthMeasureSpec);
-            float cell = (width - dp(LABEL_WIDTH)) / 24f;
+            float cell = (width - labelWidthPx) / 24f;
             setMeasuredDimension(width, (int) (dp(TOOLTIP_HEIGHT) + cell * 7 + dp(20)));
         }
 
         private float cellLeft(int hour, float cell) {
-            return LocaleController.isRTL ? (23 - hour) * cell : dp(LABEL_WIDTH) + hour * cell;
+            return LocaleController.isRTL ? (23 - hour) * cell : labelWidthPx + hour * cell;
+        }
+
+        private void selectAt(float x, float y) {
+            float cell = cellSize();
+            float gridX = LocaleController.isRTL ? x : x - labelWidthPx;
+            int col = (int) Math.floor(gridX / cell);
+            int hour = LocaleController.isRTL ? 23 - col : col;
+            int day = (int) Math.floor((y - dp(TOOLTIP_HEIGHT)) / cell);
+            if (hour >= 0 && hour < 24 && day >= 0 && day < 7) {
+                if (hour != selectedHour || day != selectedDay) {
+                    selectedHour = hour;
+                    selectedDay = day;
+                    invalidate();
+                }
+            }
         }
 
         @SuppressLint("ClickableViewAccessibility")
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            int action = event.getAction();
-            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-                getParent().requestDisallowInterceptTouchEvent(true);
-                float cell = cellSize();
-                float gridX = LocaleController.isRTL ? event.getX() : event.getX() - dp(LABEL_WIDTH);
-                int col = (int) Math.floor(gridX / cell);
-                int hour = LocaleController.isRTL ? 23 - col : col;
-                int day = (int) Math.floor((event.getY() - dp(TOOLTIP_HEIGHT)) / cell);
-                if (hour >= 0 && hour < 24 && day >= 0 && day < 7) {
-                    if (hour != selectedHour || day != selectedDay) {
-                        selectedHour = hour;
-                        selectedDay = day;
-                        invalidate();
+            int action = event.getActionMasked();
+            float slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downX = event.getX();
+                downY = event.getY();
+                scrubbing = false;
+                return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = Math.abs(event.getX() - downX);
+                float dy = Math.abs(event.getY() - downY);
+                if (!scrubbing) {
+                    if (dx > slop && dx > dy * 1.15f) {
+                        scrubbing = true;
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    } else if (dy > slop) {
+                        return false;
+                    } else {
+                        return true;
                     }
+                }
+                selectAt(event.getX(), event.getY());
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                if (scrubbing) {
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                    scrubbing = false;
+                } else if (Math.abs(event.getX() - downX) <= slop && Math.abs(event.getY() - downY) <= slop) {
+                    selectAt(event.getX(), event.getY());
                 }
                 return true;
             }
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                getParent().requestDisallowInterceptTouchEvent(false);
+            if (action == MotionEvent.ACTION_CANCEL) {
+                if (scrubbing && getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                scrubbing = false;
                 return true;
             }
             return super.onTouchEvent(event);
@@ -453,8 +718,8 @@ public final class VeyraStatsViews {
             labelPaint.setColor(gray);
             for (int d = 0; d < 7; d++) {
                 float y = top + d * cell;
-                String name = dayNames[d];
-                float lx = LocaleController.isRTL ? getWidth() - dp(LABEL_WIDTH) + dp(6) : 0;
+                String name = TextUtils.ellipsize(dayNames[d], labelPaint, labelWidthPx - dp(6), TextUtils.TruncateAt.END).toString();
+                float lx = LocaleController.isRTL ? getWidth() - labelWidthPx + dp(6) : 0;
                 canvas.drawText(name, lx, y + cell / 2 + dp(4), labelPaint);
                 for (int h = 0; h < 24; h++) {
                     int v = values[d][h];
@@ -476,14 +741,8 @@ public final class VeyraStatsViews {
             if (selectedDay >= 0) {
                 int v = values[selectedDay][selectedHour];
                 String text = dayNames[selectedDay] + "  " + String.format(java.util.Locale.US, "%02d:00–%02d:00", selectedHour, (selectedHour + 1) % 24) + ":  " + v + " " + unit;
-                float w = tipPaint.measureText(text) + dp(16);
                 float cx = cellLeft(selectedHour, cell) + cell / 2;
-                float left = Math.max(0, Math.min(getWidth() - w, cx - w / 2));
-                rect.set(left, 0, left + w, dp(TOOLTIP_HEIGHT - 4));
-                tipBg.setColor(Theme.multAlpha(black, 0.08f));
-                canvas.drawRoundRect(rect, dp(8), dp(8), tipBg);
-                tipPaint.setColor(black);
-                canvas.drawText(text, left + dp(8), dp(15), tipPaint);
+                drawTip(canvas, text, cx, getWidth(), tipPaint, tipBg, rect, black);
             }
         }
     }
@@ -580,21 +839,30 @@ public final class VeyraStatsViews {
                 return event.getAction() == MotionEvent.ACTION_UP || super.onTouchEvent(event);
             }
             float ring = ring();
+            float stroke = dp(15);
             boolean rtl = LocaleController.isRTL;
             float cx = rtl ? getWidth() - ring / 2 : ring / 2;
             float cy = getHeight() / 2f;
             float x = event.getX(), y = event.getY();
             int hit = -1;
             if (Math.abs(x - cx) <= ring / 2 && Math.abs(y - cy) <= ring / 2) {
-                double angle = Math.toDegrees(Math.atan2(y - cy, x - cx)) + 90;
-                if (angle < 0) angle += 360;
-                float acc = 0;
-                for (int i = 0; i < values.length; i++) {
-                    acc += 360f * values[i] / Math.max(1, total);
-                    if (angle <= acc) {
-                        hit = i;
-                        break;
+                double dist = Math.hypot(x - cx, y - cy);
+                float innerRadius = Math.max(0f, ring / 2f - stroke - dp(6));
+                if (dist >= innerRadius) {
+                    double angle = Math.toDegrees(Math.atan2(y - cy, x - cx)) + 90;
+                    if (angle < 0) angle += 360;
+                    float acc = 0;
+                    for (int i = 0; i < values.length; i++) {
+                        acc += 360f * values[i] / Math.max(1, total);
+                        if (angle <= acc) {
+                            hit = i;
+                            break;
+                        }
                     }
+                } else {
+                    selected = -1;
+                    invalidate();
+                    return true;
                 }
             } else {
                 float listTop = (getHeight() - dp(ROW) * names.length) / 2f;
@@ -623,22 +891,29 @@ public final class VeyraStatsViews {
                 canvas.drawArc(rect, 0, 360, false, arcPaint);
             } else {
                 float start = -90;
-                float gap = values.length > 1 ? 2.2f : 0;
                 for (int i = 0; i < values.length; i++) {
                     float sweep = 360f * values[i] / total;
+                    float gap = values.length > 1 ? Math.min(2.2f, sweep * 0.35f) : 0f;
                     boolean dim = selected >= 0 && selected != i;
                     arcPaint.setColor(dim ? Theme.multAlpha(colors[i], 0.3f) : colors[i]);
                     arcPaint.setStrokeWidth(selected == i ? stroke + dp(4) : stroke);
-                    canvas.drawArc(rect, start + gap / 2, Math.max(0.5f, sweep - gap), false, arcPaint);
+                    canvas.drawArc(rect, start + gap / 2, Math.max(0.4f, sweep - gap), false, arcPaint);
                     start += sweep;
                 }
             }
             String big = selected >= 0 ? percent(values[selected], total) : centerValue;
             String small = selected >= 0 ? names[selected] : centerLabel;
+            float innerW = Math.max(dp(24), (radius - stroke / 2f) * 1.65f);
             valuePaint.setColor(selected >= 0 ? colors[selected] : black);
-            canvas.drawText(big, cx, cy + dp(3), valuePaint);
+            valuePaint.setTextSize(dp(20));
+            float bigW = valuePaint.measureText(big);
+            if (bigW > innerW && bigW > 0) {
+                valuePaint.setTextSize(Math.max(dp(12), dp(20) * (innerW / bigW)));
+            }
+            String bigText = TextUtils.ellipsize(big, valuePaint, innerW, TextUtils.TruncateAt.END).toString();
+            canvas.drawText(bigText, cx, cy + dp(3), valuePaint);
             smallPaint.setColor(gray);
-            String smallText = TextUtils.ellipsize(small, smallPaint, radius * 1.5f, TextUtils.TruncateAt.END).toString();
+            String smallText = TextUtils.ellipsize(small, smallPaint, innerW, TextUtils.TruncateAt.END).toString();
             canvas.drawText(smallText, cx, cy + dp(18), smallPaint);
 
             // Legend: dot, name, value and share.
@@ -677,7 +952,7 @@ public final class VeyraStatsViews {
 
     // ---- line / area chart ----
 
-    // Smooth lines, one per series, the first one filled with a fading area. Tap or drag to read a point.
+    // Smooth lines, one per series, the first one filled with a fading area. Tap or drag horizontally to read a point.
     public static final class LineChartView extends View {
         private static final int CHART_HEIGHT = 150;
         private static final int LABELS_HEIGHT = 22;
@@ -702,6 +977,10 @@ public final class VeyraStatsViews {
         private final RectF rect = new RectF();
         private final android.graphics.Path path = new android.graphics.Path();
         private final android.graphics.Path area = new android.graphics.Path();
+        private android.graphics.LinearGradient[] cachedGradients;
+        private float cachedGradTop = -1f, cachedGradBottom = -1f;
+        private float downX, downY;
+        private boolean scrubbing;
 
         public LineChartView(Context context) {
             super(context);
@@ -717,6 +996,7 @@ public final class VeyraStatsViews {
 
         public LineChartView fillAll() {
             fillAll = true;
+            cachedGradients = null;
             return this;
         }
 
@@ -729,6 +1009,7 @@ public final class VeyraStatsViews {
             max = 1;
             for (int[] s : series) for (int v : s) max = Math.max(max, v);
             selected = -1;
+            cachedGradients = null;
             invalidate();
         }
 
@@ -745,31 +1026,64 @@ public final class VeyraStatsViews {
             return LocaleController.isRTL ? getWidth() - x : x;
         }
 
+        private void selectAtX(float x) {
+            int n = labels.length;
+            int best = 0;
+            float bestD = Float.MAX_VALUE;
+            for (int i = 0; i < n; i++) {
+                float d = Math.abs(xOf(i) - x);
+                if (d < bestD) {
+                    bestD = d;
+                    best = i;
+                }
+            }
+            if (best != selected) {
+                selected = best;
+                invalidate();
+            }
+        }
+
         @SuppressLint("ClickableViewAccessibility")
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             int n = labels.length;
             if (n == 0) return false;
-            int action = event.getAction();
-            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-                getParent().requestDisallowInterceptTouchEvent(true);
-                int best = 0;
-                float bestD = Float.MAX_VALUE;
-                for (int i = 0; i < n; i++) {
-                    float d = Math.abs(xOf(i) - event.getX());
-                    if (d < bestD) {
-                        bestD = d;
-                        best = i;
+            int action = event.getActionMasked();
+            float slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downX = event.getX();
+                downY = event.getY();
+                scrubbing = false;
+                return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = Math.abs(event.getX() - downX);
+                float dy = Math.abs(event.getY() - downY);
+                if (!scrubbing) {
+                    if (dx > slop && dx > dy * 1.15f) {
+                        scrubbing = true;
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    } else if (dy > slop) {
+                        return false;
+                    } else {
+                        return true;
                     }
                 }
-                if (best != selected) {
-                    selected = best;
-                    invalidate();
+                selectAtX(event.getX());
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                if (scrubbing) {
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                    scrubbing = false;
+                } else if (Math.abs(event.getX() - downX) <= slop && Math.abs(event.getY() - downY) <= slop) {
+                    selectAtX(event.getX());
                 }
                 return true;
             }
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                getParent().requestDisallowInterceptTouchEvent(false);
+            if (action == MotionEvent.ACTION_CANCEL) {
+                if (scrubbing && getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                scrubbing = false;
                 return true;
             }
             return super.onTouchEvent(event);
@@ -794,6 +1108,18 @@ public final class VeyraStatsViews {
             canvas.drawText(maxText, LocaleController.isRTL ? width - labelPaint.measureText(maxText) : 0, top - dp(4), labelPaint);
             if (n == 0) return;
 
+            if (cachedGradients == null || cachedGradients.length != series.length || cachedGradTop != top || cachedGradBottom != bottom) {
+                cachedGradients = new android.graphics.LinearGradient[series.length];
+                cachedGradTop = top;
+                cachedGradBottom = bottom;
+                for (int s = 0; s < series.length; s++) {
+                    if (s == 0 || fillAll) {
+                        cachedGradients[s] = new android.graphics.LinearGradient(0, top, 0, bottom,
+                                Theme.multAlpha(colors[s], fillAll ? 0.22f : 0.32f), Theme.multAlpha(colors[s], 0f), android.graphics.Shader.TileMode.CLAMP);
+                    }
+                }
+            }
+
             float chartHeight = bottom - top - dp(16);
             for (int s = series.length - 1; s >= 0; s--) {
                 int[] v = series[s];
@@ -812,13 +1138,12 @@ public final class VeyraStatsViews {
                     py = y;
                 }
                 if (n == 1) path.lineTo(px + 0.1f, py);
-                if (s == 0 || fillAll) {
+                if ((s == 0 || fillAll) && cachedGradients[s] != null) {
                     area.set(path);
                     area.lineTo(xOf(n - 1), bottom);
                     area.lineTo(xOf(0), bottom);
                     area.close();
-                    fillPaint.setShader(new android.graphics.LinearGradient(0, top, 0, bottom,
-                            Theme.multAlpha(colors[s], fillAll ? 0.22f : 0.32f), Theme.multAlpha(colors[s], 0f), android.graphics.Shader.TileMode.CLAMP));
+                    fillPaint.setShader(cachedGradients[s]);
                     canvas.drawPath(area, fillPaint);
                 }
                 linePaint.setColor(colors[s]);
@@ -908,15 +1233,24 @@ public final class VeyraStatsViews {
             for (int i = 0; i < labels.length; i++) {
                 float rowTop = dp(ROW) * i;
                 float baseline = rowTop + dp(17);
+                String rawLt = leftText != null && leftText[i] != null ? leftText[i] : String.valueOf(left[i]);
+                String rawRt = rightText != null && rightText[i] != null ? rightText[i] : String.valueOf(right[i]);
+                float maxValW = width * 0.30f;
+                String lt = TextUtils.ellipsize(rawLt, valuePaint, maxValW, TextUtils.TruncateAt.END).toString();
+                String rt = TextUtils.ellipsize(rawRt, valuePaint, maxValW, TextUtils.TruncateAt.END).toString();
+                float lw = valuePaint.measureText(lt);
+                float rw = valuePaint.measureText(rt);
+                float leftEdge = rtl ? rw + dp(8) : lw + dp(8);
+                float rightEdge = width - (rtl ? lw + dp(8) : rw + dp(8));
+                float centerAvail = Math.max(0f, rightEdge - leftEdge);
+                String centerLabel = TextUtils.ellipsize(labels[i], labelPaint, centerAvail, TextUtils.TruncateAt.END).toString();
                 labelPaint.setColor(gray);
-                canvas.drawText(labels[i], width / 2, baseline, labelPaint);
-                String lt = leftText != null && leftText[i] != null ? leftText[i] : String.valueOf(left[i]);
-                String rt = rightText != null && rightText[i] != null ? rightText[i] : String.valueOf(right[i]);
+                canvas.drawText(centerLabel, (leftEdge + rightEdge) / 2f, baseline, labelPaint);
                 // "left" is the first side; in RTL it is drawn on the right.
                 valuePaint.setColor(leftColor);
-                canvas.drawText(lt, rtl ? width - valuePaint.measureText(lt) : 0, baseline, valuePaint);
+                canvas.drawText(lt, rtl ? width - lw : 0, baseline, valuePaint);
                 valuePaint.setColor(rightColor);
-                canvas.drawText(rt, rtl ? 0 : width - valuePaint.measureText(rt), baseline, valuePaint);
+                canvas.drawText(rt, rtl ? 0 : width - rw, baseline, valuePaint);
 
                 float barTop = rowTop + dp(25);
                 float barH = dp(8);
@@ -968,7 +1302,10 @@ public final class VeyraStatsViews {
         }
 
         public void set(String[] labels, int[][] series, int[] colors, ValueFormatter formatter) {
-            this.labels = labels;
+            this.labels = new String[labels.length];
+            for (int i = 0; i < labels.length; i++) {
+                this.labels[i] = labels[i] == null ? "" : labels[i].replace('\r', ' ').replace('\n', ' ').trim();
+            }
             this.series = series;
             this.colors = colors;
             if (formatter != null) this.formatter = formatter;
@@ -996,7 +1333,13 @@ public final class VeyraStatsViews {
             labelWidth = 0;
             for (String l : labels) labelWidth = Math.max(labelWidth, labelPaint.measureText(l));
             labelWidth = Math.min(labelWidth, width * 0.34f) + dp(10);
-            float valueSpace = dp(44);
+            float maxValW = dp(32);
+            for (int[] s : series) {
+                for (int v : s) {
+                    maxValW = Math.max(maxValW, valuePaint.measureText(formatter.format(v)));
+                }
+            }
+            float valueSpace = Math.min(width * 0.28f, maxValW + dp(10));
             float barSpace = Math.max(dp(20), width - labelWidth - valueSpace);
             int rowH = rowHeight();
             float barH = series.length > 1 ? dp(7) : dp(10);
@@ -1020,7 +1363,7 @@ public final class VeyraStatsViews {
                         rect.set(x0, y, x0 + w, y + barH);
                         canvas.drawRoundRect(rect, barH / 2, barH / 2, barPaint);
                     }
-                    String text = formatter.format(v);
+                    String text = TextUtils.ellipsize(formatter.format(v), valuePaint, Math.max(dp(16), valueSpace - dp(6)), TextUtils.TruncateAt.END).toString();
                     valuePaint.setColor(series.length > 1 ? colors[s % colors.length] : gray);
                     float tx = rtl ? width - labelWidth - barSpace - dp(6) - valuePaint.measureText(text) : labelWidth + barSpace + dp(6);
                     canvas.drawText(text, Math.max(0, tx), y + barH / 2 + dp(4), valuePaint);
@@ -1103,7 +1446,59 @@ public final class VeyraStatsViews {
         return sb;
     }
 
-    // ---- horizontal chips (period presets) ----
+    // ---- active removable filter pill (e.g. "Filter by Person" on General tab) ----
+
+    public static LinearLayout activeFilterChip(Context context, int iconRes, String label, Runnable onTap, Runnable onClear) {
+        boolean rtl = LocaleController.isRTL;
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton);
+        LinearLayout pill = new LinearLayout(context);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                dp(16), Theme.multAlpha(accent, 0.13f), Theme.multAlpha(accent, 0.24f)));
+        ScaleStateListAnimator.apply(pill, 0.025f, 1.25f);
+
+        ImageView icon = new ImageView(context);
+        icon.setImageResource(iconRes);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setColorFilter(accent, PorterDuff.Mode.SRC_IN);
+
+        TextView text = new TextView(context);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        text.setTypeface(AndroidUtilities.bold());
+        text.setTextColor(accent);
+        text.setSingleLine(true);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        text.setText(label);
+
+        ImageView close = new ImageView(context);
+        close.setImageResource(org.telegram.messenger.R.drawable.msg_close);
+        close.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        close.setColorFilter(accent, PorterDuff.Mode.SRC_IN);
+        close.setBackground(Theme.createSelectorDrawable(Theme.multAlpha(accent, 0.20f), Theme.RIPPLE_MASK_CIRCLE_20DP));
+        close.setContentDescription(LocaleController.getString(org.telegram.messenger.R.string.Clear));
+        if (onClear != null) {
+            close.setOnClickListener(v -> onClear.run());
+        }
+
+        if (rtl) {
+            pill.addView(close, LayoutHelper.createLinear(28, 28, Gravity.CENTER_VERTICAL, 4, 0, 2, 0));
+            pill.addView(text, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 4, 0, 6, 0));
+            pill.addView(icon, LayoutHelper.createLinear(18, 18, Gravity.CENTER_VERTICAL, 0, 0, 10, 0));
+        } else {
+            pill.addView(icon, LayoutHelper.createLinear(18, 18, Gravity.CENTER_VERTICAL, 10, 0, 0, 0));
+            pill.addView(text, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 6, 0, 4, 0));
+            pill.addView(close, LayoutHelper.createLinear(28, 28, Gravity.CENTER_VERTICAL, 2, 0, 4, 0));
+        }
+        if (onTap != null) {
+            pill.setOnClickListener(v -> onTap.run());
+        } else if (onClear != null) {
+            pill.setOnClickListener(v -> onClear.run());
+        }
+        return pill;
+    }
+
+    // ---- horizontal chips (period presets & filter pills) ----
 
     public static final class ChipsRow extends android.widget.HorizontalScrollView {
         public interface OnChip {
@@ -1111,32 +1506,94 @@ public final class VeyraStatsViews {
         }
 
         private final LinearLayout layout;
+        private final Theme.ResourcesProvider resourcesProvider;
+        private boolean dialogStyle;
+        private int[] currentIds;
+        private String[] currentTitles;
 
         public ChipsRow(Context context) {
+            this(context, null);
+        }
+
+        public ChipsRow(Context context, Theme.ResourcesProvider resourcesProvider) {
             super(context);
+            this.resourcesProvider = resourcesProvider;
             setHorizontalScrollBarEnabled(false);
+            setOverScrollMode(OVER_SCROLL_NEVER);
             layout = new LinearLayout(context);
             layout.setOrientation(LinearLayout.HORIZONTAL);
             layout.setPadding(dp(12), 0, dp(12), 0);
             addView(layout, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         }
 
+        public ChipsRow setDialogStyle(boolean dialogStyle) {
+            this.dialogStyle = dialogStyle;
+            return this;
+        }
+
+        private int color(int key) {
+            return Theme.getColor(key, resourcesProvider);
+        }
+
+        private void styleChip(TextView chip, boolean selected, boolean removable) {
+            int accent = color(Theme.key_featuredStickers_addButton);
+            int accentText = color(Theme.key_featuredStickers_buttonText);
+            if (accentText == 0) {
+                accentText = 0xFFFFFFFF;
+            }
+            int textColor = color(dialogStyle ? Theme.key_dialogTextBlack : Theme.key_windowBackgroundWhiteBlackText);
+            if (selected) {
+                chip.setTypeface(AndroidUtilities.bold());
+                chip.setTextColor(accentText);
+                chip.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                        dp(16), accent, Theme.multAlpha(0xFF000000, 0.16f)));
+            } else if (removable) {
+                chip.setTypeface(AndroidUtilities.bold());
+                chip.setTextColor(accent);
+                chip.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                        dp(16), Theme.multAlpha(accent, 0.14f), Theme.multAlpha(accent, 0.24f)));
+            } else {
+                chip.setTypeface(null);
+                chip.setTextColor(textColor);
+                chip.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                        dp(16), Theme.multAlpha(textColor, 0.07f), Theme.multAlpha(textColor, 0.14f)));
+            }
+        }
+
+        private static boolean isRemovableTitle(String title) {
+            return title != null && title.endsWith("\u2715");
+        }
+
         public void set(int[] ids, String[] titles, int selected, OnChip onChip) {
+            boolean same = currentIds != null && currentTitles != null
+                    && java.util.Arrays.equals(currentIds, ids)
+                    && java.util.Arrays.equals(currentTitles, titles)
+                    && layout.getChildCount() == ids.length;
+            if (same) {
+                for (int i = 0; i < ids.length; i++) {
+                    final int id = ids[i];
+                    boolean on = id == selected;
+                    TextView chip = (TextView) layout.getChildAt(i);
+                    styleChip(chip, on, isRemovableTitle(titles[i]));
+                    chip.setOnClickListener(v -> onChip.onChip(id));
+                }
+                return;
+            }
+            currentIds = ids.clone();
+            currentTitles = titles.clone();
             layout.removeAllViews();
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton);
-            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
             for (int i = 0; i < ids.length; i++) {
                 final int id = ids[i];
                 boolean on = id == selected;
                 TextView chip = new TextView(getContext());
-                chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-                chip.setTypeface(on ? AndroidUtilities.bold() : null);
-                chip.setTextColor(on ? 0xFFFFFFFF : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
                 chip.setGravity(Gravity.CENTER);
                 chip.setPadding(dp(14), 0, dp(14), 0);
                 chip.setSingleLine(true);
+                chip.setEllipsize(TextUtils.TruncateAt.END);
                 chip.setText(titles[i]);
-                chip.setBackground(card(on ? accent : Theme.multAlpha(gray, 0.12f), 16));
+                styleChip(chip, on, isRemovableTitle(titles[i]));
+                ScaleStateListAnimator.apply(chip, 0.03f, 1.3f);
                 chip.setOnClickListener(v -> onChip.onChip(id));
                 layout.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 32, 4, 0, 4, 0));
             }

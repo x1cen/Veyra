@@ -43,6 +43,10 @@ public final class VeyraActionStats {
 
         public int deletedTheirs; // they deleted their own messages
         public int deletedMine;   // they deleted messages you sent
+        // Incoming messages already present in the message list above that are marked deleted (to avoid double-counting in ratios).
+        public int keptDeletedTheirs;
+        // Earliest cached or kept message date (seconds, unfiltered by period), so the calendar doesn't clip before the first log entry.
+        public int earliestMessageDate;
         public int edits;
         public int reactionsAdded;
         public int reactionsRemoved;
@@ -143,16 +147,34 @@ public final class VeyraActionStats {
         MessagesStorage storage = MessagesStorage.getInstance(account);
         storage.getStorageQueue().postRunnable(() -> {
             Result r = new Result();
-            ArrayList<int[]> messages = new ArrayList<>(); // {date, out}
+            ArrayList<int[]> messages = new ArrayList<>(); // {date, out, mid}
+            java.util.HashSet<Integer> seenMids = new java.util.HashSet<>();
+            boolean encrypted = org.telegram.messenger.DialogObject.isEncryptedDialog(uid);
+            String midFilter = encrypted ? "mid != 0" : "mid > 0";
             SQLiteCursor c = null;
             try {
                 SQLiteDatabase db = storage.getDatabase();
                 if (db != null) {
                     c = db.queryFinalized(String.format(Locale.US,
-                            "SELECT date, out FROM messages_v2 WHERE uid = %d AND mid > 0 AND date >= %d AND date <= %d ORDER BY date ASC, mid ASC",
-                            uid, from > 0 ? from : 0, to > 0 ? to : Integer.MAX_VALUE));
+                            "SELECT mid, date, out FROM messages_v2 WHERE uid = %d AND %s AND date >= %d AND date <= %d ORDER BY date ASC, mid ASC",
+                            uid, midFilter, from > 0 ? from : 0, to > 0 ? to : Integer.MAX_VALUE));
                     while (c.next()) {
-                        messages.add(new int[]{c.intValue(0), c.intValue(1)});
+                        int mid = c.intValue(0);
+                        int date = c.intValue(1);
+                        int out = c.intValue(2);
+                        seenMids.add(mid);
+                        messages.add(new int[]{date, out, mid});
+                        if (out == 0 && VeyraAntiDelete.isMessageDeleted(account, uid, mid)) {
+                            r.keptDeletedTheirs++;
+                        }
+                    }
+                    c.dispose();
+                    c = null;
+
+                    c = db.queryFinalized(String.format(Locale.US,
+                            "SELECT MIN(date) FROM messages_v2 WHERE uid = %d AND %s AND date > 0", uid, midFilter));
+                    if (c.next() && !c.isNull(0)) {
+                        r.earliestMessageDate = c.intValue(0);
                     }
                 }
             } catch (Throwable t) {
@@ -160,6 +182,33 @@ public final class VeyraActionStats {
             } finally {
                 if (c != null) c.dispose();
             }
+
+            // Merge kept deleted messages from VeyraDatabase so stats survive even if Telegram cleared messages_v2.
+            try {
+                VeyraDatabase vdb = VeyraDatabase.getInstance(account);
+                ArrayList<int[]> kept = vdb.loadDeletedMessageMeta(uid, from, to);
+                boolean addedFromBackup = false;
+                for (int i = 0; i < kept.size(); i++) {
+                    int[] row = kept.get(i); // {mid, date, out}
+                    if (seenMids.add(row[0])) {
+                        messages.add(new int[]{row[1], row[2], row[0]});
+                        if (row[2] == 0) {
+                            r.keptDeletedTheirs++;
+                        }
+                        addedFromBackup = true;
+                    }
+                }
+                if (addedFromBackup) {
+                    Collections.sort(messages, (a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[2], b[2]));
+                }
+                int earliestKept = vdb.getEarliestDeletedMessageDate(uid);
+                if (earliestKept > 0 && (r.earliestMessageDate == 0 || earliestKept < r.earliestMessageDate)) {
+                    r.earliestMessageDate = earliestKept;
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+
             try {
                 build(r, messages, log, from, to);
             } catch (Throwable t) {
@@ -191,7 +240,7 @@ public final class VeyraActionStats {
         r.to = end;
 
         long firstDay = dayStart(start);
-        r.totalDays = (int) ((dayStart(end) - firstDay) / 86400) + 1;
+        r.totalDays = Math.max(1, (int) ((dayStart(end) - firstDay + 7200) / 86400) + 1);
         r.bucketType = r.totalDays <= 45 ? BUCKET_DAY : r.totalDays <= 210 ? BUCKET_WEEK : BUCKET_MONTH;
         int buckets = bucketIndex(r.bucketType, firstDay, start, end) + 1;
         r.bucketLabels = new String[buckets];

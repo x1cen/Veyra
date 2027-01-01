@@ -27,7 +27,7 @@ import org.telegram.messenger.Emoji;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.UserObject;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AvatarDrawable;
@@ -66,6 +66,8 @@ public class VeyraProfileCard extends FrameLayout {
     // Header mode: full width, square, under a transparent action bar (topInset = its height).
     private boolean header;
     private int topInset;
+    private int bottomOverlap;
+    private float collapseFade = 1f;
 
     public VeyraProfileCard(Context context, BaseFragment fragment) {
         super(context);
@@ -129,7 +131,53 @@ public class VeyraProfileCard extends FrameLayout {
         return avatarLayer;
     }
 
-    public void setUser(int account, long userId, TLRPC.User user, String fallbackName) {
+    private String watchLabel;
+    private int watchDotColor;
+    private boolean watchActive;
+    private Runnable watchOnClick;
+
+    public void setWatchAction(String label, int dotColor, boolean active, Runnable onClick) {
+        this.watchLabel = label;
+        this.watchDotColor = dotColor;
+        this.watchActive = active;
+        this.watchOnClick = onClick;
+        rebuildWatchChip();
+    }
+
+    private void rebuildWatchChip() {
+        View existing = chips.findViewWithTag("veyra_watch_chip");
+        if (existing != null) {
+            chips.removeView(existing);
+        }
+        if (TextUtils.isEmpty(watchLabel) || watchOnClick == null) {
+            return;
+        }
+        TextView chip = new TextView(getContext());
+        chip.setTag("veyra_watch_chip");
+        SpannableStringBuilder sb = new SpannableStringBuilder("● ");
+        sb.setSpan(new android.text.style.ForegroundColorSpan(watchDotColor), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append(watchLabel);
+        chip.setText(sb);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        chip.setTypeface(AndroidUtilities.bold());
+        chip.setTextColor(Color.WHITE);
+        chip.setSingleLine(true);
+        chip.setEllipsize(TextUtils.TruncateAt.END);
+        chip.setMaxWidth(AndroidUtilities.dp(240));
+        chip.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(5), AndroidUtilities.dp(12), AndroidUtilities.dp(5));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(AndroidUtilities.dp(14));
+        bg.setColor(watchActive ? 0x42FFFFFF : 0x26FFFFFF);
+        if (watchActive) {
+            bg.setStroke(AndroidUtilities.dp(1), 0x66FFFFFF);
+        }
+        chip.setBackground(bg);
+        chip.setOnClickListener(v -> watchOnClick.run());
+        org.telegram.ui.Components.ScaleStateListAnimator.apply(chip, 0.03f, 1.3f);
+        chips.addView(chip);
+    }
+
+    public void setUser(int account, long userId, TLGen_User user, String fallbackName) {
         MessagesController.PeerColor peerColor = null;
         if (user != null) {
             peerColor = MessagesController.PeerColor.fromCollectible(user.emoji_status);
@@ -162,13 +210,14 @@ public class VeyraProfileCard extends FrameLayout {
         if (!TextUtils.isEmpty(username)) {
             addChip("@" + username, "@" + username, "Username copied to clipboard");
         }
-        if (user != null && !TextUtils.isEmpty(user.phone)) {
+        if (user != null && !TextUtils.isEmpty(user.phone) && !org.veyra.client.VeyraUIConfig.hidePhoneNumber) {
             String phone = "+" + user.phone;
             addChip(phone, phone, "Phone number copied to clipboard");
         }
+        rebuildWatchChip();
     }
 
-    public void setChat(int account, TLRPC.Chat chat, long chatId, String fallbackName, int members) {
+    public void setChat(int account, TLGen_Chat chat, long chatId, String fallbackName, int members) {
         MessagesController.PeerColor peerColor = null;
         if (chat != null) {
             peerColor = MessagesController.PeerColor.fromCollectible(chat.emoji_status);
@@ -217,7 +266,8 @@ public class VeyraProfileCard extends FrameLayout {
             v.setTextColor(Color.WHITE);
             statsRow.addView(v, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
         }
-        statsRow.setVisibility(values.length == 0 ? GONE : VISIBLE);
+        statsRow.setAlpha(collapseFade);
+        statsRow.setVisibility(values.length == 0 ? GONE : (collapseFade <= 0.01f ? INVISIBLE : VISIBLE));
     }
 
     private void addChip(String text, String copy, String copied) {
@@ -259,11 +309,12 @@ public class VeyraProfileCard extends FrameLayout {
     // Turns the card into a screen header: full width, no rounded corners, its content below the action bar
     // (topInset) and above the tab sheet that overlaps its bottom by bottomOverlap.
     public void setHeaderMode(int topInset, int bottomOverlap) {
-        if (header && this.topInset == topInset) {
+        if (header && this.topInset == topInset && this.bottomOverlap == bottomOverlap) {
             return;
         }
         header = true;
         this.topInset = topInset;
+        this.bottomOverlap = bottomOverlap;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) content.getLayoutParams();
         lp.topMargin = topInset + AndroidUtilities.dp(4);
         lp.bottomMargin = bottomOverlap + AndroidUtilities.dp(14);
@@ -287,6 +338,7 @@ public class VeyraProfileCard extends FrameLayout {
         }
         float p = Math.max(0f, Math.min(1f, progress));
         float fade = Math.max(0f, 1f - p * 2.2f);
+        collapseFade = fade;
         chips.setAlpha(fade);
         statsRow.setAlpha(fade);
         chips.setVisibility(fade <= 0.01f ? INVISIBLE : VISIBLE);
@@ -331,7 +383,7 @@ public class VeyraProfileCard extends FrameLayout {
     }
 
     // Moves a centred single-line text from its place in the card to targetY, centred between leftLimit and
-    // rightLimit (as close to the screen's centre as it fits), scaled, and cut at rightLimit if too long.
+    // rightLimit (as close to the screen's centre as it fits), scaled, and cut cleanly at the trailing edge if too long.
     private void moveText(TextView view, android.graphics.Rect clip, int baseX, int baseY, float targetY, float scale, float endScale,
                           float p, int cardOffset, int leftLimit, int rightLimit) {
         int w = view.getWidth();
@@ -351,16 +403,24 @@ public class VeyraProfileCard extends FrameLayout {
         view.setPivotY(0);
         view.setScaleX(scale);
         view.setScaleY(scale);
-        view.setTranslationX(wantedX - x - textLeft * scale);
-        view.setTranslationY(wantedY - y + cardOffset);
-        // Only cut once the text has reached the bar (the menu icons are on its right).
-        if (p > 0.5f && textWidth * scale > available) {
-            int cut = (int) (available / scale);
-            clip.set((int) textLeft, 0, (int) textLeft + cut, view.getHeight());
+        if (LocaleController.isRTL && p > 0.5f && textWidth * scale > available) {
+            // Keep the leading (right) side of RTL text anchored at endX + endWidth and clip the trailing left overflow.
+            float cut = available / scale;
+            float rightAnchor = endX + endWidth;
+            view.setTranslationX(rightAnchor - x - (textLeft + textWidth) * scale);
+            clip.set((int) (textLeft + textWidth - cut), 0, (int) (textLeft + textWidth), view.getHeight());
             view.setClipBounds(clip);
         } else {
-            view.setClipBounds(null);
+            view.setTranslationX(wantedX - x - textLeft * scale);
+            if (p > 0.5f && textWidth * scale > available) {
+                int cut = (int) (available / scale);
+                clip.set((int) textLeft, 0, (int) textLeft + cut, view.getHeight());
+                view.setClipBounds(clip);
+            } else {
+                view.setClipBounds(null);
+            }
         }
+        view.setTranslationY(wantedY - y + cardOffset);
     }
 
     @Override

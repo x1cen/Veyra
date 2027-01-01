@@ -3,6 +3,7 @@ package org.veyra.client;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.util.ArrayList;
 
@@ -41,7 +42,7 @@ public class VeyraMessageFilter {
         if (id == 0) return false;
         MessagesController messagesController = MessagesController.getInstance(currentAccount);
         if (messagesController == null) return false;
-        TLRPC.UserFull userFull = messagesController.getUserFull(id);
+        TLGen_UserFull userFull = messagesController.getUserFull(id);
         return (userFull != null && userFull.blocked) || messagesController.blockePeers.indexOfKey(id) >= 0;
     }
 }

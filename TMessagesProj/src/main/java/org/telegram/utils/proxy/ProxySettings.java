@@ -27,7 +27,12 @@ public final class ProxySettings {
     public enum Type {
         SOCKS5,
         MTPROTO,
-        WEB
+        WEB,
+        // Veyra: native in-app DNS tunnel proxy types.
+        DNSTT,
+        SLIPSTREAM,
+        NOIZDNS,
+        VAYDNS
     }
 
     private final @NonNull Type type;
@@ -54,6 +59,11 @@ public final class ProxySettings {
         } else if (type == Type.SOCKS5) {
             secret = "";
             port = builder.port;
+            user = builder.user;
+            password = builder.password;
+        } else if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: DNS tunnel proxies carry domain in address, optional SOCKS5 auth in user/password, and config JSON in secret
+            secret = builder.secret;
+            port = 0;
             user = builder.user;
             password = builder.password;
         } else {
@@ -94,12 +104,18 @@ public final class ProxySettings {
         if (TextUtils.isEmpty(address)) {
             return false;
         }
+        if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: validate DNS tunnel domain, key, and resolvers
+            return org.veyra.client.dnstunnel.VeyraDnsProxy.isValid(this);
+        }
         return type == Type.WEB
                 ? isValidWebAddress(address) && isValidWebProxySecret(secret)
                 : port > 0;
     }
 
     public String getLink() {
+        if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: export DNS tunnel proxy as veyranet:// link
+            return org.veyra.client.dnstunnel.VeyraDnsProxy.toShareLink(this);
+        }
         StringBuilder url;
         switch (type) {
             case MTPROTO:
@@ -212,12 +228,34 @@ public final class ProxySettings {
                 editor.remove("proxy_pass");
                 editor.remove("proxy_user");
                 break;
+            default:
+                // Veyra: persist DNS tunnel config in proxy_secret and optional SOCKS5 credentials in user/pass.
+                if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) {
+                    editor.putString("proxy_secret", secret);
+                    editor.remove("proxy_port");
+                    if (TextUtils.isEmpty(password)) {
+                        editor.remove("proxy_pass");
+                    } else {
+                        editor.putString("proxy_pass", password);
+                    }
+                    if (TextUtils.isEmpty(user)) {
+                        editor.remove("proxy_user");
+                    } else {
+                        editor.putString("proxy_user", user);
+                    }
+                }
+                break;
         }
     }
 
     public static ProxySettings fromUri(Uri uri) {
         if (uri == null) {
             return null;
+        }
+        // Veyra: parse veyranet://, slipnet://, and dnst:// DNS tunnel links natively.
+        final ProxySettings veyraDns = org.veyra.client.dnstunnel.VeyraDnsProxy.fromUri(uri);
+        if (veyraDns != null) {
+            return veyraDns;
         }
 
         try {
@@ -364,12 +402,19 @@ public final class ProxySettings {
         public ProxySettings build() {
             if (type == Type.WEB) {
                 address = normalizeWebAddress(address);
-                if (hasWebProxyPath(address)) {
-                    final String decodedSecret = decodeMarkedWebProxySecret(secret);
-                    secret = decodedSecret != null ? decodedSecret : secret.toLowerCase(Locale.US);
+                // Veyra: trim WEB proxy secret and normalize marked or URL-safe Base64 secrets to canonical hex.
+                secret = secret.trim();
+                final String decodedMarked = decodeMarkedWebProxySecret(secret);
+                if (decodedMarked != null) {
+                    secret = decodedMarked;
+                } else if (!isValidWebProxySecret(secret)) {
+                    final String decodedPlain = decodePlainBase64WebProxySecret(secret);
+                    secret = decodedPlain != null ? decodedPlain : secret.toLowerCase(Locale.US);
                 } else {
                     secret = secret.toLowerCase(Locale.US);
                 }
+            } else if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: normalize DNS tunnel domain
+                address = org.veyra.client.dnstunnel.VeyraDnsProxy.normalizeDomain(address);
             }
             return new ProxySettings(this);
         }
@@ -385,9 +430,26 @@ public final class ProxySettings {
             return "";
         }
 
-        final int slash = address.indexOf('/');
-        final String host = slash >= 0 ? address.substring(0, slash) : address;
-        final String path = slash >= 0 ? address.substring(slash + 1) : null;
+        // Veyra: tolerate whitespace, optional https:// or http:// scheme, :443, and trailing slashes.
+        String cleaned = address.trim();
+        if (cleaned.regionMatches(true, 0, "https://", 0, 8)) {
+            cleaned = cleaned.substring(8);
+        } else if (cleaned.regionMatches(true, 0, "http://", 0, 7)) {
+            cleaned = cleaned.substring(7);
+        }
+        while (cleaned.endsWith("/")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+
+        final int slash = cleaned.indexOf('/');
+        String host = slash >= 0 ? cleaned.substring(0, slash) : cleaned;
+        final String path = slash >= 0 ? cleaned.substring(slash + 1) : null;
+        if (host.endsWith(":443")) {
+            host = host.substring(0, host.length() - 4);
+        }
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
         if (TextUtils.isEmpty(host)
                 || host.indexOf(':') >= 0
                 || host.indexOf('?') >= 0
@@ -402,6 +464,21 @@ public final class ProxySettings {
         } catch (IllegalArgumentException ignored) {
             return address;
         }
+    }
+
+    // Veyra: accept plain URL-safe Base64 16/17-byte WEB proxy secrets matching WebProxyTransport.decodeSecret.
+    private static String decodePlainBase64WebProxySecret(String secret) {
+        if (TextUtils.isEmpty(secret)) {
+            return null;
+        }
+        try {
+            final byte[] raw = Base64.decode(secret, Base64.URL_SAFE | Base64.NO_WRAP);
+            if (raw != null && (raw.length == 16 || (raw.length == 17 && (raw[0] & 0xff) == 0xdd))) {
+                return bytesToHex(raw, 0);
+            }
+        } catch (IllegalArgumentException ignored) {
+        }
+        return null;
     }
 
     private static boolean isValidWebAddress(String address) {
@@ -523,6 +600,15 @@ public final class ProxySettings {
                 return 1;
             case WEB:
                 return 2;
+            // Veyra: reserve high IDs to avoid colliding with future upstream proxy types.
+            case DNSTT:
+                return 100;
+            case SLIPSTREAM:
+                return 101;
+            case NOIZDNS:
+                return 102;
+            case VAYDNS:
+                return 103;
         }
         return 0;
     }
@@ -535,6 +621,15 @@ public final class ProxySettings {
                 return Type.MTPROTO;
             case 2:
                 return Type.WEB;
+            // Veyra: native DNS tunnel proxy types.
+            case 100:
+                return Type.DNSTT;
+            case 101:
+                return Type.SLIPSTREAM;
+            case 102:
+                return Type.NOIZDNS;
+            case 103:
+                return Type.VAYDNS;
         }
         return Type.SOCKS5;
     }

@@ -92,7 +92,7 @@ public final class VeyraTLJson {
                 return new JsonPrimitive("[" + value.getClass().getSimpleName() + "]");
             }
             JsonObject obj = new JsonObject();
-            obj.addProperty("_", value.getClass().getSimpleName());
+            obj.addProperty("_", value instanceof org.telegram.tgnet.TLObject ? ((org.telegram.tgnet.TLObject) value).getName() : value.getClass().getSimpleName());
             Field[] fields = fieldsOf(value.getClass());
             for (Field f : fields) {
                 Object v;
@@ -110,8 +110,11 @@ public final class VeyraTLJson {
     }
 
     private static boolean isExpandable(Class<?> cls) {
+        if (org.telegram.tgnet.TLObject.class.isAssignableFrom(cls)) {
+            return true;
+        }
         String name = cls.getName();
-        return name.startsWith("org.telegram.tgnet.") && !name.equals("org.telegram.tgnet.NativeByteBuffer");
+        return (name.startsWith("org.telegram.tgnet.") || name.startsWith("org.telegram.tlgen.")) && !name.equals("org.telegram.tgnet.NativeByteBuffer");
     }
 
     // Instance fields of the class and its parents, parents first; a name declared again in a subclass

@@ -24,6 +24,7 @@ import org.telegram.ui.LaunchActivity;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -52,8 +53,9 @@ import java.util.regex.Pattern;
 // Stable users only see stable releases; beta users see both and get whichever build is newest. Pre-releases
 // from any other branch ("preview") are never offered.
 //
-// The APK that matches the installed architecture is downloaded, checked against SHA256SUMS.txt of the
-// release, checked to be the same package signed with the same key, and handed to the system installer.
+// The APK that matches the installed architecture is downloaded (with HTTP Range resume across restarts
+// or network interruptions), checked against SHA256SUMS.txt of the release, checked to be the same package
+// signed with the same key, and handed to the system installer.
 public class VeyraUpdater {
 
     public static final String GITHUB_REPO = "x1cen/Veyra";
@@ -97,6 +99,8 @@ public class VeyraUpdater {
     private long publishedAt;
     private boolean prerelease;
     private String path;
+    private String partialKey;
+    private String partialEtag;
     private long lastCheck;
     private String promptedKey;
     private long promptedAt;
@@ -133,6 +137,8 @@ public class VeyraUpdater {
         publishedAt = p.getLong("publishedAt", 0);
         prerelease = p.getBoolean("prerelease", false);
         path = p.getString("path", null);
+        partialKey = p.getString("partialKey", null);
+        partialEtag = p.getString("partialEtag", null);
         lastCheck = p.getLong("lastCheck", 0);
         promptedKey = p.getString("promptedKey", null);
         promptedAt = p.getLong("promptedAt", 0);
@@ -144,6 +150,9 @@ public class VeyraUpdater {
                 path = null;
             }
             save();
+        }
+        if (TextUtils.isEmpty(path)) {
+            downloadingProgress = getPartialProgress();
         }
     }
 
@@ -162,6 +171,8 @@ public class VeyraUpdater {
         e.putLong("publishedAt", publishedAt);
         e.putBoolean("prerelease", prerelease);
         putOrRemove(e, "path", path);
+        putOrRemove(e, "partialKey", partialKey);
+        putOrRemove(e, "partialEtag", partialEtag);
         e.putLong("lastCheck", lastCheck);
         putOrRemove(e, "promptedKey", promptedKey);
         e.putLong("promptedAt", promptedAt);
@@ -176,8 +187,31 @@ public class VeyraUpdater {
         }
     }
 
+    private String currentReleaseKey() {
+        if (TextUtils.isEmpty(version) || TextUtils.isEmpty(fileName)) {
+            return null;
+        }
+        return version + "#" + build + "#" + fileName;
+    }
+
+    private void clearPartial() {
+        if (!TextUtils.isEmpty(fileName)) {
+            try {
+                File f = new File(updatesDir(), fileName + ".part");
+                if (f.exists()) {
+                    f.delete();
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        }
+        partialKey = null;
+        partialEtag = null;
+    }
+
     private void clearPending() {
         deleteFile(path);
+        clearPartial();
         version = null;
         build = 0;
         changelog = null;
@@ -189,6 +223,7 @@ public class VeyraUpdater {
         publishedAt = 0;
         prerelease = false;
         path = null;
+        downloadingProgress = 0f;
     }
 
     private static void deleteFile(String p) {
@@ -361,7 +396,45 @@ public class VeyraUpdater {
     }
 
     public float getDownloadingProgress() {
-        return downloadingProgress;
+        return downloading ? downloadingProgress : getPartialProgress();
+    }
+
+    public long getPartialDownloadedBytes() {
+        if (TextUtils.isEmpty(fileName) || !TextUtils.isEmpty(path)) {
+            return 0;
+        }
+        String relKey = currentReleaseKey();
+        if (relKey == null) {
+            return 0;
+        }
+        if (!TextUtils.isEmpty(partialKey) && !relKey.equals(partialKey)) {
+            return 0;
+        }
+        try {
+            File part = new File(updatesDir(), fileName + ".part");
+            if (!part.exists()) {
+                return 0;
+            }
+            long len = part.length();
+            if (len <= 0 || (fileSize > 0 && len > fileSize)) {
+                return 0;
+            }
+            return len;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    public float getPartialProgress() {
+        long partial = getPartialDownloadedBytes();
+        if (partial <= 0 || fileSize <= 0) {
+            return 0f;
+        }
+        return Math.min(0.99f, partial / (float) fileSize);
+    }
+
+    public boolean hasPartialDownload() {
+        return getPartialDownloadedBytes() > 0;
     }
 
     public File getDownloadedFile() {
@@ -451,7 +524,9 @@ public class VeyraUpdater {
                 boolean same = release.version.equals(version) && release.build == build && TextUtils.equals(release.fileName, fileName);
                 if (!same) {
                     deleteFile(path);
+                    clearPartial();
                     path = null;
+                    downloadingProgress = 0f;
                 }
                 version = release.version;
                 build = release.build;
@@ -668,18 +743,21 @@ public class VeyraUpdater {
         }
         downloading = true;
         cancelRequested = false;
-        downloadingProgress = 0f;
+        downloadingProgress = getPartialProgress();
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateLoading);
 
         final String url = fileUrl;
         final String name = fileName;
         final long size = fileSize;
         final String sums = sumsUrl;
+        final String relKey = currentReleaseKey();
+        final String savedKey = partialKey;
+        final String savedEtag = partialEtag;
         new Thread(() -> {
             String error = null;
             File result = null;
             try {
-                result = download(url, name, size, sums);
+                result = download(url, name, size, sums, relKey, savedKey, savedEtag);
             } catch (CancelledException e) {
                 error = null;
             } catch (Throwable e) {
@@ -692,10 +770,14 @@ public class VeyraUpdater {
                 downloading = false;
                 if (file != null && TextUtils.equals(name, fileName)) {
                     path = file.getAbsolutePath();
+                    partialKey = null;
+                    partialEtag = null;
                     downloadingProgress = 1f;
                     save();
                 } else if (file != null) {
                     deleteFile(file.getAbsolutePath());
+                } else {
+                    downloadingProgress = getPartialProgress();
                 }
                 NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateAvailable);
                 if (err != null) {
@@ -732,7 +814,26 @@ public class VeyraUpdater {
         return dir;
     }
 
-    private File download(String url, String name, long expectedSize, String sums) throws Exception {
+    private void savePartialMeta(String relKey, String etag) {
+        AndroidUtilities.runOnUIThread(() -> {
+            if (!TextUtils.equals(relKey, currentReleaseKey())) {
+                return;
+            }
+            partialKey = relKey;
+            partialEtag = etag;
+            save();
+        });
+    }
+
+    private void clearPartialMeta() {
+        AndroidUtilities.runOnUIThread(() -> {
+            partialKey = null;
+            partialEtag = null;
+            save();
+        });
+    }
+
+    private File download(String url, String name, long expectedSize, String sums, String relKey, String savedKey, String savedEtag) throws Exception {
         String expectedSha = null;
         if (!TextUtils.isEmpty(sums)) {
             String text = httpGetString(sums, false);
@@ -748,78 +849,241 @@ public class VeyraUpdater {
         }
 
         File dir = updatesDir();
-        File[] old = dir.listFiles();
-        if (old != null) {
-            for (File f : old) {
-                f.delete();
-            }
-        }
         File part = new File(dir, name + ".part");
         File target = new File(dir, name);
 
-        HttpURLConnection conn = open(url, false);
-        int code = conn.getResponseCode();
-        if (code != 200) {
-            conn.disconnect();
-            throw new Exception("server returned " + code);
-        }
-        long total = Build.VERSION.SDK_INT >= 24 ? conn.getContentLengthLong() : conn.getContentLength();
-        if (total <= 0) {
-            total = expectedSize;
-        }
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        long done = 0;
-        int lastPercent = -1;
-        try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part)) {
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                if (cancelRequested) {
-                    throw new CancelledException();
+        boolean canKeepPartial = part.exists()
+                && part.length() > 0
+                && (TextUtils.isEmpty(savedKey) || TextUtils.equals(savedKey, relKey))
+                && (expectedSize <= 0 || part.length() <= expectedSize);
+        String etag = canKeepPartial ? savedEtag : null;
+
+        File[] old = dir.listFiles();
+        if (old != null) {
+            for (File f : old) {
+                if (canKeepPartial && f.equals(part)) {
+                    continue;
                 }
-                out.write(buf, 0, n);
-                digest.update(buf, 0, n);
-                done += n;
-                if (total > 0) {
-                    int percent = (int) (done * 100 / total);
-                    if (percent != lastPercent) {
-                        lastPercent = percent;
-                        final float p = Math.min(1f, done / (float) total);
-                        AndroidUtilities.runOnUIThread(() -> {
-                            downloadingProgress = p;
-                            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateLoading);
-                        });
-                    }
-                }
+                f.delete();
             }
-        } catch (Exception e) {
-            part.delete();
-            throw e;
-        } finally {
-            conn.disconnect();
         }
 
-        if (expectedSize > 0 && done != expectedSize) {
+        // If a previous session already wrote all bytes before the app closed, verify and finish directly.
+        if (canKeepPartial && expectedSize > 0 && part.length() == expectedSize) {
+            try {
+                File verified = verifyAndFinalize(part, target, expectedSize, expectedSha);
+                if (verified != null) {
+                    return verified;
+                }
+            } catch (Exception ignore) {
+            }
             part.delete();
+            etag = null;
+            clearPartialMeta();
+        }
+
+        // Up to 2 attempts in case a stale Range triggers HTTP 416 or Content-Range mismatch.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            long resumeOffset = part.exists() ? part.length() : 0;
+            if (expectedSize > 0 && resumeOffset > expectedSize) {
+                part.delete();
+                resumeOffset = 0;
+                etag = null;
+            }
+
+            HttpURLConnection conn = openFollowingRedirects(url, false, resumeOffset, etag);
+            boolean append = false;
+            long total = expectedSize;
+            long done = 0;
+            try {
+                int code = conn.getResponseCode();
+                if (code == 416 && resumeOffset > 0) {
+                    long remoteTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+                    if (remoteTotal > 0 && resumeOffset == remoteTotal) {
+                        break;
+                    }
+                    part.delete();
+                    etag = null;
+                    clearPartialMeta();
+                    continue;
+                }
+                if (code == 206 && resumeOffset > 0) {
+                    long rangeStart = parseContentRangeStart(conn.getHeaderField("Content-Range"));
+                    if (rangeStart >= 0 && rangeStart != resumeOffset) {
+                        part.delete();
+                        etag = null;
+                        clearPartialMeta();
+                        continue;
+                    }
+                    append = true;
+                    done = resumeOffset;
+                    long rangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+                    long contentLen = Build.VERSION.SDK_INT >= 24 ? conn.getContentLengthLong() : conn.getContentLength();
+                    if (rangeTotal > 0) {
+                        total = rangeTotal;
+                    } else if (contentLen > 0) {
+                        total = resumeOffset + contentLen;
+                    }
+                } else if (code == 200) {
+                    append = false;
+                    done = 0;
+                    long contentLen = Build.VERSION.SDK_INT >= 24 ? conn.getContentLengthLong() : conn.getContentLength();
+                    if (contentLen > 0) {
+                        total = contentLen;
+                    }
+                } else {
+                    // Keep any partial file intact so transient 5xx/rate-limit errors can resume later.
+                    throw new Exception("server returned " + code);
+                }
+
+                String respEtag = conn.getHeaderField("ETag");
+                if (!TextUtils.isEmpty(respEtag) && !respEtag.startsWith("W/")) {
+                    etag = respEtag;
+                }
+                savePartialMeta(relKey, etag);
+
+                int lastPercent = -1;
+                if (total > 0 && done > 0) {
+                    lastPercent = (int) (done * 100 / total);
+                    final float initialP = Math.min(0.99f, done / (float) total);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        downloadingProgress = initialP;
+                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateLoading);
+                    });
+                }
+
+                try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part, append)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (cancelRequested) {
+                            out.flush();
+                            throw new CancelledException();
+                        }
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (total > 0) {
+                            int percent = (int) (done * 100 / total);
+                            if (percent != lastPercent) {
+                                lastPercent = percent;
+                                final float p = Math.min(1f, done / (float) total);
+                                AndroidUtilities.runOnUIThread(() -> {
+                                    downloadingProgress = p;
+                                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateLoading);
+                                });
+                            }
+                        }
+                    }
+                    out.flush();
+                }
+                // Reached EOF without exception; exit retry loop and verify the completed file.
+                break;
+            } finally {
+                conn.disconnect();
+            }
+        }
+
+        long actualLen = part.exists() ? part.length() : 0;
+        if (expectedSize > 0 && actualLen < expectedSize) {
+            // Stream ended early (connection drop): keep the partial file so the user can resume.
+            throw new Exception("connection interrupted, tap to resume");
+        }
+        if (expectedSize > 0 && actualLen > expectedSize) {
+            part.delete();
+            clearPartialMeta();
             throw new Exception("incomplete download");
         }
+        File verified = verifyAndFinalize(part, target, expectedSize, expectedSha);
+        if (verified == null) {
+            part.delete();
+            clearPartialMeta();
+            throw new Exception("verification failed");
+        }
+        return verified;
+    }
+
+    // Verifies size, SHA-256 over the full file on disk, and APK signature; renames to target on success.
+    // Throws descriptive error after deleting corrupt part file.
+    private File verifyAndFinalize(File part, File target, long expectedSize, String expectedSha) throws Exception {
+        if (expectedSize > 0 && part.length() != expectedSize) {
+            return null;
+        }
         if (expectedSha != null) {
-            String actual = hex(digest.digest());
+            String actual = sha256File(part);
             if (!expectedSha.equals(actual)) {
                 part.delete();
+                clearPartialMeta();
                 throw new Exception("checksum mismatch");
             }
         }
         String problem = verifyApk(part);
         if (problem != null) {
             part.delete();
+            clearPartialMeta();
             throw new Exception(problem);
+        }
+        if (target.exists()) {
+            target.delete();
         }
         if (!part.renameTo(target)) {
             part.delete();
+            clearPartialMeta();
             throw new Exception("could not save the file");
         }
+        clearPartialMeta();
         return target;
+    }
+
+    private static String sha256File(File file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                digest.update(buf, 0, n);
+            }
+        }
+        return hex(digest.digest());
+    }
+
+    // Parses "bytes <start>-<end>/<total>" -> start, or -1 if unparseable.
+    private static long parseContentRangeStart(String header) {
+        if (TextUtils.isEmpty(header)) {
+            return -1;
+        }
+        String s = header.trim();
+        if (!s.toLowerCase(Locale.US).startsWith("bytes ")) {
+            return -1;
+        }
+        int dash = s.indexOf('-', 6);
+        if (dash <= 6) {
+            return -1;
+        }
+        try {
+            return Long.parseLong(s.substring(6, dash).trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    // Parses "bytes <start>-<end>/<total>" or "bytes */<total>" -> total, or -1 if unknown/"*".
+    private static long parseContentRangeTotal(String header) {
+        if (TextUtils.isEmpty(header)) {
+            return -1;
+        }
+        int slash = header.lastIndexOf('/');
+        if (slash < 0 || slash + 1 >= header.length()) {
+            return -1;
+        }
+        String tail = header.substring(slash + 1).trim();
+        if ("*".equals(tail)) {
+            return -1;
+        }
+        try {
+            return Long.parseLong(tail);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     // Returns null when the APK can replace the installed app, otherwise the reason it can't.
@@ -900,6 +1164,40 @@ public class VeyraUpdater {
             conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
         }
         return conn;
+    }
+
+    // Follows redirects manually so Range and If-Range headers are preserved across GitHub -> CDN hops.
+    private static HttpURLConnection openFollowingRedirects(String url, boolean api, long rangeStart, String ifRange) throws Exception {
+        String current = url;
+        for (int hops = 0; hops < 6; hops++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(20_000);
+            conn.setReadTimeout(60_000);
+            conn.setRequestProperty("User-Agent", "Veyra-Updater");
+            if (api) {
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+            }
+            if (rangeStart > 0) {
+                conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+                if (!TextUtils.isEmpty(ifRange) && !ifRange.startsWith("W/")) {
+                    conn.setRequestProperty("If-Range", ifRange);
+                }
+            }
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (TextUtils.isEmpty(loc)) {
+                    throw new Exception("redirect without location");
+                }
+                current = new URL(new URL(current), loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new Exception("too many redirects");
     }
 
     private static String httpGetString(String url, boolean api) throws Exception {

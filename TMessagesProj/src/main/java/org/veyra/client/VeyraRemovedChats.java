@@ -6,7 +6,7 @@ import android.content.SharedPreferences;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.MessagesController;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -59,14 +59,14 @@ public final class VeyraRemovedChats {
     }
 
     // Removed, banned, or the chat is gone; not "left on your own".
-    private static boolean isRemoval(TLRPC.Chat chat) {
-        return chat != null && (chat instanceof TLRPC.TL_channelForbidden || chat instanceof TLRPC.TL_chatForbidden
+    private static boolean isRemoval(TLGen_Chat chat) {
+        return chat != null && (chat instanceof TLGen_Chat_channelForbidden || chat instanceof TLGen_Chat_chatForbidden
                 || chat.kicked || chat.deactivated && !chat.left);
     }
 
     // MessagesController (processUpdateArray): Telegram is about to delete the dialog of a chat you're no
     // longer in. True = keep it (the caller skips deleteDialog).
-    public static boolean keepOnRemoval(MessagesController mc, int account, TLRPC.Chat chat) {
+    public static boolean keepOnRemoval(MessagesController mc, int account, TLGen_Chat chat) {
         if (!VeyraUIConfig.keepRemovedChats || chat == null || !isRemoval(chat)) {
             return false;
         }
@@ -99,7 +99,7 @@ public final class VeyraRemovedChats {
             // so only a successful load (onAccessible) ends it
             return true;
         }
-        TLRPC.Chat chat = null;
+        TLGen_Chat chat = null;
         try {
             chat = MessagesController.getInstance(account).getChat(-dialogId);
         } catch (Throwable ignore) {
@@ -116,7 +116,7 @@ public final class VeyraRemovedChats {
     // was closed, so no update said so. Telegram shows an alert that deletes the chat when closed, again on
     // every open. True = keep it (no alert). Stored with a negative time, see isKept. reason 3 is a preview of
     // a private channel you never joined: not a removal.
-    public static boolean keepOnCantLoad(MessagesController mc, int account, TLRPC.Chat chat, int reason) {
+    public static boolean keepOnCantLoad(MessagesController mc, int account, TLGen_Chat chat, int reason) {
         if (!VeyraUIConfig.keepRemovedChats || chat == null || reason == 3) {
             return false;
         }

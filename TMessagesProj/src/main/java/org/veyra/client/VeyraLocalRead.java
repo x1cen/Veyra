@@ -5,7 +5,7 @@ import android.text.TextUtils;
 
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.UserConfig;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -88,7 +88,7 @@ public class VeyraLocalRead {
     }
 
     // Re-applies the local mark to a dialog that just arrived from the server or the database.
-    public static void apply(int account, TLRPC.Dialog dialog) {
+    public static void apply(int account, TLGen_Dialog dialog) {
         if (dialog == null) {
             return;
         }

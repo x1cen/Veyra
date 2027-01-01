@@ -1,8 +1,6 @@
 package org.telegram.ui;
 
-import android.content.DialogInterface;
 import android.os.Bundle;
-import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.DialogObject;
@@ -13,8 +11,8 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.AlertDialog;
-import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.veyra.client.VeyraDatabase;
 import org.veyra.client.VeyraEditHistoryManager;
@@ -78,43 +76,43 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         final VeyraDatabase.DetailedStats s = stats;
 
         r.add(VeyraSettingsRow.header("Overview"));
-        r.add(VeyraSettingsRow.detail("Used by Veyra (this account)",
-                () -> s == null ? "Calculating..." : AndroidUtilities.formatFileSize(s.totals.totalBytes) + (loading ? " • updating..." : ""),
+        r.add(VeyraSettingsRow.detail("Storage Used",
+                () -> s == null ? "Calculating…" : AndroidUtilities.formatFileSize(s.totals.totalBytes) + (loading ? " · updating…" : ""),
                 false, null));
         r.add(VeyraSettingsRow.shadow());
 
         r.add(VeyraSettingsRow.header("Categories"));
         r.add(category(0xFFF05A5A, 0xFFD94141, R.drawable.msg_delete, "Deleted Messages",
-                s == null ? null : count(s.deletedCount, "message", "messages") + " • " + AndroidUtilities.formatFileSize(s.totals.antiDeleteDbBytes),
+                s == null ? null : count(s.deletedCount, "message", "messages") + " · " + AndroidUtilities.formatFileSize(s.totals.antiDeleteDbBytes),
                 s != null && s.deletedCount > 0,
-                "No deleted messages have been kept yet. Messages deleted in chats covered by Anti-Delete will appear here.",
+                "No kept deleted messages yet.",
                 () -> confirm("Clear Deleted Messages",
-                        "All messages kept by Anti-Delete are removed from this device, together with their saved media. Edit and reaction history stay.",
-                        "Clear",
+                        "Delete all kept messages and their saved media from this device? Edit and reaction history won't be affected.",
+                        LocaleController.getString(R.string.Clear),
                         done -> VeyraDatabase.purgeAntiDeletedMessages(currentAccount, 0, false, done))));
         r.add(category(0xFF55B9F0, 0xFF3F9BD9, R.drawable.msg_gallery, "Media of Deleted Messages",
-                s == null ? null : count(s.mediaFiles, "file", "files") + " • " + AndroidUtilities.formatFileSize(s.totals.mediaBytes),
+                s == null ? null : count(s.mediaFiles, "file", "files") + " · " + AndroidUtilities.formatFileSize(s.totals.mediaBytes),
                 s != null && s.totals.mediaBytes > 0,
-                "No media from deleted messages has been saved yet.",
+                "No saved media from deleted messages yet.",
                 () -> confirm("Delete Saved Media",
-                        "Only the media files are deleted. The kept messages stay, but their photos, videos and files can no longer be opened: they were deleted on Telegram's side and cannot be downloaded again.",
-                        "Delete",
+                        "Delete saved media files only? Kept messages will remain, but their photos, videos, and files won't open because they were deleted on Telegram.",
+                        LocaleController.getString(R.string.Delete),
                         done -> VeyraDatabase.deleteKeptMedia(currentAccount, 0, done))));
         r.add(category(0xFFF5A623, 0xFFE08E0B, R.drawable.msg_edit, "Edit History",
-                s == null ? null : count(s.editCount, "saved version", "saved versions") + " • " + AndroidUtilities.formatFileSize(s.editBytes),
+                s == null ? null : count(s.editCount, "version", "versions") + " · " + AndroidUtilities.formatFileSize(s.editBytes),
                 s != null && s.editCount > 0,
-                "No edits have been recorded yet. Earlier versions of edited messages will appear here.",
+                "No saved message edits yet.",
                 () -> confirm("Clear Edit History",
-                        "All saved earlier versions of edited messages are deleted for this account.",
-                        "Clear",
+                        "Delete all saved earlier versions of edited messages for this account?",
+                        LocaleController.getString(R.string.Clear),
                         done -> onStorage(() -> VeyraEditHistoryManager.clearAllEdits(currentAccount), done))));
         r.add(category(0xFF8E7CF0, 0xFF7360D9, R.drawable.msg_reactions2, "Reaction History",
                 s == null ? null : count(s.reactionCount, "record", "records"),
                 s != null && s.reactionCount > 0,
-                "No reaction changes have been recorded yet.",
+                "No recorded reaction changes yet.",
                 () -> confirm("Clear Reaction History",
-                        "All recorded reaction changes are deleted for this account, also from the Action Logs.",
-                        "Clear",
+                        "Delete all recorded reaction changes for this account, including entries in Action Logs?",
+                        LocaleController.getString(R.string.Clear),
                         done -> onStorage(() -> VeyraEditHistoryManager.clearAllReactions(currentAccount), done))));
         r.add(VeyraSettingsRow.shadow());
 
@@ -270,11 +268,12 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         }
         int[] iconArr = new int[icons.size()];
         for (int i = 0; i < iconArr.length; i++) iconArr[i] = icons.get(i);
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
         builder.setTitle(name);
         builder.setItems(items.toArray(new CharSequence[0]), iconArr, (dialog, which) -> {
             if (which >= 0 && which < actions.size()) actions.get(which).run();
         });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         showDialog(builder.create());
     }
 
@@ -298,17 +297,14 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
 
     private void confirm(String title, String message, String button, Action action) {
         if (getParentActivity() == null) return;
-        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
         builder.setTitle(title);
         builder.setMessage(message);
         builder.setPositiveButton(button, (dialog, which) -> run(action));
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog alert = builder.create();
         showDialog(alert);
-        TextView positive = (TextView) alert.getButton(DialogInterface.BUTTON_POSITIVE);
-        if (positive != null) {
-            positive.setTextColor(Theme.getColor(Theme.key_text_RedBold));
-        }
+        alert.redPositive();
     }
 
     private void run(Action action) {
@@ -355,16 +351,16 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
         try {
             if (DialogObject.isEncryptedDialog(did)) {
                 TLRPC.EncryptedChat enc = getMessagesController().getEncryptedChat(DialogObject.getEncryptedChatId(did));
-                TLRPC.User user = enc != null ? VeyraScope.findUser(currentAccount, enc.user_id) : null;
+                TLGen_User user = enc != null ? VeyraScope.findUser(currentAccount, enc.user_id) : null;
                 return user != null ? UserObject.getUserName(user) + " (secret)" : "Secret chat";
             }
             if (did > 0) {
-                TLRPC.User user = VeyraScope.findUser(currentAccount, did);
+                TLGen_User user = VeyraScope.findUser(currentAccount, did);
                 if (user != null) {
                     return UserObject.isUserSelf(user) ? LocaleController.getString(R.string.SavedMessages) : UserObject.getUserName(user);
                 }
             } else if (did < 0) {
-                TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
+                TLGen_Chat chat = VeyraScope.findChat(currentAccount, -did);
                 if (chat != null) return chat.title;
             }
         } catch (Throwable t) {
@@ -379,13 +375,13 @@ public class VeyraStorageActivity extends VeyraSettingsBaseActivity {
             return TAB_SECRET;
         }
         if (did > 0) {
-            TLRPC.User user = VeyraScope.findUser(currentAccount, did);
+            TLGen_User user = VeyraScope.findUser(currentAccount, did);
             if (user == null) return TAB_OTHER;
             if (user.bot) return TAB_BOTS;
             return user.contact && !UserObject.isUserSelf(user) ? TAB_CONTACTS : TAB_PRIVATE;
         }
         if (did < 0) {
-            TLRPC.Chat chat = VeyraScope.findChat(currentAccount, -did);
+            TLGen_Chat chat = VeyraScope.findChat(currentAccount, -did);
             if (chat == null) return TAB_OTHER;
             return org.telegram.messenger.ChatObject.isChannelAndNotMegaGroup(chat) ? TAB_CHANNELS : TAB_GROUPS;
         }
