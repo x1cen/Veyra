@@ -15123,6 +15123,7 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
 
                 @Override
                 public void onWebViewCreated(MyWebView webView) {
+                    org.veyra.client.VeyraProxyRouting.syncBrowserProxy(); // Veyra: ensure WebView proxy matches active SOCKS5 / DNS Tunnel setting
                     super.onWebViewCreated(webView);
                     swipeContainer.setWebView(webView);
                 }
@@ -15873,6 +15874,34 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
         }
     }
 
+    // Veyra: step back in WebView history (or Instant View stack) before closing ArticleViewer.
+    public boolean veyraHandleBackPressed() {
+        if (fullscreenVideoContainer != null && fullscreenVideoContainer.getVisibility() == View.VISIBLE) {
+            return false;
+        }
+        if (keyboardVisible && windowView != null) {
+            AndroidUtilities.hideKeyboard(windowView);
+            return true;
+        }
+        if (actionBar != null && actionBar.isSearching()) {
+            actionBar.showSearch(false, true);
+            return true;
+        }
+        if (actionBar != null && actionBar.isAddressing()) {
+            actionBar.showAddress(false, true);
+            return true;
+        }
+        if (pages != null && pages[0] != null && pages[0].isWeb() && pages[0].getWebView() != null && pages[0].getWebView().canGoBack()) {
+            pages[0].getWebView().goBack();
+            return true;
+        }
+        if (pagesStack != null && pagesStack.size() > 1) {
+            goBack();
+            return true;
+        }
+        return false;
+    }
+
     public class Sheet implements BaseFragment.AttachedSheet, BottomSheetTabsOverlay.Sheet {
         public final boolean halfSize() {
             return true;
@@ -16118,6 +16147,11 @@ public class ArticleViewer extends IArticleViewer implements NotificationCenter.
             }
             if (actionBar.isAddressing()) {
                 actionBar.showAddress(false, true);
+                return true;
+            }
+            // Veyra: navigate back one step in in-app browser WebView history before closing the sheet.
+            if (pages[0] != null && pages[0].isWeb() && pages[0].getWebView() != null && pages[0].getWebView().canGoBack()) {
+                pages[0].getWebView().goBack();
                 return true;
             }
             if (isFirstArticle() && pages[0].hasBackButton()) {

@@ -780,6 +780,7 @@ public class ConnectionsManager extends BaseController {
                             proxySettings.getUser(), proxySettings.getPassword(), proxySettings.getSecret());
                 }
             }
+            org.veyra.client.VeyraProxyRouting.syncBrowserProxy(); // Veyra: sync in-app browser WebView proxy with active SOCKS5 settings
         }
         String installer = "";
         try {
@@ -1099,6 +1100,7 @@ public class ConnectionsManager extends BaseController {
                 accountInstance.getMessagesController().checkPromoInfo(true);
             }
         }
+        org.veyra.client.VeyraProxyRouting.syncBrowserProxy(); // Veyra: keep in-app browser WebView proxy in sync with Telegram proxy changes
     }
 
     public static native void native_switchBackend(int currentAccount, boolean restart);

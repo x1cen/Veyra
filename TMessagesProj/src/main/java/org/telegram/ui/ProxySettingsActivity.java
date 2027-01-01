@@ -116,6 +116,12 @@ public class ProxySettingsActivity extends BaseFragment {
     private boolean addingNewProxy;
 
     private SharedConfig.ProxyInfo currentProxyInfo;
+    // Veyra: per-SOCKS5 toggles for routing calls (default On) and in-app browser (default Off).
+    private org.telegram.ui.Cells.TextCheckCell veyraProxyCallsCell;
+    private org.telegram.ui.Cells.TextCheckCell veyraProxyBrowserCell;
+    private ShadowSectionCell veyraProxyOptionsShadow;
+    private boolean veyraUseForCalls = true;
+    private boolean veyraUseForBrowser = false;
 
     private boolean ignoreOnTextChange;
 
@@ -248,6 +254,12 @@ public class ProxySettingsActivity extends BaseFragment {
                         ConnectionsManager.setProxySettings(enabled, currentProxyInfo.settings);
                     }
                     editor.commit();
+                    if (currentType == ProxySettings.Type.SOCKS5) {
+                        // Veyra: persist Calls and In-App Browser routing flags for this SOCKS5 proxy.
+                        org.veyra.client.VeyraProxyRouting.setProxyOptions(currentProxyInfo.settings, veyraUseForCalls, veyraUseForBrowser);
+                    } else {
+                        org.veyra.client.VeyraProxyRouting.syncBrowserProxy();
+                    }
 
                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
 
@@ -482,6 +494,32 @@ public class ProxySettingsActivity extends BaseFragment {
             }
             linearLayout2.addView(bottomCells[i], LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
+
+        // Veyra: SOCKS5-only routing toggles (Calls default On, In-App Browser default Off).
+        boolean veyraExistingSocks = !addingNewProxy && currentProxyInfo.settings.getType() == ProxySettings.Type.SOCKS5;
+        veyraUseForCalls = !veyraExistingSocks || org.veyra.client.VeyraProxyRouting.isUseForCalls(currentProxyInfo.settings);
+        veyraUseForBrowser = veyraExistingSocks && org.veyra.client.VeyraProxyRouting.isUseForBrowser(currentProxyInfo.settings);
+
+        veyraProxyCallsCell = new org.telegram.ui.Cells.TextCheckCell(context);
+        ThemeBind.selectorBackground(veyraProxyCallsCell, Theme.getSelectorDrawable(true), ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
+        veyraProxyCallsCell.setTextAndValueAndCheck("Use for Calls", "Route voice and video calls through this proxy", veyraUseForCalls, true, true);
+        veyraProxyCallsCell.setOnClickListener(v -> {
+            veyraUseForCalls = !veyraUseForCalls;
+            veyraProxyCallsCell.setChecked(veyraUseForCalls);
+        });
+        linearLayout2.addView(veyraProxyCallsCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        veyraProxyBrowserCell = new org.telegram.ui.Cells.TextCheckCell(context);
+        ThemeBind.selectorBackground(veyraProxyBrowserCell, Theme.getSelectorDrawable(true), ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
+        veyraProxyBrowserCell.setTextAndValueAndCheck("Use for In-App Browser", "Route Telegram's in-app browser through this proxy", veyraUseForBrowser, true, false);
+        veyraProxyBrowserCell.setOnClickListener(v -> {
+            veyraUseForBrowser = !veyraUseForBrowser;
+            veyraProxyBrowserCell.setChecked(veyraUseForBrowser);
+        });
+        linearLayout2.addView(veyraProxyBrowserCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        veyraProxyOptionsShadow = new ShadowSectionCell(context);
+        linearLayout2.addView(veyraProxyOptionsShadow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         pasteCell = new TextSettingsCell(fragmentView.getContext());
         ThemeBind.selectorBackground(pasteCell, Theme.getSelectorDrawable(true), ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
@@ -798,6 +836,11 @@ public class ProxySettingsActivity extends BaseFragment {
                 ((View) inputFields[FIELD_PORT].getParent()).setVisibility(View.GONE);
                 inputFields[FIELD_PORT].setText("443");
             }
+            // Veyra: Calls & In-App Browser toggles apply only to SOCKS5 proxies.
+            int veyraVis = currentType == ProxySettings.Type.SOCKS5 ? View.VISIBLE : View.GONE;
+            if (veyraProxyCallsCell != null) veyraProxyCallsCell.setVisibility(veyraVis);
+            if (veyraProxyBrowserCell != null) veyraProxyBrowserCell.setVisibility(veyraVis);
+            if (veyraProxyOptionsShadow != null) veyraProxyOptionsShadow.setVisibility(veyraVis);
             typeCell[0].setChecked(currentType == ProxySettings.Type.SOCKS5, animated);
             typeCell[1].setChecked(currentType == ProxySettings.Type.MTPROTO, animated);
             typeCell[2].setChecked(currentType == ProxySettings.Type.WEB, animated);

@@ -114,6 +114,10 @@ public final class VeyraDnsProfile {
     public boolean gsoEnabled;
     public String pinnedCertPem;
 
+    // Routing options (Calls default On, In-App Browser default Off)
+    public boolean useForCalls = true;
+    public boolean useForBrowser = false;
+
     // Last measured RTT from prober (UI metadata only)
     public int lastPingMs;
 
@@ -126,6 +130,8 @@ public final class VeyraDnsProfile {
         this.resolvers = defaultResolvers();
         this.socksUsername = "";
         this.socksPassword = "";
+        this.useForCalls = true;
+        this.useForBrowser = false;
         resetAdvancedToOptimalDefaults();
     }
 
@@ -225,6 +231,8 @@ public final class VeyraDnsProfile {
         p.idleTimeoutMs = this.idleTimeoutMs;
         p.gsoEnabled = this.gsoEnabled;
         p.pinnedCertPem = this.pinnedCertPem;
+        p.useForCalls = this.useForCalls;
+        p.useForBrowser = this.useForBrowser;
         p.lastPingMs = this.lastPingMs;
         return p;
     }
@@ -486,6 +494,8 @@ public final class VeyraDnsProfile {
         obj.put("idleTimeoutMs", idleTimeoutMs);
         obj.put("gsoEnabled", gsoEnabled);
         obj.put("pinnedCertPem", pinnedCertPem != null ? pinnedCertPem : "");
+        obj.put("useForCalls", useForCalls);
+        obj.put("useForBrowser", useForBrowser);
         obj.put("lastPingMs", lastPingMs);
         return obj;
     }
@@ -560,6 +570,8 @@ public final class VeyraDnsProfile {
         p.idleTimeoutMs = obj.optInt("idleTimeoutMs", 60000);
         p.gsoEnabled = obj.optBoolean("gsoEnabled", false);
         p.pinnedCertPem = obj.optString("pinnedCertPem", "");
+        p.useForCalls = obj.optBoolean("useForCalls", true);
+        p.useForBrowser = obj.optBoolean("useForBrowser", false);
         p.lastPingMs = obj.optInt("lastPingMs", 0);
         return p;
     }

@@ -299,6 +299,14 @@ public final class VeyraDnsTunnelManager {
         return activeLocalPort;
     }
 
+    public String getActiveSocksUsername() {
+        return activeSocksUser != null ? activeSocksUser : "";
+    }
+
+    public String getActiveSocksPassword() {
+        return activeSocksPass != null ? activeSocksPass : "";
+    }
+
     public String getLastError() {
         String nativeErr = VeyraDnsBridge.getLastError();
         if (nativeErr != null && !nativeErr.isEmpty()) {
@@ -374,6 +382,7 @@ public final class VeyraDnsTunnelManager {
                 lastError = "";
 
                 applyLoopbackProxyToTgnet(port, activeSocksUser, activeSocksPass);
+                org.veyra.client.VeyraProxyRouting.syncBrowserProxy();
                 VeyraLightMode.onSettingsChanged();
                 notifyListeners();
             } catch (Throwable t) {
@@ -382,6 +391,7 @@ public final class VeyraDnsTunnelManager {
                 activeLocalPort = 0;
                 enabled = false;
                 persist();
+                org.veyra.client.VeyraProxyRouting.syncBrowserProxy();
                 VeyraLightMode.onSettingsChanged();
                 notifyListeners();
             }
@@ -401,9 +411,24 @@ public final class VeyraDnsTunnelManager {
         executor.execute(() -> {
             VeyraDnsBridge.stop();
             clearLoopbackProxyFromTgnet();
+            org.veyra.client.VeyraProxyRouting.syncBrowserProxy();
             VeyraLightMode.onSettingsChanged();
             notifyListeners();
         });
+        notifyListeners();
+    }
+
+    public synchronized void updateActiveRouting(boolean useForCalls, boolean useForBrowser) {
+        ensureLoaded();
+        for (VeyraDnsProfile p : profiles) {
+            if (p.id.equals(activeProfileId)) {
+                p.useForCalls = useForCalls;
+                p.useForBrowser = useForBrowser;
+                persist();
+                break;
+            }
+        }
+        org.veyra.client.VeyraProxyRouting.syncBrowserProxy();
         notifyListeners();
     }
 
@@ -463,6 +488,7 @@ public final class VeyraDnsTunnelManager {
             if (port > 0 && VeyraDnsBridge.isRunning()) {
                 ConnectionsManager.native_setProxySettings(
                         account, "127.0.0.1", port, mgr.activeSocksUser, mgr.activeSocksPass, "");
+                org.veyra.client.VeyraProxyRouting.syncBrowserProxy();
                 return true;
             }
             VeyraDnsProfile active = mgr.getActiveProfile();
@@ -495,6 +521,7 @@ public final class VeyraDnsTunnelManager {
             }
             mgr.executor.execute(() -> {
                 VeyraDnsBridge.stop();
+                org.veyra.client.VeyraProxyRouting.syncBrowserProxy();
                 VeyraLightMode.onSettingsChanged();
                 mgr.notifyListeners();
             });

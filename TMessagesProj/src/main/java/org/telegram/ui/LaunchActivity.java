@@ -8803,7 +8803,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             if (invoked) PhotoViewer.getInstance().closePhoto(true, false);
             return false;
         } else if (ArticleViewer.hasInstance() && ArticleViewer.getInstance().isVisible()) {
-            if (invoked) ArticleViewer.getInstance().close(true, false);
+            // Veyra: navigate back in in-app browser history before closing the browser.
+            if (invoked && !ArticleViewer.getInstance().veyraHandleBackPressed()) {
+                ArticleViewer.getInstance().close(true, false);
+            }
             return false;
         }
         return true;
@@ -8878,7 +8881,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             PhotoViewer.getInstance().closePhoto(true, false);
             return true;
         } else if (ArticleViewer.hasInstance() && ArticleViewer.getInstance().isVisible()) {
-            ArticleViewer.getInstance().close(true, false);
+            // Veyra: navigate back in in-app browser history before closing the browser.
+            if (!ArticleViewer.getInstance().veyraHandleBackPressed()) {
+                ArticleViewer.getInstance().close(true, false);
+            }
             return true;
         }
         return false;

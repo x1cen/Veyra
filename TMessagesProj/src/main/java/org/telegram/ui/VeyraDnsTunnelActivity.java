@@ -169,6 +169,29 @@ public class VeyraDnsTunnelActivity extends VeyraSettingsBaseActivity implements
             }
         }
 
+        if (active != null) {
+            r.add(VeyraSettingsRow.toggle(
+                    "Use for Calls",
+                    "Route Telegram voice and video calls through this tunnel",
+                    () -> active.useForCalls,
+                    val -> {
+                        mgr.updateActiveRouting(val, active.useForBrowser);
+                        reloadRows();
+                    },
+                    true
+            ));
+            r.add(VeyraSettingsRow.toggle(
+                    "Use for In-App Browser",
+                    "Route Telegram's in-app browser through this tunnel",
+                    () -> active.useForBrowser,
+                    val -> {
+                        mgr.updateActiveRouting(active.useForCalls, val);
+                        reloadRows();
+                    },
+                    true
+            ));
+        }
+
         r.add(VeyraSettingsRow.toggle(
                 "Auto-Enable Light Mode",
                 "Stop automatic heavy media downloads while connected over DNS Tunnel",

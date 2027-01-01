@@ -165,6 +165,26 @@ public class VeyraDnsProfileEditActivity extends VeyraSettingsBaseActivity {
                     reloadRows();
                 })
         ));
+        r.add(VeyraSettingsRow.toggle(
+                "Use for Calls",
+                "Route Telegram voice and video calls through this tunnel",
+                () -> profile.useForCalls,
+                v -> {
+                    profile.useForCalls = v;
+                    reloadRows();
+                },
+                true
+        ));
+        r.add(VeyraSettingsRow.toggle(
+                "Use for In-App Browser",
+                "Route Telegram's in-app browser through this tunnel",
+                () -> profile.useForBrowser,
+                v -> {
+                    profile.useForBrowser = v;
+                    reloadRows();
+                },
+                true
+        ));
         r.add(VeyraSettingsRow.button(
                 "Auto-Tune Resolvers",
                 false,

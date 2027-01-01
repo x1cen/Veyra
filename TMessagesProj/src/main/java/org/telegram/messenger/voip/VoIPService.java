@@ -3766,7 +3766,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			}
 			// init
 			NativeInstance.setOwnAudioLevelMeter(true);
-			tgVoip[CAPTURE_DEVICE_CAMERA] = Instance.makeInstance(privateCall.protocol.library_versions.get(0), config, persistentStateFilePath, endpoints, null, getNetworkType(), encryptionKey, remoteSink[CAPTURE_DEVICE_CAMERA], captureDevice[CAPTURE_DEVICE_CAMERA], (uids, levels, voice) -> {
+			tgVoip[CAPTURE_DEVICE_CAMERA] = Instance.makeInstance(privateCall.protocol.library_versions.get(0), config, persistentStateFilePath, endpoints, org.veyra.client.VeyraProxyRouting.getActiveCallProxy(), getNetworkType(), encryptionKey, remoteSink[CAPTURE_DEVICE_CAMERA], captureDevice[CAPTURE_DEVICE_CAMERA], (uids, levels, voice) -> { // Veyra: route calls through SOCKS5 / DNS Tunnel when Use for Calls is enabled
 				if (sharedInstance == null || privateCall == null) {
 					return;
 				}
