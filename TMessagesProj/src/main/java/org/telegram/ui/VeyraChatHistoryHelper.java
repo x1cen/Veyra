@@ -389,6 +389,80 @@ public final class VeyraChatHistoryHelper {
     }
 
     /**
+     * Draws Telegram's current chat wallpaper directly behind a View (e.g. an Observation
+     * RecyclerListView on its Messages tab) with proper center-crop scaling.
+     */
+    public static void drawChatWallpaper(Canvas canvas, View view) {
+        if (canvas == null || view == null) return;
+        int w = view.getWidth();
+        int h = view.getHeight();
+        if (w <= 0 || h <= 0) return;
+        Drawable d = Theme.getCachedWallpaper();
+        if (d == null) {
+            canvas.drawColor(Theme.getColor(Theme.key_windowBackgroundGray));
+            return;
+        }
+        canvas.save();
+        canvas.clipRect(0, 0, w, h);
+        int iw = d.getIntrinsicWidth();
+        int ih = d.getIntrinsicHeight();
+        if (iw > 0 && ih > 0) {
+            float scale = Math.max((float) w / iw, (float) h / ih);
+            int dw = (int) Math.ceil(iw * scale);
+            int dh = (int) Math.ceil(ih * scale);
+            int dx = (w - dw) / 2;
+            int dy = (h - dh) / 2;
+            d.setBounds(dx, dy, dx + dw, dy + dh);
+        } else {
+            d.setBounds(0, 0, w, h);
+        }
+        d.draw(canvas);
+        canvas.restore();
+    }
+
+    /** Serializes a TLRPC.Message into bytes so buildMessageObject can clone it without mutating the original. */
+    public static byte[] serializeMessage(TLRPC.Message msg) {
+        if (msg == null) return null;
+        NativeByteBuffer buf = null;
+        try {
+            buf = new NativeByteBuffer(msg.getObjectSize());
+            msg.serializeToStream(buf);
+            byte[] out = new byte[buf.length()];
+            buf.buffer.position(0);
+            buf.buffer.get(out);
+            return out;
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        } finally {
+            if (buf != null) buf.reuse();
+        }
+    }
+
+    /** Picks the saved EditEntry blob matching an edit event's old text or timestamp. */
+    public static byte[] findMatchingEditBlob(ArrayList<org.veyra.client.VeyraEditHistoryManager.EditEntry> entries, String oldText, int eventDate) {
+        if (entries == null || entries.isEmpty()) return null;
+        if (!TextUtils.isEmpty(oldText)) {
+            for (int i = entries.size() - 1; i >= 0; i--) {
+                org.veyra.client.VeyraEditHistoryManager.EditEntry e = entries.get(i);
+                if (e.data != null && oldText.equals(e.text)) {
+                    return e.data;
+                }
+            }
+        }
+        byte[] best = null;
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            org.veyra.client.VeyraEditHistoryManager.EditEntry e = entries.get(i);
+            if (e.data == null) continue;
+            if (best == null) best = e.data;
+            if (eventDate <= 0 || e.date <= eventDate) {
+                return e.data;
+            }
+        }
+        return best;
+    }
+
+    /**
      * Telegram Group-History-style frosted event pill drawn over the chat wallpaper.
      * Shows a colored status dot, bold action label ("Deleted", "Edited", "Before edit", "After edit"),
      * optional chat/time details, and supports tapping to open chat or edit history.
