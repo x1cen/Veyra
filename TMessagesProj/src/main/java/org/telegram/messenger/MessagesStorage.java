@@ -5554,6 +5554,11 @@ public class MessagesStorage extends BaseController {
                 cursor.dispose();
                 cursor = null;
 
+                // Veyra: snapshot any index-only kept deleted messages before messages_v2 is wiped
+                try {
+                    org.veyra.client.VeyraDatabase.getInstance(currentAccount).backupMissingDeletedMessagesFromStorage(currentAccount, database, 0);
+                } catch (Throwable ignored) {}
+
                 database.beginTransaction();
                 if (!dids.isEmpty()) {
                     String ids = "(" + TextUtils.join(",", dids) + ")";
@@ -5571,13 +5576,6 @@ public class MessagesStorage extends BaseController {
                 }
                 database.executeFast("DELETE FROM polls_v2 WHERE 1").stepThis().dispose();
                 database.commitTransaction();
-
-                try {
-                    org.veyra.client.VeyraDatabase.getInstance(currentAccount).restoreDeletedMessagesToStorage(currentAccount, database);
-                } catch (Throwable ignored) {}
-                if (!preservedPeerDids.isEmpty()) {
-                    updateDialogsWithDeletedMessagesInternal(0, 0, new ArrayList<>(), preservedPeerDids);
-                }
 
                 for (int a = 0; a < totalPinnedCount; a++) {
                     TLGen_Dialog dialog = dialogsRes.dialogs.get(dialogsCount + a);
@@ -5606,6 +5604,13 @@ public class MessagesStorage extends BaseController {
                 }
 
                 putDialogsInternal(dialogsRes, 0);
+                // Veyra: restore kept deleted messages into messages_v2/messages_topics after reset
+                try {
+                    org.veyra.client.VeyraDatabase.getInstance(currentAccount).restoreDeletedMessagesToStorage(currentAccount, database);
+                } catch (Throwable ignored) {}
+                if (!preservedPeerDids.isEmpty()) {
+                    updateDialogsWithDeletedMessagesInternal(0, 0, new ArrayList<>(), preservedPeerDids);
+                }
                 saveDiffParamsInternal(seq, newPts, date, qts);
 
                 int totalDialogsLoadCount = getUserConfig().getTotalDialogsCount(0);
@@ -12586,6 +12591,11 @@ public class MessagesStorage extends BaseController {
                 cursor.dispose();
                 cursor = null;
 
+                // Veyra: snapshot any index-only kept deleted messages before channel overwrite wipes messages_v2
+                try {
+                    org.veyra.client.VeyraDatabase.getInstance(currentAccount).backupMissingDeletedMessagesFromStorage(currentAccount, database, did);
+                } catch (Throwable ignored) {}
+
                 database.executeFast("DELETE FROM chat_pinned_count WHERE uid = " + did).stepThis().dispose();
                 database.executeFast("DELETE FROM chat_pinned_v2 WHERE uid = " + did).stepThis().dispose();
                 database.executeFast("DELETE FROM messages_v2 WHERE uid = " + did).stepThis().dispose();
@@ -12617,6 +12627,11 @@ public class MessagesStorage extends BaseController {
                 dialog.pinnedNum = pinned;
                 dialogs.dialogs.add(dialog);
                 putDialogsInternal(dialogs, 0);
+
+                // Veyra: restore kept deleted messages for this channel after overwriteChannel
+                try {
+                    org.veyra.client.VeyraDatabase.getInstance(currentAccount).restoreDialogDeletedMessagesToStorage(currentAccount, database, did);
+                } catch (Throwable ignored) {}
 
                 updateDialogsWithDeletedMessages(-channelId, channelId, new ArrayList<>(), null);
                 AndroidUtilities.runOnUIThread(() -> getNotificationCenter().postNotificationName(NotificationCenter.removeAllMessagesFromDialog, did, true, difference));

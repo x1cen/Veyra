@@ -11,6 +11,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
@@ -145,6 +146,9 @@ public final class VeyraDatabase {
                 }
 
                 loadAllIntoMemory();
+                if (telegramDb != null) {
+                    restoreDialogDeletedMessagesToStorage(currentAccount, telegramDb, 0);
+                }
             } catch (Throwable t) {
                 FileLog.e(t);
             }
@@ -477,83 +481,505 @@ public final class VeyraDatabase {
         }
     }
 
-    public void restoreDeletedMessagesToStorage(int account, SQLiteDatabase telegramDb) {
+    /**
+     * Snapshots any kept deleted messages that exist in Telegram's messages_v2 (indexed in veyra_deleted_index)
+     * but do not yet have their serialized payload in veyra_deleted_messages. Called BEFORE resetDialogs or
+     * overwriteChannel wipes messages_v2 so older index-only kept messages are never lost.
+     */
+    public void backupMissingDeletedMessagesFromStorage(int account, SQLiteDatabase telegramDb, long onlyDialogId) {
         if (telegramDb == null) return;
         synchronized (lock) {
             if (database == null) return;
+            SQLiteCursor idxCursor = null;
+            SQLiteCursor msgCursor = null;
+            SQLitePreparedStatement insertMsg = null;
+            boolean inTx = false;
             try {
-                // 1. Ensure veyra_message_deletions in telegramDb has all entries
-                SQLiteCursor cursor = database.queryFinalized("SELECT mid, uid FROM veyra_deleted_index");
+                String sql = onlyDialogId != 0
+                        ? String.format(Locale.US,
+                        "SELECT i.mid, i.uid FROM veyra_deleted_index i LEFT JOIN veyra_deleted_messages m ON m.mid = i.mid AND m.uid = i.uid "
+                                + "WHERE (i.uid = %d OR i.uid = %d) AND m.data IS NULL", onlyDialogId, -onlyDialogId)
+                        : "SELECT i.mid, i.uid FROM veyra_deleted_index i LEFT JOIN veyra_deleted_messages m ON m.mid = i.mid AND m.uid = i.uid WHERE m.data IS NULL";
+                idxCursor = database.queryFinalized(sql);
+                java.util.HashMap<Long, ArrayList<Integer>> missingByUid = new java.util.HashMap<>();
+                while (idxCursor.next()) {
+                    int mid = idxCursor.intValue(0);
+                    long uid = idxCursor.longValue(1);
+                    if (mid <= 0 || VeyraProtection.isProtectedDialog(account, uid)) continue;
+                    ArrayList<Integer> list = missingByUid.get(uid);
+                    if (list == null) {
+                        missingByUid.put(uid, list = new ArrayList<>());
+                    }
+                    list.add(mid);
+                }
+                idxCursor.dispose();
+                idxCursor = null;
+                if (missingByUid.isEmpty()) return;
+
+                database.beginTransaction();
+                inTx = true;
+                insertMsg = database.executeFast("INSERT OR REPLACE INTO veyra_deleted_messages (mid, uid, date, data) VALUES (?, ?, ?, ?)");
+                for (java.util.Map.Entry<Long, ArrayList<Integer>> entry : missingByUid.entrySet()) {
+                    long uid = entry.getKey();
+                    ArrayList<Integer> mids = entry.getValue();
+                    for (int start = 0; start < mids.size(); start += 400) {
+                        String ids = android.text.TextUtils.join(",", mids.subList(start, Math.min(mids.size(), start + 400)));
+                        msgCursor = telegramDb.queryFinalized(String.format(Locale.US,
+                                "SELECT mid, uid, date, data FROM messages_v2 WHERE mid IN (%s) AND (uid = %d OR uid = %d)", ids, uid, -uid));
+                        while (msgCursor.next()) {
+                            int mid = msgCursor.intValue(0);
+                            long realUid = msgCursor.longValue(1);
+                            int msgDate = msgCursor.intValue(2);
+                            NativeByteBuffer data = msgCursor.byteBufferValue(3);
+                            if (data != null) {
+                                try {
+                                    if (data.limit() > 0 && !VeyraProtection.isProtectedDialog(account, realUid)) {
+                                        insertMsg.requery();
+                                        insertMsg.bindInteger(1, mid);
+                                        insertMsg.bindLong(2, realUid);
+                                        insertMsg.bindInteger(3, msgDate);
+                                        insertMsg.bindByteBuffer(4, data);
+                                        insertMsg.step();
+                                    }
+                                } catch (Throwable t) {
+                                    FileLog.e(t);
+                                } finally {
+                                    data.reuse();
+                                }
+                            }
+                        }
+                        msgCursor.dispose();
+                        msgCursor = null;
+                    }
+                }
+                database.commitTransaction();
+                inTx = false;
+            } catch (Throwable t) {
+                FileLog.e(t);
+                if (inTx) {
+                    try {
+                        database.executeFast("ROLLBACK").stepThis().dispose();
+                    } catch (Throwable ignored) {}
+                    try {
+                        database.commitTransaction();
+                    } catch (Throwable ignored) {}
+                }
+            } finally {
+                if (idxCursor != null) idxCursor.dispose();
+                if (msgCursor != null) msgCursor.dispose();
+                if (insertMsg != null) insertMsg.dispose();
+            }
+        }
+    }
+
+    public void restoreDeletedMessagesToStorage(int account, SQLiteDatabase telegramDb) {
+        restoreDialogDeletedMessagesToStorage(account, telegramDb, 0);
+    }
+
+    public void restoreDialogDeletedMessagesToStorage(int account, SQLiteDatabase telegramDb, long onlyDialogId) {
+        if (telegramDb == null) return;
+        synchronized (lock) {
+            if (database == null) return;
+            SQLiteCursor cursor = null;
+            SQLiteCursor msgCursor = null;
+            SQLitePreparedStatement insertState = null;
+            SQLitePreparedStatement insertTopicState = null;
+            boolean inTx = false;
+            try {
+                // 1. Ensure in-memory deleted index contains all entries for this scope
+                String idxSql = onlyDialogId != 0
+                        ? (onlyDialogId < 0
+                            ? String.format(Locale.US, "SELECT mid, uid FROM veyra_deleted_index WHERE uid = %d OR uid = %d", onlyDialogId, -onlyDialogId)
+                            : String.format(Locale.US, "SELECT mid, uid FROM veyra_deleted_index WHERE uid = %d", onlyDialogId))
+                        : "SELECT mid, uid FROM veyra_deleted_index";
+                cursor = database.queryFinalized(idxSql);
                 while (cursor.next()) {
                     int mid = cursor.intValue(0);
                     long uid = cursor.longValue(1);
                     if (VeyraProtection.isProtectedDialog(account, uid)) continue;
-                    try {
-                        telegramDb.executeFast(String.format(Locale.US, "INSERT OR REPLACE INTO veyra_message_deletions (mid, uid, isdel) VALUES (%d, %d, 1);", mid, uid)).stepThis().dispose();
-                    } catch (Throwable ignored) {}
+                    VeyraAntiDelete.addDeletedMessage(account, uid, mid);
                 }
                 cursor.dispose();
+                cursor = null;
 
-                // 2. Ensure all deleted_messages are restored into messages_v2 if missing
-                SQLiteCursor msgCursor = database.queryFinalized("SELECT mid, uid, date, data FROM veyra_deleted_messages WHERE data IS NOT NULL");
-                SQLitePreparedStatement insertState = null;
+                // 2. Restore kept deleted messages into messages_v2 (and messages_topics for forums) if missing
+                String msgSql = onlyDialogId != 0
+                        ? (onlyDialogId < 0
+                            ? String.format(Locale.US, "SELECT mid, uid, date, data FROM veyra_deleted_messages WHERE data IS NOT NULL AND (uid = %d OR uid = %d)", onlyDialogId, -onlyDialogId)
+                            : String.format(Locale.US, "SELECT mid, uid, date, data FROM veyra_deleted_messages WHERE data IS NOT NULL AND uid = %d", onlyDialogId))
+                        : "SELECT mid, uid, date, data FROM veyra_deleted_messages WHERE data IS NOT NULL";
+                msgCursor = database.queryFinalized(msgSql);
+                if (!msgCursor.next()) {
+                    return;
+                }
+                telegramDb.beginTransaction();
+                inTx = true;
+                insertState = telegramDb.executeFast(
+                        "INSERT OR IGNORE INTO messages_v2 (mid, uid, read_state, send_state, date, data, out, ttl, media, replydata, imp, mention, forwards, replies_data, thread_reply_id, is_channel, reply_to_message_id, custom_params, group_id, reply_to_story_id) "
+                                + "VALUES (?, ?, 0, 0, ?, ?, ?, 0, ?, NULL, 0, 0, 0, NULL, ?, ?, 0, NULL, ?, ?)");
                 try {
-                    while (msgCursor.next()) {
-                        int mid = msgCursor.intValue(0);
-                        long uid = msgCursor.longValue(1);
-                        int date = msgCursor.intValue(2);
-                        NativeByteBuffer data = msgCursor.byteBufferValue(3);
-                        if (data != null) {
-                            try {
-                                if (VeyraProtection.isProtectedDialog(account, uid)) {
-                                    continue;
-                                }
-                                if (insertState == null) {
-                                    insertState = telegramDb.executeFast("INSERT OR IGNORE INTO messages_v2 (mid, uid, read_state, send_state, date, data, out, ttl, media, replydata, imp, mention, forwards, replies_data, thread_reply_id, is_channel, reply_to_message_id, custom_params, group_id, reply_to_story_id) VALUES (?, ?, 0, 0, ?, ?, ?, 0, 0, NULL, 0, 0, 0, NULL, 0, ?, 0, NULL, NULL, 0)");
-                                }
-                                int outFlag = 0;
-                                long channelId = 0;
-                                boolean skipProtectedSender = false;
-                                try {
-                                    org.telegram.tgnet.TLRPC.Message parsed = org.telegram.tgnet.TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
-                                    if (parsed != null) {
-                                        if (VeyraProtection.isProtectedUser(account, org.telegram.messenger.MessageObject.getFromChatId(parsed))) {
-                                            skipProtectedSender = true;
-                                        }
-                                        outFlag = (org.telegram.messenger.MessageObject.isOut(parsed) || parsed.from_scheduled) ? 1 : 0;
-                                        channelId = org.telegram.messenger.MessageObject.getChannelId(parsed);
-                                    }
-                                } catch (Throwable ignored) {
-                                } finally {
-                                    data.position(0);
-                                }
-                                if (skipProtectedSender) {
-                                    continue;
-                                }
-                                insertState.requery();
-                                insertState.bindInteger(1, mid);
-                                insertState.bindLong(2, uid);
-                                insertState.bindInteger(3, date);
-                                insertState.bindByteBuffer(4, data);
-                                insertState.bindInteger(5, outFlag);
-                                insertState.bindLong(6, channelId);
-                                insertState.step();
-                            } catch (Throwable ignored) {
-                            } finally {
-                                data.reuse();
-                            }
+                    insertTopicState = telegramDb.executeFast(
+                            "INSERT OR IGNORE INTO messages_topics (mid, uid, topic_id, read_state, send_state, date, data, out, ttl, media, replydata, imp, mention, forwards, replies_data, thread_reply_id, is_channel, reply_to_message_id, custom_params, reply_to_story_id) "
+                                    + "VALUES (?, ?, ?, 0, 0, ?, ?, ?, 0, ?, NULL, 0, 0, 0, NULL, ?, ?, 0, NULL, ?)");
+                } catch (Throwable ignored) {
+                    insertTopicState = null;
+                }
+                do {
+                    int mid = msgCursor.intValue(0);
+                    long uid = msgCursor.longValue(1);
+                    int date = msgCursor.intValue(2);
+                    NativeByteBuffer data = msgCursor.byteBufferValue(3);
+                    if (data != null) {
+                        try {
+                            restoreRowToTelegramDb(account, onlyDialogId, mid, uid, date, data, insertState, insertTopicState);
+                        } catch (Throwable t) {
+                            FileLog.e(t);
+                        } finally {
+                            data.reuse();
                         }
                     }
+                } while (msgCursor.next());
+                telegramDb.commitTransaction();
+                inTx = false;
+            } catch (Throwable t) {
+                FileLog.e(t);
+                if (inTx) {
+                    try {
+                        telegramDb.executeFast("ROLLBACK").stepThis().dispose();
+                    } catch (Throwable ignored) {}
+                    try {
+                        telegramDb.commitTransaction();
+                    } catch (Throwable ignored) {}
+                }
+            } finally {
+                if (cursor != null) cursor.dispose();
+                if (msgCursor != null) msgCursor.dispose();
+                if (insertState != null) insertState.dispose();
+                if (insertTopicState != null) insertTopicState.dispose();
+            }
+        }
+    }
+
+    /**
+     * Self-heals a single kept deleted message back into Telegram's messages_v2 (and messages_topics)
+     * when opening it from Deleted & Edited Messages or Observation. Returns true if the message now exists in messages_v2.
+     */
+    public boolean restoreSingleDeletedMessageToStorage(int account, SQLiteDatabase telegramDb, long dialogId, int mid) {
+        if (telegramDb == null || mid <= 0 || VeyraProtection.isProtectedDialog(account, dialogId)) return false;
+        SQLiteCursor check = null;
+        try {
+            String checkSql = dialogId < 0
+                    ? String.format(Locale.US, "SELECT 1 FROM messages_v2 WHERE mid = %d AND (uid = %d OR uid = %d) LIMIT 1", mid, dialogId, -dialogId)
+                    : String.format(Locale.US, "SELECT 1 FROM messages_v2 WHERE mid = %d AND uid = %d LIMIT 1", mid, dialogId);
+            check = telegramDb.queryFinalized(checkSql);
+            if (check.next()) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (check != null) check.dispose();
+        }
+        synchronized (lock) {
+            if (database == null) return false;
+            SQLiteCursor c = null;
+            SQLitePreparedStatement insertState = null;
+            SQLitePreparedStatement insertTopicState = null;
+            try {
+                String querySql = dialogId < 0
+                        ? String.format(Locale.US, "SELECT uid, date, data FROM veyra_deleted_messages WHERE mid = %d AND (uid = %d OR uid = %d) AND data IS NOT NULL LIMIT 1", mid, dialogId, -dialogId)
+                        : String.format(Locale.US, "SELECT uid, date, data FROM veyra_deleted_messages WHERE mid = %d AND uid = %d AND data IS NOT NULL LIMIT 1", mid, dialogId);
+                c = database.queryFinalized(querySql);
+                if (!c.next()) {
+                    return false;
+                }
+                long uid = c.longValue(0);
+                int date = c.intValue(1);
+                NativeByteBuffer data = c.byteBufferValue(2);
+                if (data == null) {
+                    return false;
+                }
+                try {
+                    insertState = telegramDb.executeFast(
+                            "INSERT OR IGNORE INTO messages_v2 (mid, uid, read_state, send_state, date, data, out, ttl, media, replydata, imp, mention, forwards, replies_data, thread_reply_id, is_channel, reply_to_message_id, custom_params, group_id, reply_to_story_id) "
+                                    + "VALUES (?, ?, 0, 0, ?, ?, ?, 0, ?, NULL, 0, 0, 0, NULL, ?, ?, 0, NULL, ?, ?)");
+                    try {
+                        insertTopicState = telegramDb.executeFast(
+                                "INSERT OR IGNORE INTO messages_topics (mid, uid, topic_id, read_state, send_state, date, data, out, ttl, media, replydata, imp, mention, forwards, replies_data, thread_reply_id, is_channel, reply_to_message_id, custom_params, reply_to_story_id) "
+                                        + "VALUES (?, ?, ?, 0, 0, ?, ?, ?, 0, ?, NULL, 0, 0, 0, NULL, ?, ?, 0, NULL, ?)");
+                    } catch (Throwable ignored) {}
+                    return restoreRowToTelegramDb(account, dialogId, mid, dialogId != 0 ? dialogId : uid, date, data, insertState, insertTopicState);
                 } finally {
-                    if (insertState != null) {
-                        insertState.dispose();
-                    }
-                    msgCursor.dispose();
+                    data.reuse();
                 }
             } catch (Throwable t) {
                 FileLog.e(t);
+                return false;
+            } finally {
+                if (c != null) c.dispose();
+                if (insertState != null) insertState.dispose();
+                if (insertTopicState != null) insertTopicState.dispose();
             }
         }
+    }
+
+    private boolean restoreRowToTelegramDb(int account, long expectedDialogId, int mid, long uid, int date, NativeByteBuffer data,
+                                           SQLitePreparedStatement insertState, SQLitePreparedStatement insertTopicState) throws Exception {
+        long targetUid = uid;
+        int outFlag = 0;
+        long channelId = 0;
+        int threadReplyId = 0;
+        int mediaCol = 0;
+        boolean hasGroup = false;
+        long groupId = 0;
+        int replyStoryId = 0;
+        long topicId = 0;
+        try {
+            TLRPC.Message parsed = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+            if (parsed != null) {
+                long parsedDid = MessageObject.getDialogId(parsed);
+                if (parsedDid != 0) {
+                    if (expectedDialogId != 0 && parsedDid != expectedDialogId) {
+                        return false;
+                    }
+                    targetUid = parsedDid;
+                }
+                if (VeyraProtection.isProtectedDialog(account, targetUid)
+                        || VeyraProtection.isProtectedUser(account, MessageObject.getFromChatId(parsed))) {
+                    return false;
+                }
+                if (date == 0 && parsed.date > 0) {
+                    date = parsed.date;
+                }
+                outFlag = (MessageObject.isOut(parsed) || parsed.from_scheduled) ? 1 : 0;
+                channelId = MessageObject.getChannelId(parsed);
+                if ((parsed.flags & TLRPC.MESSAGE_FLAG_HAS_VIEWS) != 0) {
+                    mediaCol = parsed.views;
+                }
+                if (parsed.reply_to != null) {
+                    threadReplyId = parsed.reply_to.reply_to_top_id != 0 ? parsed.reply_to.reply_to_top_id : parsed.reply_to.reply_to_msg_id;
+                    replyStoryId = parsed.reply_to.story_id;
+                }
+                if ((parsed.flags & 131072) != 0) {
+                    hasGroup = true;
+                    groupId = parsed.grouped_id;
+                }
+                if (parsed.reply_to != null && parsed.reply_to.forum_topic) {
+                    topicId = parsed.reply_to.reply_to_top_id != 0 ? parsed.reply_to.reply_to_top_id : parsed.reply_to.reply_to_msg_id;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            data.position(0);
+        }
+        if (VeyraProtection.isProtectedDialog(account, targetUid)) {
+            return false;
+        }
+        insertState.requery();
+        insertState.bindInteger(1, mid);
+        insertState.bindLong(2, targetUid);
+        insertState.bindInteger(3, date);
+        insertState.bindByteBuffer(4, data);
+        insertState.bindInteger(5, outFlag);
+        insertState.bindInteger(6, mediaCol);
+        insertState.bindInteger(7, threadReplyId);
+        insertState.bindLong(8, channelId);
+        if (hasGroup) {
+            insertState.bindLong(9, groupId);
+        } else {
+            insertState.bindNull(9);
+        }
+        insertState.bindInteger(10, replyStoryId);
+        insertState.step();
+        if (topicId > 0 && insertTopicState != null) {
+            try {
+                data.position(0);
+                insertTopicState.requery();
+                insertTopicState.bindInteger(1, mid);
+                insertTopicState.bindLong(2, targetUid);
+                insertTopicState.bindLong(3, topicId);
+                insertTopicState.bindInteger(4, date);
+                insertTopicState.bindByteBuffer(5, data);
+                insertTopicState.bindInteger(6, outFlag);
+                insertTopicState.bindInteger(7, mediaCol);
+                insertTopicState.bindInteger(8, threadReplyId);
+                insertTopicState.bindLong(9, channelId);
+                insertTopicState.bindInteger(10, replyStoryId);
+                insertTopicState.step();
+            } catch (Throwable ignored) {}
+        }
+        VeyraAntiDelete.addDeletedMessage(account, targetUid, mid);
+        return true;
+    }
+
+    /**
+     * Merges kept deleted messages from veyra_deleted_messages into MessageObjects built for a server-loaded
+     * history page (MessagesController.processLoadedMessages), without mutating messagesRes.messages (avoiding
+     * races with putMessages and keeping server hole boundaries intact). Also ensures any merged messages exist
+     * in Telegram's messages_v2 on the storage queue.
+     */
+    public void mergeDeletedMessagesIntoObjects(int account, long dialogId, long threadMessageId, int loadType, int maxId, boolean isEnd,
+                                                ArrayList<TLRPC.Message> serverMessages, ArrayList<MessageObject> objects,
+                                                LongSparseArray<TLGen_User> usersDict, LongSparseArray<TLGen_Chat> chatsDict) {
+        if (objects == null || dialogId == 0 || VeyraProtection.isProtectedDialog(account, dialogId)) return;
+        int minRange;
+        int maxRange;
+        if (serverMessages == null || serverMessages.isEmpty()) {
+            if (loadType == 0) {
+                minRange = 1;
+                maxRange = maxId > 0 ? (maxId - 1) : Integer.MAX_VALUE;
+            } else if (loadType == 1) {
+                minRange = maxId > 0 ? (maxId + 1) : 1;
+                maxRange = Integer.MAX_VALUE;
+            } else if (loadType == 2 || loadType == 3 || loadType == 4) {
+                minRange = 1;
+                maxRange = Integer.MAX_VALUE;
+            } else {
+                return;
+            }
+            if (minRange > maxRange) return;
+        } else {
+            int hi = Integer.MIN_VALUE;
+            int lo = Integer.MAX_VALUE;
+            for (int i = 0; i < serverMessages.size(); i++) {
+                int id = serverMessages.get(i).id;
+                if (id > 0) {
+                    if (id > hi) hi = id;
+                    if (id < lo) lo = id;
+                }
+            }
+            if (hi == Integer.MIN_VALUE) return;
+            if (loadType == 0) { // LOAD_BACKWARD
+                minRange = isEnd ? 1 : lo;
+                maxRange = maxId > 0 ? (maxId - 1) : Integer.MAX_VALUE;
+            } else if (loadType == 1) { // LOAD_FORWARD
+                minRange = maxId > 0 ? (maxId + 1) : lo;
+                maxRange = isEnd ? Integer.MAX_VALUE : hi;
+            } else if (loadType == 3) { // LOAD_AROUND_MESSAGE
+                minRange = isEnd ? 1 : (maxId > 0 ? Math.min(lo, maxId) : lo);
+                maxRange = maxId > 0 ? Math.max(hi, maxId) : Integer.MAX_VALUE;
+            } else { // LOAD_FROM_UNREAD / LOAD_AROUND_DATE
+                minRange = isEnd ? 1 : lo;
+                maxRange = (maxId == 0 && loadType != 4) ? Integer.MAX_VALUE : hi;
+            }
+            if (minRange > maxRange) return;
+        }
+
+        java.util.HashSet<Integer> existing = new java.util.HashSet<>(Math.max(16, objects.size() * 2));
+        for (int i = 0; i < objects.size(); i++) {
+            existing.add(objects.get(i).getId());
+        }
+
+        ArrayList<TLRPC.Message> added = null;
+        synchronized (lock) {
+            if (database == null) return;
+            SQLiteCursor c = null;
+            try {
+                String sql = dialogId < 0
+                        ? String.format(Locale.US,
+                        "SELECT mid, data FROM veyra_deleted_messages WHERE (uid = %d OR uid = %d) AND mid >= %d AND mid <= %d AND data IS NOT NULL ORDER BY mid DESC LIMIT 200",
+                        dialogId, -dialogId, minRange, maxRange)
+                        : String.format(Locale.US,
+                        "SELECT mid, data FROM veyra_deleted_messages WHERE uid = %d AND mid >= %d AND mid <= %d AND data IS NOT NULL ORDER BY mid DESC LIMIT 200",
+                        dialogId, minRange, maxRange);
+                c = database.queryFinalized(sql);
+                while (c.next()) {
+                    int mid = c.intValue(0);
+                    if (mid <= 0 || existing.contains(mid)) continue;
+                    NativeByteBuffer data = c.byteBufferValue(1);
+                    if (data == null) continue;
+                    try {
+                        TLRPC.Message parsed = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                        if (parsed == null) continue;
+                        long parsedDid = MessageObject.getDialogId(parsed);
+                        if (parsedDid != 0 && parsedDid != dialogId) continue;
+                        if (VeyraProtection.isProtectedUser(account, MessageObject.getFromChatId(parsed))) continue;
+                        if (threadMessageId != 0) {
+                            long msgTopic = parsed.reply_to != null && parsed.reply_to.forum_topic
+                                    ? (parsed.reply_to.reply_to_top_id != 0 ? parsed.reply_to.reply_to_top_id : parsed.reply_to.reply_to_msg_id)
+                                    : (parsed.reply_to != null ? parsed.reply_to.reply_to_top_id : 0);
+                            if (msgTopic != threadMessageId && parsed.id != threadMessageId) {
+                                continue;
+                            }
+                        }
+                        parsed.dialog_id = dialogId;
+                        parsed.isDeleted = true;
+                        if (added == null) added = new ArrayList<>();
+                        added.add(parsed);
+                        existing.add(mid);
+                        VeyraAntiDelete.addDeletedMessage(account, dialogId, mid);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        data.reuse();
+                    }
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            } finally {
+                if (c != null) c.dispose();
+            }
+        }
+        if (added != null && !added.isEmpty()) {
+            for (int i = 0; i < added.size(); i++) {
+                MessageObject obj = new MessageObject(account, added.get(i), usersDict, chatsDict, true, false, false);
+                objects.add(obj);
+            }
+            Collections.sort(objects, (a, b) -> {
+                int idA = a.getId();
+                int idB = b.getId();
+                if (idA < 0 && idB >= 0) return -1;
+                if (idB < 0 && idA >= 0) return 1;
+                if (idA < 0 && idB < 0) return Integer.compare(idA, idB);
+                return Integer.compare(idB, idA);
+            });
+            MessagesStorage storage = MessagesStorage.getInstance(account);
+            if (storage != null) {
+                storage.getStorageQueue().postRunnable(() -> {
+                    SQLiteDatabase db = storage.getDatabase();
+                    if (db != null) {
+                        restoreDialogDeletedMessagesToStorage(account, db, dialogId);
+                    }
+                });
+            }
+        }
+    }
+
+    /** Loads all serialized deleted message payloads for one dialog (mid -> raw TL bytes). */
+    public java.util.HashMap<Integer, byte[]> loadDeletedMessageBlobs(long dialogId) {
+        java.util.HashMap<Integer, byte[]> out = new java.util.HashMap<>();
+        if (dialogId == 0 || VeyraProtection.isProtectedDialog(currentAccount, dialogId)) return out;
+        synchronized (lock) {
+            if (database == null) return out;
+            SQLiteCursor c = null;
+            try {
+                String sql = dialogId < 0
+                        ? String.format(Locale.US, "SELECT mid, uid, data FROM veyra_deleted_messages WHERE (uid = %d OR uid = %d) AND data IS NOT NULL", dialogId, -dialogId)
+                        : String.format(Locale.US, "SELECT mid, uid, data FROM veyra_deleted_messages WHERE uid = %d AND data IS NOT NULL", dialogId);
+                c = database.queryFinalized(sql);
+                while (c.next()) {
+                    int mid = c.intValue(0);
+                    long rowUid = c.longValue(1);
+                    NativeByteBuffer data = c.byteBufferValue(2);
+                    if (data != null) {
+                        try {
+                            if (data.limit() > 0) {
+                                byte[] bytes = new byte[data.limit()];
+                                data.readBytes(bytes, false);
+                                if (rowUid == dialogId || !out.containsKey(mid)) {
+                                    out.put(mid, bytes);
+                                }
+                            }
+                        } finally {
+                            data.reuse();
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            } finally {
+                if (c != null) c.dispose();
+            }
+        }
+        return out;
     }
 
     private static boolean isAppOwnedMediaFile(File file) {

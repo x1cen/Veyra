@@ -10340,6 +10340,10 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             }
         }
+        if (!isCache && mode == ChatActivity.MODE_DEFAULT) {
+            // Veyra: merge kept deleted messages into server-loaded history pages (e.g. first render after Reset Chats)
+            org.veyra.client.VeyraDatabase.getInstance(currentAccount).mergeDeletedMessagesIntoObjects(currentAccount, dialogId, threadMessageId, load_type, max_id, isEnd, messagesRes.messages, objects, usersDict, chatsDict);
+        }
         getFileLoader().checkMediaExistance(objects);
         if (MessageObject.canCreateStripedThubms()) {
             for (int i = 0; i < objects.size(); i++) {
@@ -11294,8 +11298,9 @@ public class MessagesController extends BaseController implements NotificationCe
                 for (int a = 0; a < allDialogs.size(); a++) {
                     TLGen_Dialog oldDialog = allDialogs.get(a);
                     if (!DialogObject.isEncryptedDialog(oldDialog.id)) {
-                        if (DialogObject.isUserDialog(oldDialog.id)
+                        if ((DialogObject.isUserDialog(oldDialog.id)
                                 && org.veyra.client.VeyraAntiDelete.isChatDeleted(currentAccount, oldDialog.id, null)
+                                || org.veyra.client.VeyraRemovedChats.isKept(currentAccount, oldDialog.id)) // Veyra: keep removed chats across Reset Chats
                                 && new_dialogs_dict.get(oldDialog.id) == null) {
                             if (preservedPeerDialogs == null) {
                                 preservedPeerDialogs = new ArrayList<>();
