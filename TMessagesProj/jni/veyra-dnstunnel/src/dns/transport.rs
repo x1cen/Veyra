@@ -108,6 +108,10 @@ impl DnsTransport {
         let next = self.rebind_tx.borrow().wrapping_add(1);
         let _ = self.rebind_tx.send(next);
     }
+
+    pub fn subscribe_rebind(&self) -> watch::Receiver<u64> {
+        self.rebind_tx.subscribe()
+    }
 }
 
 async fn resolve_all(entries: &[(String, bool)]) -> Result<Vec<SocketAddr>, String> {

@@ -289,6 +289,19 @@ public final class VeyraDnsTunnelManager {
                     return;
                 }
 
+                // Seed the network fingerprint baseline if onNetworkChanged hasn't fired yet, so
+                // the very first VPN (tun0) or interface handover after manual start triggers rebind.
+                int initialNetType = ApplicationLoader.getCurrentNetworkType();
+                boolean initialOnline = ApplicationLoader.isNetworkOnline();
+                String initialFp = initialOnline ? computeNetworkFingerprint(initialNetType) : "offline";
+                synchronized (VeyraDnsTunnelManager.this) {
+                    if (lastNetworkFingerprint.isEmpty()) {
+                        lastOnline = initialOnline;
+                        lastNetworkType = initialNetType;
+                        lastNetworkFingerprint = initialFp;
+                    }
+                }
+
                 ForegroundDetector fd = ForegroundDetector.getInstance();
                 if (fd != null) {
                     VeyraDnsBridge.setBackground(fd.isBackground());

@@ -8,6 +8,7 @@ use crate::turbotunnel::noise::client_handshake;
 use crate::turbotunnel::noizdns::{spawn_cover_traffic, NoizDnsCodec};
 use crate::turbotunnel::smux::{SmuxConfig, SmuxSession};
 use crate::turbotunnel::vaydns::VayDnsCodec;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -187,11 +188,12 @@ impl TunnelEngine {
                     }
                 });
 
-                let (kcp_tx, kcp_rx) = spawn_dns_packet_loop(
+                let (kcp_tx, kcp_rx, kcp_rx_packets) = spawn_dns_packet_loop(
                     maint_transport.clone(),
                     codec,
                     &maint_cfg,
                     maint_bg.clone(),
+                    maint_transport.subscribe_rebind(),
                     sess_stop_rx.clone(),
                 );
                 let conv: u32 = rand::random::<u32>() | 1;
@@ -238,12 +240,43 @@ impl TunnelEngine {
                         maint_metrics.set_state(TunnelState::Connected);
                         maint_notify.notify_waiters();
 
-                        // Monitor session health until closed or shutdown
+                        let mut monitor_rebind_rx = maint_transport.subscribe_rebind();
+                        let mut rebind_verify: Option<(Instant, u64)> = None;
+                        let mut monitor_tick = tokio::time::interval(Duration::from_millis(200));
+                        monitor_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+                        // Monitor session health until closed, post-rebind liveness fails, or shutdown
                         loop {
                             if *maint_shutdown.borrow() || smux.is_closed() {
                                 break;
                             }
-                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            tokio::select! {
+                                _ = maint_shutdown.changed() => {
+                                    if *maint_shutdown.borrow() {
+                                        break;
+                                    }
+                                }
+                                Ok(()) = monitor_rebind_rx.changed() => {
+                                    // Probe KCP round-trip on the rebound socket so a broken
+                                    // VPN/interface handover reconnects within ~8s instead of
+                                    // waiting up to 60s for KCP stall timeout.
+                                    smux.send_keepalive();
+                                    let baseline = kcp_rx_packets.load(Ordering::Relaxed);
+                                    rebind_verify = Some((Instant::now() + Duration::from_secs(8), baseline));
+                                }
+                                _ = monitor_tick.tick() => {
+                                    if let Some((deadline, baseline)) = rebind_verify {
+                                        if kcp_rx_packets.load(Ordering::Relaxed) > baseline {
+                                            rebind_verify = None;
+                                        } else if Instant::now() >= deadline {
+                                            log::warn!(
+                                                "TurboTunnel post-rebind liveness timed out (conv={conv:#x}); forcing fresh reconnect"
+                                            );
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if !*maint_shutdown.borrow() {
                             log::warn!("TurboTunnel session (conv={conv:#x}) closed, reconnecting with fresh client_id");
@@ -268,13 +301,18 @@ impl TunnelEngine {
                 if *maint_shutdown.borrow() {
                     break;
                 }
+                let mut retry_rebind_rx = maint_transport.subscribe_rebind();
                 tokio::select! {
                     _ = maint_shutdown.changed() => {
                         if *maint_shutdown.borrow() { break; }
                     }
-                    _ = tokio::time::sleep(retry_delay) => {}
+                    Ok(()) = retry_rebind_rx.changed() => {
+                        retry_delay = Duration::from_millis(250);
+                    }
+                    _ = tokio::time::sleep(retry_delay) => {
+                        retry_delay = (retry_delay * 2).min(Duration::from_secs(4));
+                    }
                 }
-                retry_delay = (retry_delay * 2).min(Duration::from_secs(4));
             }
             *maint_session.write().await = None;
             maint_metrics.set_state(TunnelState::Stopped);
@@ -419,13 +457,19 @@ impl TunnelEngine {
                 if *maint_shutdown.borrow() {
                     break;
                 }
+                let mut retry_rebind_rx = maint_rebind.clone();
+                retry_rebind_rx.borrow_and_update();
                 tokio::select! {
                     _ = maint_shutdown.changed() => {
                         if *maint_shutdown.borrow() { break; }
                     }
-                    _ = tokio::time::sleep(retry_delay) => {}
+                    Ok(()) = retry_rebind_rx.changed() => {
+                        retry_delay = Duration::from_millis(400);
+                    }
+                    _ = tokio::time::sleep(retry_delay) => {
+                        retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
+                    }
                 }
-                retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
             }
             *maint_session.write().await = None;
             maint_metrics.set_state(TunnelState::Stopped);

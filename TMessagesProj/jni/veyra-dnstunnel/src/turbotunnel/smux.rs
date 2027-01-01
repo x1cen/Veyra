@@ -516,6 +516,18 @@ impl SmuxSession {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// Queues an immediate smux `CMD_NOP` keepalive frame to trigger a KCP round-trip probe
+    /// after a network/VPN switch without blocking the caller.
+    pub fn send_keepalive(&self) {
+        if !self.is_closed() {
+            let _ = self.ctrl_tx.try_send(Frame {
+                cmd: CMD_NOP,
+                sid: 0,
+                data: Vec::new(),
+            });
+        }
+    }
+
     pub async fn open_stream(&self) -> Result<SmuxStream, String> {
         if self.is_closed() {
             return Err("smux session closed".to_string());

@@ -5,6 +5,7 @@ use crate::dns::wire::{
     RR_TXT,
 };
 use rand::RngCore;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -190,15 +191,19 @@ fn apply_jitter(base: Duration, enabled: bool) -> Duration {
 }
 
 /// Spawns the adaptive DNS polling send/recv loops connecting KCP packet channels to `DnsTransport`.
+/// Returns `(kcp_out_tx, kcp_in_rx, kcp_rx_packets)` where `kcp_rx_packets` increments on each
+/// DNS response carrying at least one valid decoded KCP packet.
 pub fn spawn_dns_packet_loop(
     transport: Arc<DnsTransport>,
     codec: Arc<dyn DnsPacketCodec>,
     config: &TunnelConfig,
     mut background_rx: watch::Receiver<bool>,
+    mut rebind_rx: watch::Receiver<u64>,
     shutdown: watch::Receiver<bool>,
-) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
+) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>, Arc<AtomicU64>) {
     let (kcp_out_tx, mut kcp_out_rx) = mpsc::channel::<Vec<u8>>(1024);
     let (kcp_in_tx, kcp_in_rx) = mpsc::channel::<Vec<u8>>(512);
+    let kcp_rx_packets = Arc::new(AtomicU64::new(0));
 
     let poll_limit = config.poll_limit.clamp(1, 32);
     let (poll_tx, mut poll_rx) = mpsc::channel::<()>(poll_limit);
@@ -206,6 +211,7 @@ pub fn spawn_dns_packet_loop(
     // Recv loop: transport -> decode -> kcp_in_tx + immediate poll trigger
     let transport_r = transport.clone();
     let codec_r = codec.clone();
+    let kcp_rx_packets_r = kcp_rx_packets.clone();
     let mut shutdown_r = shutdown.clone();
     tokio::spawn(async move {
         loop {
@@ -230,6 +236,7 @@ pub fn spawn_dns_packet_loop(
                 }
             }
             if got_any {
+                kcp_rx_packets_r.fetch_add(1, Ordering::Relaxed);
                 // Match upstream dnstt-client: queue up to 2 polls when data arrives so
                 // downstream concurrency ramps to poll_limit and survives single drops.
                 let _ = poll_tx.try_send(());
@@ -273,6 +280,12 @@ pub fn spawn_dns_packet_loop(
                         _ = shutdown_s.changed() => {
                             if *shutdown_s.borrow() { break; }
                             continue;
+                        }
+                        Ok(()) = rebind_rx.changed() => {
+                            // Network/VPN socket rebound: wake immediately and poll on the fresh socket.
+                            poll_delay = init_delay;
+                            burst_remaining = 3;
+                            Vec::new()
                         }
                         Ok(()) = background_rx.changed() => {
                             // Immediately wake up and poll when returning from background to foreground.
@@ -356,7 +369,7 @@ pub fn spawn_dns_packet_loop(
         }
     });
 
-    (kcp_out_tx, kcp_in_rx)
+    (kcp_out_tx, kcp_in_rx, kcp_rx_packets)
 }
 
 #[cfg(test)]
