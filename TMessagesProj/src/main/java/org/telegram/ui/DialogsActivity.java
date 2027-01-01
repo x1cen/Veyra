@@ -506,13 +506,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private DownloadProgressIcon downloadProgressIcon;
     private boolean downloadsItemVisible;
     public ActionBarMenuItem searchItem;
+    private ActionBarMenuItem optionsItem;
     // Veyra: refresh unread alert indicator dot on the 3-dot overflow icon
     private final org.veyra.client.VeyraPrivacyRadar.Listener veyraAlertListener = account -> {
         if (account == currentAccount) {
-            org.veyra.client.VeyraPrivacyRadar.updateOptionsMenuItem(optionsItem, currentAccount);
+            org.veyra.client.VeyraPrivacyRadar.updateOptionsMenuItem(this.optionsItem, currentAccount);
         }
     };
-    private ActionBarMenuItem optionsItem;
     private ActionBarMenuItem speedItem;
     public static boolean switchingTheme;
     private ActionBarMenuItem doneItem;
