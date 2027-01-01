@@ -80,6 +80,9 @@ public class VeyraChannelObservationActivity extends BaseFragment {
     private static final int VIEW_LABEL = 3;
     private static final int VIEW_BUBBLE = 4;
     private static final int VIEW_EMPTY = 5;
+    private static final int VIEW_TOP_BAR = 6;
+    private static final int VIEW_HEADER = 7;
+    private static final int VIEW_EDIT_PREVIEW = 8;
 
     private static final int[] RANGE_IDS = {VeyraPeriodSheet.ALL, VeyraPeriodSheet.TODAY, 7, 30, 90, 365, VeyraPeriodSheet.CUSTOM};
     private static final String[] RANGE_TITLES = {"All Time", "Today", "7 Days", "30 Days", "90 Days", "1 Year", "Custom…"};
@@ -92,6 +95,22 @@ public class VeyraChannelObservationActivity extends BaseFragment {
     private static final int C_TEAL = VeyraActionLogActivity.COLOR_TEAL;
 
     private static final class DeletedLink {
+    }
+
+    private static final class ChatTopBarRow {
+        final int[] ids;
+        final String[] titles;
+        final int selected;
+        final String archiveLabel;
+        final Runnable onOpenArchive;
+
+        ChatTopBarRow(int[] ids, String[] titles, int selected, String archiveLabel, Runnable onOpenArchive) {
+            this.ids = ids;
+            this.titles = titles;
+            this.selected = selected;
+            this.archiveLabel = archiveLabel;
+            this.onOpenArchive = onOpenArchive;
+        }
     }
 
     private static final class FilterChips {
@@ -119,6 +138,39 @@ public class VeyraChannelObservationActivity extends BaseFragment {
 
         ChatDayRow(String title) {
             this.title = title;
+        }
+    }
+
+    private static final class ChatHeaderRow {
+        final int accentColor;
+        final String badge;
+        final String meta;
+        final String actionLabel;
+        final boolean firstAfterDay;
+        final Runnable onHeaderClick;
+        final Runnable onActionClick;
+
+        ChatHeaderRow(int accentColor, String badge, String meta, String actionLabel,
+                      boolean firstAfterDay, Runnable onHeaderClick, Runnable onActionClick) {
+            this.accentColor = accentColor;
+            this.badge = badge;
+            this.meta = meta;
+            this.actionLabel = actionLabel;
+            this.firstAfterDay = firstAfterDay;
+            this.onHeaderClick = onHeaderClick;
+            this.onActionClick = onActionClick;
+        }
+    }
+
+    private static final class ChatEditPreviewRow {
+        final String beforeText;
+        final String hintLabel;
+        final Runnable onToggle;
+
+        ChatEditPreviewRow(String beforeText, String hintLabel, Runnable onToggle) {
+            this.beforeText = beforeText;
+            this.hintLabel = hintLabel;
+            this.onToggle = onToggle;
         }
     }
 
@@ -211,6 +263,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
     private ArrayList<ChannelMsgEvent> channelEvents = new ArrayList<>();
     private HashMap<Integer, byte[]> allChannelBlobs = new HashMap<>();
     private final HashMap<String, MessageObject> chatBubbleCache = new HashMap<>();
+    private final HashSet<Integer> expandedEdits = new HashSet<>();
     private int nextChatDisplayId = Integer.MAX_VALUE - 20;
     private boolean hasMessages;
 
@@ -354,7 +407,7 @@ public class VeyraChannelObservationActivity extends BaseFragment {
 
             @Override
             protected void dispatchDraw(Canvas canvas) {
-                VeyraChatHistoryHelper.drawChatWallpaper(canvas, this);
+                VeyraChatHistoryHelper.drawChatWallpaper(canvas, this, true);
                 super.dispatchDraw(canvas);
             }
         };
@@ -766,7 +819,8 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                     VeyraChannelStats.Post p = r.posts.get(i);
                     if (p.preview == null || !p.preview.toLowerCase().contains(query)) continue;
                     long day = VeyraActionLogActivity.dayKey(p.date);
-                    if (day != lastDay) {
+                    boolean firstAfterDay = day != lastDay;
+                    if (firstAfterDay) {
                         messageRows.add(new ChatDayRow(VeyraActionLogActivity.dayTitle(p.date)));
                         lastDay = day;
                     }
@@ -774,12 +828,15 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                     StringBuilder meta = new StringBuilder(VeyraActionLogActivity.time(p.date));
                     if (p.views > 0) meta.append(" \u00B7 ").append(compact(p.views)).append(" views");
                     byte[] blob = allChannelBlobs.get(p.mid);
-                    messageRows.add(new ChatLabelRow(
+                    Runnable openAction = hasEd ? () -> openHistoryById(p.mid, blob, p.preview, p.date) : () -> openPost(p);
+                    messageRows.add(new ChatHeaderRow(
                             hasEd ? VeyraChatHistoryHelper.COLOR_EDITED : VeyraChatHistoryHelper.COLOR_INFO,
                             hasEd ? "Edited post" : "Post",
                             meta.toString(),
-                            false,
-                            hasEd ? () -> openHistoryById(p.mid, blob, p.preview, p.date) : () -> openPost(p)));
+                            hasEd ? "History \u203A" : "In Channel \u203A",
+                            firstAfterDay,
+                            openAction,
+                            openAction));
                     messageRows.add(new ChatBubbleRow(p.mid, p.date, false, hasEd, false,
                             blob, p.preview, null, "ch_s_" + p.mid));
                     shownMids.add(p.mid);
@@ -793,11 +850,12 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                         || (ev.prevText != null && ev.prevText.toLowerCase().contains(query));
                 if (!match) continue;
                 long day = VeyraActionLogActivity.dayKey(ev.eventTime);
-                if (day != lastDay) {
+                boolean firstAfterDay = day != lastDay;
+                if (firstAfterDay) {
                     messageRows.add(new ChatDayRow(VeyraActionLogActivity.dayTitle(ev.eventTime)));
                     lastDay = day;
                 }
-                appendChannelEventRows(ev);
+                appendChannelEventRows(ev, firstAfterDay);
                 found++;
             }
             if (found == 0) {
@@ -809,14 +867,28 @@ public class VeyraChannelObservationActivity extends BaseFragment {
             for (int i = 0; i < channelEvents.size(); i++) {
                 if (channelEvents.get(i).isEdited) edCount++; else delCount++;
             }
-            if (antiDelete()) {
-                messageRows.add(new DeletedLink());
-            }
-            if ((delCount > 0 && edCount > 0) || msgSubFilter != MSG_FILTER_ALL) {
-                messageRows.add(new FilterChips(
-                        new int[]{MSG_FILTER_ALL, MSG_FILTER_DELETED, MSG_FILTER_EDITED},
-                        new String[]{"All \u00B7 " + (delCount + edCount), "Deleted \u00B7 " + delCount, "Edited \u00B7 " + edCount},
-                        msgSubFilter));
+            int total = delCount + edCount;
+            if (total > 0 || msgSubFilter != MSG_FILTER_ALL || antiDelete()) {
+                ArrayList<Integer> ids = new ArrayList<>();
+                ArrayList<String> titles = new ArrayList<>();
+                ids.add(MSG_FILTER_ALL);
+                titles.add("All \u00B7 " + total);
+                if (delCount > 0 || msgSubFilter == MSG_FILTER_DELETED) {
+                    ids.add(MSG_FILTER_DELETED);
+                    titles.add("Deleted \u00B7 " + delCount);
+                }
+                if (edCount > 0 || msgSubFilter == MSG_FILTER_EDITED) {
+                    ids.add(MSG_FILTER_EDITED);
+                    titles.add("Edited \u00B7 " + edCount);
+                }
+                int[] idArr = new int[ids.size()];
+                for (int k = 0; k < ids.size(); k++) idArr[k] = ids.get(k);
+                messageRows.add(new ChatTopBarRow(
+                        idArr,
+                        titles.toArray(new String[0]),
+                        msgSubFilter,
+                        antiDelete() ? "Archive \u203A" : null,
+                        antiDelete() ? this::openDeleted : null));
             }
             long lastDay = -1;
             int shown = 0;
@@ -825,11 +897,12 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                 if (msgSubFilter == MSG_FILTER_DELETED && ev.isEdited) continue;
                 if (msgSubFilter == MSG_FILTER_EDITED && !ev.isEdited) continue;
                 long day = VeyraActionLogActivity.dayKey(ev.eventTime);
-                if (day != lastDay) {
+                boolean firstAfterDay = day != lastDay;
+                if (firstAfterDay) {
                     messageRows.add(new ChatDayRow(VeyraActionLogActivity.dayTitle(ev.eventTime)));
                     lastDay = day;
                 }
-                appendChannelEventRows(ev);
+                appendChannelEventRows(ev, firstAfterDay);
                 shown++;
             }
             if (shown == 0) {
@@ -844,30 +917,51 @@ public class VeyraChannelObservationActivity extends BaseFragment {
         }
     }
 
-    private void appendChannelEventRows(ChannelMsgEvent ev) {
+    private void appendChannelEventRows(ChannelMsgEvent ev, boolean firstAfterDay) {
         StringBuilder meta = new StringBuilder(VeyraActionLogActivity.time(ev.eventTime));
         if (ev.views > 0) {
             meta.append(" \u00B7 ").append(compact(ev.views)).append(" views");
         }
         if (!ev.isEdited) {
-            messageRows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_DELETED, "Deleted post", meta.toString(), false,
-                    () -> openPostById(ev.mid, true)));
+            Runnable openPost = () -> openPostById(ev.mid, true);
+            messageRows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_DELETED, "Deleted post",
+                    meta.toString(), "In Channel \u203A", firstAfterDay, openPost, openPost));
             messageRows.add(new ChatBubbleRow(ev.mid, ev.date, true, false, false,
                     ev.blob, ev.text, null, "ch_del_" + ev.mid));
         } else {
-            String badge = ev.editVersions > 1 ? "Edited (" + ev.editVersions + " versions)" : "Edited post";
+            String badge = ev.editVersions > 1 ? "Edited \u00B7 " + ev.editVersions + "x" : "Edited post";
             if (ev.isDeleted) meta.append(" \u00B7 later deleted");
             byte[] refBlob = ev.blob != null ? ev.blob : ev.prevBlob;
-            messageRows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_EDITED, badge, meta.toString(), false,
-                    () -> openHistoryById(ev.mid, refBlob, !TextUtils.isEmpty(ev.text) ? ev.text : ev.prevText, ev.date)));
-            messageRows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_BEFORE, "Before edit",
-                    ev.prevDate > 0 ? VeyraActionLogActivity.time(ev.prevDate) : null, true, null));
-            messageRows.add(new ChatBubbleRow(ev.mid, ev.prevDate > 0 ? ev.prevDate : ev.date, false, true, true,
-                    ev.prevBlob, ev.prevText, null, "ch_ed_b_" + ev.mid));
-            if (ev.blob != null || !TextUtils.isEmpty(ev.text)) {
-                messageRows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_AFTER, "After edit", null, true, null));
+            final boolean hasAfter = ev.blob != null || !TextUtils.isEmpty(ev.text);
+            final boolean expanded = expandedEdits.contains(ev.mid);
+            Runnable toggleExpand = () -> {
+                if (expandedEdits.contains(ev.mid)) {
+                    expandedEdits.remove(ev.mid);
+                } else {
+                    expandedEdits.add(ev.mid);
+                }
+                buildMessagesList();
+            };
+            Runnable openHistory = () -> openHistoryById(ev.mid, refBlob, !TextUtils.isEmpty(ev.text) ? ev.text : ev.prevText, ev.date);
+            messageRows.add(new ChatHeaderRow(VeyraChatHistoryHelper.COLOR_EDITED, badge, meta.toString(),
+                    hasAfter ? (expanded ? "Hide \u25B4" : "Original \u25BE") : "History \u203A",
+                    firstAfterDay, openHistory, hasAfter ? toggleExpand : openHistory));
+            if (expanded || !hasAfter) {
+                messageRows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_BEFORE, "Before edit",
+                        ev.prevDate > 0 ? VeyraActionLogActivity.time(ev.prevDate) : null, true, null));
+                messageRows.add(new ChatBubbleRow(ev.mid, ev.prevDate > 0 ? ev.prevDate : ev.date, false, true, true,
+                        ev.prevBlob, ev.prevText, null, "ch_ed_b_" + ev.mid));
+                if (hasAfter) {
+                    messageRows.add(new ChatLabelRow(VeyraChatHistoryHelper.COLOR_AFTER, "After edit", null, true, null));
+                    messageRows.add(new ChatBubbleRow(ev.mid, ev.date, ev.isDeleted, true, false,
+                            ev.blob, ev.text, ev.prevText, "ch_ed_a_" + ev.mid));
+                }
+            } else {
                 messageRows.add(new ChatBubbleRow(ev.mid, ev.date, ev.isDeleted, true, false,
                         ev.blob, ev.text, ev.prevText, "ch_ed_a_" + ev.mid));
+                messageRows.add(new ChatEditPreviewRow(ev.prevText,
+                        ev.editVersions > 1 ? "Compare (" + ev.editVersions + ") \u25BE" : "Show bubble \u25BE",
+                        toggleExpand));
             }
         }
     }
@@ -889,7 +983,10 @@ public class VeyraChannelObservationActivity extends BaseFragment {
             Object o = messageRows.get(position);
             if (o instanceof DeletedLink) return VIEW_LINK;
             if (o instanceof FilterChips) return VIEW_FILTERS;
+            if (o instanceof ChatTopBarRow) return VIEW_TOP_BAR;
             if (o instanceof ChatDayRow) return VIEW_DAY;
+            if (o instanceof ChatHeaderRow) return VIEW_HEADER;
+            if (o instanceof ChatEditPreviewRow) return VIEW_EDIT_PREVIEW;
             if (o instanceof ChatLabelRow) return VIEW_LABEL;
             if (o instanceof EmptyRow) return VIEW_EMPTY;
             return VIEW_BUBBLE;
@@ -914,10 +1011,16 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                 row.setPadding(0, AndroidUtilities.dp(8), 0, AndroidUtilities.dp(6));
                 row.setBackgroundColor(Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhite), 0.90f));
                 view = row;
+            } else if (viewType == VIEW_TOP_BAR) {
+                view = new VeyraChatHistoryHelper.MessagesTopBarCell(context);
             } else if (viewType == VIEW_DAY) {
                 ChatActionCell actionCell = new ChatActionCell(context);
                 actionCell.setDelegate(new ChatActionCell.ChatActionCellDelegate() {});
                 view = actionCell;
+            } else if (viewType == VIEW_HEADER) {
+                view = new VeyraChatHistoryHelper.EventHeaderCell(context);
+            } else if (viewType == VIEW_EDIT_PREVIEW) {
+                view = new VeyraChatHistoryHelper.EditPreviewCell(context);
             } else if (viewType == VIEW_LABEL) {
                 view = new VeyraChatHistoryHelper.EventLabelCell(context);
             } else if (viewType == VIEW_EMPTY) {
@@ -958,8 +1061,25 @@ public class VeyraChannelObservationActivity extends BaseFragment {
                         buildMessagesList();
                     }
                 });
+            } else if (type == VIEW_TOP_BAR) {
+                ChatTopBarRow tb = (ChatTopBarRow) o;
+                ((VeyraChatHistoryHelper.MessagesTopBarCell) holder.itemView).set(
+                        tb.ids, tb.titles, tb.selected, id -> {
+                            if (msgSubFilter != id) {
+                                msgSubFilter = id;
+                                buildMessagesList();
+                            }
+                        }, tb.archiveLabel, tb.onOpenArchive);
             } else if (type == VIEW_DAY) {
                 ((ChatActionCell) holder.itemView).setCustomText(((ChatDayRow) o).title);
+            } else if (type == VIEW_HEADER) {
+                ChatHeaderRow hr = (ChatHeaderRow) o;
+                ((VeyraChatHistoryHelper.EventHeaderCell) holder.itemView).set(
+                        hr.accentColor, hr.badge, hr.meta, hr.actionLabel, hr.firstAfterDay,
+                        hr.onHeaderClick, hr.onActionClick);
+            } else if (type == VIEW_EDIT_PREVIEW) {
+                ChatEditPreviewRow pr = (ChatEditPreviewRow) o;
+                ((VeyraChatHistoryHelper.EditPreviewCell) holder.itemView).set(pr.beforeText, pr.hintLabel, pr.onToggle);
             } else if (type == VIEW_LABEL) {
                 ChatLabelRow lr = (ChatLabelRow) o;
                 ((VeyraChatHistoryHelper.EventLabelCell) holder.itemView).set(lr.dotColor, lr.badge, lr.meta, lr.compact, lr.onClick);

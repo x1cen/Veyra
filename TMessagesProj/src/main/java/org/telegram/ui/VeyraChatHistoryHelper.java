@@ -8,6 +8,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.SpannableStringBuilder;
@@ -22,6 +23,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -393,6 +395,14 @@ public final class VeyraChatHistoryHelper {
      * RecyclerListView on its Messages tab) with proper center-crop scaling.
      */
     public static void drawChatWallpaper(Canvas canvas, View view) {
+        drawChatWallpaper(canvas, view, false);
+    }
+
+    /**
+     * Draws Telegram's current chat wallpaper directly behind a View with optional soft contrast
+     * veil so structured Observation event cards and bubbles remain crisp on busy wallpapers.
+     */
+    public static void drawChatWallpaper(Canvas canvas, View view, boolean softScrim) {
         if (canvas == null || view == null) return;
         int w = view.getWidth();
         int h = view.getHeight();
@@ -417,6 +427,10 @@ public final class VeyraChatHistoryHelper {
             d.setBounds(0, 0, w, h);
         }
         d.draw(canvas);
+        if (softScrim) {
+            int bg = Theme.getColor(Theme.key_windowBackgroundGray);
+            canvas.drawColor(Theme.multAlpha(bg, Theme.isCurrentThemeDark() ? 0.24f : 0.16f));
+        }
         canvas.restore();
     }
 
@@ -620,6 +634,344 @@ public final class VeyraChatHistoryHelper {
                 canvas.drawRoundRect(rect, r, r, bgPaint);
                 super.onDraw(canvas);
             }
+        }
+    }
+
+    /**
+     * Structured frosted event header strip for Observation Messages tabs.
+     * Visually distinct from centered Telegram date pills: inset rounded surface with a tinted
+     * status pill ("Deleted", "Edited · 3x"), muted time/group metadata, optional right action chip
+     * ("Original ▾" / "Hide ▴" / "In Chat ›"), and clear vertical separation between events.
+     */
+    public static final class EventHeaderCell extends FrameLayout {
+        private final LinearLayout card;
+        private final LinearLayout statusPill;
+        private final View dotView;
+        private final TextView badgeView;
+        private final TextView metaView;
+        private final TextView actionView;
+
+        public EventHeaderCell(Context context) {
+            super(context);
+            boolean rtl = LocaleController.isRTL;
+
+            card = new LinearLayout(context);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setPadding(AndroidUtilities.dp(10), AndroidUtilities.dp(7), AndroidUtilities.dp(10), AndroidUtilities.dp(7));
+
+            statusPill = new LinearLayout(context);
+            statusPill.setOrientation(LinearLayout.HORIZONTAL);
+            statusPill.setGravity(Gravity.CENTER_VERTICAL);
+            statusPill.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3), AndroidUtilities.dp(9), AndroidUtilities.dp(3));
+
+            dotView = new View(context);
+
+            badgeView = new TextView(context);
+            badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            badgeView.setTypeface(AndroidUtilities.bold());
+            badgeView.setSingleLine(true);
+
+            if (rtl) {
+                statusPill.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+                statusPill.addView(dotView, LayoutHelper.createLinear(6, 6, Gravity.CENTER_VERTICAL, 5, 0, 0, 0));
+            } else {
+                statusPill.addView(dotView, LayoutHelper.createLinear(6, 6, Gravity.CENTER_VERTICAL, 0, 0, 5, 0));
+                statusPill.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            }
+
+            metaView = new TextView(context);
+            metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            metaView.setSingleLine(true);
+            metaView.setEllipsize(TextUtils.TruncateAt.END);
+            metaView.setGravity((rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
+
+            actionView = new TextView(context);
+            actionView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            actionView.setTypeface(AndroidUtilities.bold());
+            actionView.setSingleLine(true);
+            actionView.setPadding(AndroidUtilities.dp(9), AndroidUtilities.dp(4), AndroidUtilities.dp(9), AndroidUtilities.dp(4));
+
+            if (rtl) {
+                card.addView(actionView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+                card.addView(metaView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 8, 0, 8, 0));
+                card.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            } else {
+                card.addView(statusPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+                card.addView(metaView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 8, 0, 8, 0));
+                card.addView(actionView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
+            }
+
+            addView(card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                    Gravity.TOP, 12, 12, 12, 2));
+        }
+
+        public void set(int accentColor, String badge, String meta, String actionLabel,
+                        boolean firstAfterDay, Runnable onHeaderClick, Runnable onActionClick) {
+            int surface = Theme.getColor(Theme.key_windowBackgroundWhite);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4);
+
+            GradientDrawable cardBg = new GradientDrawable();
+            cardBg.setCornerRadius(AndroidUtilities.dp(12));
+            cardBg.setColor(Theme.multAlpha(surface, 0.93f));
+            cardBg.setStroke(AndroidUtilities.dp(0.75f), Theme.multAlpha(gray, 0.16f));
+            card.setBackground(cardBg);
+
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(accentColor);
+            dotView.setBackground(dotBg);
+
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setCornerRadius(AndroidUtilities.dp(10));
+            pillBg.setColor(Theme.multAlpha(accentColor, Theme.isCurrentThemeDark() ? 0.22f : 0.13f));
+            statusPill.setBackground(pillBg);
+
+            badgeView.setTextColor(accentColor);
+            badgeView.setText(badge != null ? badge : "");
+
+            metaView.setTextColor(gray);
+            if (!TextUtils.isEmpty(meta)) {
+                metaView.setText(meta);
+                metaView.setVisibility(VISIBLE);
+            } else {
+                metaView.setText("");
+                metaView.setVisibility(INVISIBLE);
+            }
+
+            if (!TextUtils.isEmpty(actionLabel) && onActionClick != null) {
+                actionView.setVisibility(VISIBLE);
+                actionView.setText(actionLabel);
+                actionView.setTextColor(blue);
+                GradientDrawable actBg = new GradientDrawable();
+                actBg.setCornerRadius(AndroidUtilities.dp(10));
+                actBg.setColor(Theme.multAlpha(blue, Theme.isCurrentThemeDark() ? 0.18f : 0.10f));
+                actionView.setBackground(actBg);
+                actionView.setOnClickListener(v -> onActionClick.run());
+            } else {
+                actionView.setVisibility(GONE);
+                actionView.setOnClickListener(null);
+            }
+
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) card.getLayoutParams();
+            lp.topMargin = AndroidUtilities.dp(firstAfterDay ? 5 : 14);
+            lp.bottomMargin = AndroidUtilities.dp(3);
+            card.setLayoutParams(lp);
+
+            if (onHeaderClick != null) {
+                card.setClickable(true);
+                card.setOnClickListener(v -> onHeaderClick.run());
+            } else {
+                card.setClickable(false);
+                card.setOnClickListener(null);
+            }
+        }
+    }
+
+    /**
+     * Compact inline "Before edit" preview strip shown beneath an edited bubble when collapsed.
+     * Lets the user immediately read what changed without doubling every bubble on screen;
+     * tapping expands the full original {@link ChatMessageCell} inline.
+     */
+    public static final class EditPreviewCell extends FrameLayout {
+        private final LinearLayout card;
+        private final View accentBar;
+        private final TextView labelView;
+        private final TextView hintView;
+        private final TextView textView;
+
+        public EditPreviewCell(Context context) {
+            super(context);
+            boolean rtl = LocaleController.isRTL;
+
+            card = new LinearLayout(context);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setPadding(AndroidUtilities.dp(10), AndroidUtilities.dp(8), AndroidUtilities.dp(12), AndroidUtilities.dp(8));
+
+            accentBar = new View(context);
+
+            LinearLayout body = new LinearLayout(context);
+            body.setOrientation(LinearLayout.VERTICAL);
+
+            LinearLayout topRow = new LinearLayout(context);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            labelView = new TextView(context);
+            labelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            labelView.setTypeface(AndroidUtilities.bold());
+            labelView.setSingleLine(true);
+
+            hintView = new TextView(context);
+            hintView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            hintView.setTypeface(AndroidUtilities.bold());
+            hintView.setSingleLine(true);
+
+            if (rtl) {
+                topRow.addView(hintView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+                topRow.addView(labelView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+            } else {
+                topRow.addView(labelView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+                topRow.addView(hintView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
+            }
+
+            textView = new TextView(context);
+            textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            textView.setMaxLines(2);
+            textView.setEllipsize(TextUtils.TruncateAt.END);
+            textView.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
+
+            body.addView(topRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            body.addView(textView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 3, 0, 0));
+
+            if (rtl) {
+                card.addView(body, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 9, 0));
+                card.addView(accentBar, LayoutHelper.createLinear(3, LayoutHelper.MATCH_PARENT));
+            } else {
+                card.addView(accentBar, LayoutHelper.createLinear(3, LayoutHelper.MATCH_PARENT));
+                card.addView(body, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 9, 0, 0, 0));
+            }
+
+            addView(card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                    Gravity.TOP, 12, 3, 12, 2));
+        }
+
+        public void set(String beforeText, String hintLabel, Runnable onToggleExpand) {
+            int surface = Theme.getColor(Theme.key_windowBackgroundWhite);
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(AndroidUtilities.dp(10));
+            bg.setColor(Theme.multAlpha(surface, 0.88f));
+            bg.setStroke(AndroidUtilities.dp(0.75f), Theme.multAlpha(gray, 0.14f));
+            card.setBackground(bg);
+
+            GradientDrawable barBg = new GradientDrawable();
+            barBg.setCornerRadius(AndroidUtilities.dp(2));
+            barBg.setColor(COLOR_BEFORE);
+            accentBar.setBackground(barBg);
+
+            labelView.setTextColor(gray);
+            labelView.setText("Before edit");
+            labelView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+
+            hintView.setTextColor(blue);
+            hintView.setText(!TextUtils.isEmpty(hintLabel) ? hintLabel : "Show bubble \u25BE");
+
+            textView.setTextColor(Theme.multAlpha(black, 0.82f));
+            String preview = !TextUtils.isEmpty(beforeText)
+                    ? beforeText.replace('\n', ' ').replace('\r', ' ').trim()
+                    : "(media or empty)";
+            textView.setText(org.telegram.messenger.Emoji.replaceEmoji(
+                    preview, textView.getPaint().getFontMetricsInt(), false));
+
+            if (onToggleExpand != null) {
+                card.setClickable(true);
+                card.setOnClickListener(v -> onToggleExpand.run());
+            } else {
+                card.setClickable(false);
+                card.setOnClickListener(null);
+            }
+        }
+    }
+
+    /**
+     * Compact unified top filter & archive bar for Observation Messages tabs.
+     * Replaces stacked full-width "Deleted & Edited Messages" banners + separate filter bars
+     * with one crisp frosted strip of filter pills and an optional "Archive ›" shortcut.
+     */
+    public static final class MessagesTopBarCell extends FrameLayout {
+        private final LinearLayout row;
+        private final Paint dividerPaint = new Paint();
+
+        public MessagesTopBarCell(Context context) {
+            super(context);
+            setWillNotDraw(false);
+            HorizontalScrollView scroll = new HorizontalScrollView(context);
+            scroll.setHorizontalScrollBarEnabled(false);
+            scroll.setClipToPadding(false);
+            scroll.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(8), AndroidUtilities.dp(12), AndroidUtilities.dp(8));
+
+            row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            scroll.addView(row, new HorizontalScrollView.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            addView(scroll, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
+
+        public void set(int[] ids, String[] titles, int selectedId,
+                        java.util.function.IntConsumer onSelect,
+                        String archiveLabel, Runnable onOpenArchive) {
+            int surface = Theme.getColor(Theme.key_windowBackgroundWhite);
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4);
+            int accentBg = Theme.getColor(Theme.key_featuredStickers_addButton);
+            int accentText = Theme.getColor(Theme.key_featuredStickers_buttonText);
+
+            setBackgroundColor(Theme.multAlpha(surface, 0.94f));
+            dividerPaint.setColor(Theme.multAlpha(gray, 0.16f));
+
+            row.removeAllViews();
+            Context ctx = getContext();
+            if (ids != null && titles != null) {
+                for (int i = 0; i < ids.length && i < titles.length; i++) {
+                    final int chipId = ids[i];
+                    boolean active = chipId == selectedId;
+                    TextView chip = new TextView(ctx);
+                    chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+                    chip.setTypeface(AndroidUtilities.bold());
+                    chip.setSingleLine(true);
+                    chip.setText(titles[i]);
+                    chip.setTextColor(active ? accentText : black);
+                    chip.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(6), AndroidUtilities.dp(12), AndroidUtilities.dp(6));
+
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setCornerRadius(AndroidUtilities.dp(16));
+                    bg.setColor(active ? accentBg : Theme.multAlpha(gray, Theme.isCurrentThemeDark() ? 0.18f : 0.11f));
+                    chip.setBackground(bg);
+
+                    chip.setOnClickListener(v -> {
+                        if (onSelect != null) {
+                            onSelect.accept(chipId);
+                        }
+                    });
+                    row.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
+                            i == 0 ? 0 : 7, 0, 0, 0));
+                }
+            }
+
+            if (!TextUtils.isEmpty(archiveLabel) && onOpenArchive != null) {
+                View sep = new View(ctx);
+                sep.setBackgroundColor(Theme.multAlpha(gray, 0.22f));
+                row.addView(sep, LayoutHelper.createLinear(1, 18, Gravity.CENTER_VERTICAL, 10, 0, 10, 0));
+
+                TextView archiveBtn = new TextView(ctx);
+                archiveBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+                archiveBtn.setTypeface(AndroidUtilities.bold());
+                archiveBtn.setSingleLine(true);
+                archiveBtn.setText(archiveLabel);
+                archiveBtn.setTextColor(blue);
+                archiveBtn.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(6), AndroidUtilities.dp(12), AndroidUtilities.dp(6));
+
+                GradientDrawable bg = new GradientDrawable();
+                bg.setCornerRadius(AndroidUtilities.dp(16));
+                bg.setColor(Theme.multAlpha(blue, Theme.isCurrentThemeDark() ? 0.18f : 0.10f));
+                archiveBtn.setBackground(bg);
+
+                archiveBtn.setOnClickListener(v -> onOpenArchive.run());
+                row.addView(archiveBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            }
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            canvas.drawLine(0, getMeasuredHeight() - 1, getMeasuredWidth(), getMeasuredHeight() - 1, dividerPaint);
         }
     }
 
