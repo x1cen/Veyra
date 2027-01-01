@@ -8106,6 +8106,7 @@ public class MessageObject {
             }
 
             addEntitiesToText(caption, useManualParse);
+            org.veyra.client.dnstunnel.VeyraDnsProxy.addClickableLinks(caption); // Veyra: make veyranet:// proxy links clickable in captions
             caption = FormattedDateSpan.applyFormatedDateEntities(caption);
             if (isVideo()) {
                 addUrlsByPattern(isOutOwner(), caption, true, 3, (int) getDuration(), false);
@@ -9104,7 +9105,8 @@ public class MessageObject {
         if (!(messageText instanceof Spannable)) {
             messageText = new SpannableStringBuilder(messageText);
         }
-        final boolean hasUrls = addEntitiesToText(messageText, useManualParse);
+        final boolean hasUrls = addEntitiesToText(messageText, useManualParse)
+            | org.veyra.client.dnstunnel.VeyraDnsProxy.addClickableLinks(messageText); // Veyra: make veyranet:// proxy links clickable in chats
         textLinksHidden = shouldHideLinks();
         if (textLinksHidden) {
             removeLinks(messageText);

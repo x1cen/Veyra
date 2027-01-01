@@ -17,6 +17,7 @@ import java.util.Map;
  */
 public final class VeyraSlipnetImporter {
 
+    public static final String SCHEME_VEYRANET = "veyranet://";
     private static final String SCHEME_SLIPNET = "slipnet://";
     private static final String SCHEME_SLIPNET_ENC = "slipnet-enc://";
     private static final String SCHEME_SLIPNET_BUNDLE = "slipnet-bundle-enc://";
@@ -60,12 +61,15 @@ public final class VeyraSlipnetImporter {
             return ImportResult.fail("Empty link");
         }
 
-        // Allow pasting multi-line text containing a slipnet:// or dnst:// link.
+        // Allow pasting multi-line text containing a veyranet://, slipnet://, or dnst:// link.
         String candidate = extractFirstLink(trimmed);
         String lower = candidate.toLowerCase(Locale.US);
 
         if (lower.startsWith(SCHEME_SLIPNET_ENC) || lower.startsWith(SCHEME_SLIPNET_BUNDLE)) {
-            return ImportResult.fail("Encrypted SlipNet links (slipnet-enc://) are not supported. Ask for a plain slipnet:// link.");
+            return ImportResult.fail("Encrypted SlipNet links (slipnet-enc://) are not supported. Ask for a plain veyranet:// or slipnet:// link.");
+        }
+        if (lower.startsWith(SCHEME_VEYRANET)) {
+            return parseSlipnetUri(candidate.substring(SCHEME_VEYRANET.length()));
         }
         if (lower.startsWith(SCHEME_SLIPNET)) {
             return parseSlipnetUri(candidate.substring(SCHEME_SLIPNET.length()));
@@ -73,7 +77,7 @@ public final class VeyraSlipnetImporter {
         if (lower.startsWith(SCHEME_DNST)) {
             return parseDnstUri(candidate.substring(SCHEME_DNST.length()));
         }
-        return ImportResult.fail("Unsupported link format. Paste a slipnet:// or dnst:// link.");
+        return ImportResult.fail("Unsupported link format. Paste a veyranet://, slipnet://, or dnst:// link.");
     }
 
     private static String extractFirstLink(String text) {
@@ -81,7 +85,8 @@ public final class VeyraSlipnetImporter {
         for (String t : tokens) {
             String clean = t.trim().replaceAll("^[\"'<>\\(]+|[\"'<>\\),.;]+$", "");
             String l = clean.toLowerCase(Locale.US);
-            if (l.startsWith(SCHEME_SLIPNET)
+            if (l.startsWith(SCHEME_VEYRANET)
+                    || l.startsWith(SCHEME_SLIPNET)
                     || l.startsWith(SCHEME_SLIPNET_ENC)
                     || l.startsWith(SCHEME_SLIPNET_BUNDLE)
                     || l.startsWith(SCHEME_DNST)) {
@@ -386,7 +391,7 @@ public final class VeyraSlipnetImporter {
             }
             joined.append(parts[i]);
         }
-        return SCHEME_SLIPNET + encodeBase64Standard(joined.toString().getBytes(StandardCharsets.UTF_8));
+        return SCHEME_VEYRANET + encodeBase64Standard(joined.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private static List<VeyraDnsProfile.ResolverEntry> parseSlipnetResolvers(String raw, boolean globalAuth) {

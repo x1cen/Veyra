@@ -437,7 +437,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         String url = uri.toString().toLowerCase();
                         isProxy = url.startsWith("tg:proxy") || url.startsWith("tg://proxy")
                                 || url.startsWith("tg:webproxy") || url.startsWith("tg://webproxy")
-                                || url.startsWith("tg:socks") || url.startsWith("tg://socks");
+                                || url.startsWith("tg:socks") || url.startsWith("tg://socks")
+                                || org.veyra.client.dnstunnel.VeyraDnsProxy.isProxyLink(url); // Veyra: allow veyranet:// and slipnet:// proxy links before login
                     }
                 }
             }

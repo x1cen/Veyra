@@ -367,6 +367,9 @@ public class Browser {
         if (context == null || uri == null) {
             return;
         }
+        if (org.veyra.client.dnstunnel.VeyraDnsProxy.handleProxyUrl(context, uri)) { // Veyra: open veyranet:// and slipnet:// proxy links directly in Connect Proxy sheet
+            return;
+        }
         FeedReports.pendingLink.opened(uri.toString()); // a chat's open_link, sent at the open
         if (!keepWebAuthTokens) {
             uri = withoutWebAuthTokens(uri);
@@ -792,7 +795,7 @@ public class Browser {
 
             }
             return true;
-        } else if ("tg".equals(uri.getScheme())) {
+        } else if ("tg".equals(uri.getScheme()) || org.veyra.client.dnstunnel.VeyraDnsProxy.isProxyLink(uri.toString())) { // Veyra: treat veyranet:// and slipnet:// proxy links as internal
             return true;
         } else if ("telegram.dog".equals(host)) {
             String path = uri.getPath();

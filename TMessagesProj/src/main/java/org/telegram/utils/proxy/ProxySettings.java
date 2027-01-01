@@ -113,7 +113,7 @@ public final class ProxySettings {
     }
 
     public String getLink() {
-        if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: export DNS tunnel proxy as slipnet:// link
+        if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(type)) { // Veyra: export DNS tunnel proxy as veyranet:// link
             return org.veyra.client.dnstunnel.VeyraDnsProxy.toShareLink(this);
         }
         StringBuilder url;
@@ -252,7 +252,7 @@ public final class ProxySettings {
         if (uri == null) {
             return null;
         }
-        // Veyra: parse slipnet:// and dnst:// DNS tunnel links natively.
+        // Veyra: parse veyranet://, slipnet://, and dnst:// DNS tunnel links natively.
         final ProxySettings veyraDns = org.veyra.client.dnstunnel.VeyraDnsProxy.fromUri(uri);
         if (veyraDns != null) {
             return veyraDns;
@@ -402,9 +402,14 @@ public final class ProxySettings {
         public ProxySettings build() {
             if (type == Type.WEB) {
                 address = normalizeWebAddress(address);
-                if (hasWebProxyPath(address)) {
-                    final String decodedSecret = decodeMarkedWebProxySecret(secret);
-                    secret = decodedSecret != null ? decodedSecret : secret.toLowerCase(Locale.US);
+                // Veyra: trim WEB proxy secret and normalize marked or URL-safe Base64 secrets to canonical hex.
+                secret = secret.trim();
+                final String decodedMarked = decodeMarkedWebProxySecret(secret);
+                if (decodedMarked != null) {
+                    secret = decodedMarked;
+                } else if (!isValidWebProxySecret(secret)) {
+                    final String decodedPlain = decodePlainBase64WebProxySecret(secret);
+                    secret = decodedPlain != null ? decodedPlain : secret.toLowerCase(Locale.US);
                 } else {
                     secret = secret.toLowerCase(Locale.US);
                 }
@@ -425,9 +430,26 @@ public final class ProxySettings {
             return "";
         }
 
-        final int slash = address.indexOf('/');
-        final String host = slash >= 0 ? address.substring(0, slash) : address;
-        final String path = slash >= 0 ? address.substring(slash + 1) : null;
+        // Veyra: tolerate whitespace, optional https:// or http:// scheme, :443, and trailing slashes.
+        String cleaned = address.trim();
+        if (cleaned.regionMatches(true, 0, "https://", 0, 8)) {
+            cleaned = cleaned.substring(8);
+        } else if (cleaned.regionMatches(true, 0, "http://", 0, 7)) {
+            cleaned = cleaned.substring(7);
+        }
+        while (cleaned.endsWith("/")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+
+        final int slash = cleaned.indexOf('/');
+        String host = slash >= 0 ? cleaned.substring(0, slash) : cleaned;
+        final String path = slash >= 0 ? cleaned.substring(slash + 1) : null;
+        if (host.endsWith(":443")) {
+            host = host.substring(0, host.length() - 4);
+        }
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
         if (TextUtils.isEmpty(host)
                 || host.indexOf(':') >= 0
                 || host.indexOf('?') >= 0
@@ -442,6 +464,21 @@ public final class ProxySettings {
         } catch (IllegalArgumentException ignored) {
             return address;
         }
+    }
+
+    // Veyra: accept plain URL-safe Base64 16/17-byte WEB proxy secrets matching WebProxyTransport.decodeSecret.
+    private static String decodePlainBase64WebProxySecret(String secret) {
+        if (TextUtils.isEmpty(secret)) {
+            return null;
+        }
+        try {
+            final byte[] raw = Base64.decode(secret, Base64.URL_SAFE | Base64.NO_WRAP);
+            if (raw != null && (raw.length == 16 || (raw.length == 17 && (raw[0] & 0xff) == 0xdd))) {
+                return bytesToHex(raw, 0);
+            }
+        } catch (IllegalArgumentException ignored) {
+        }
+        return null;
     }
 
     private static boolean isValidWebAddress(String address) {

@@ -678,7 +678,7 @@ public class ProxySettingsActivity extends BaseFragment {
             String secret = inputFields[FIELD_SECRET].getText().toString();
             String url;
             try {
-                if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentType)) { // Veyra: share DNS tunnel proxy as slipnet:// link + QR code
+                if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentType)) { // Veyra: share DNS tunnel proxy as veyranet:// link + QR code
                     ProxySettings dnsSettings = veyraDnsHelper.buildProxySettings(currentType, address, user, password);
                     if (dnsSettings.isValid()) {
                         showShareQrCode(context, dnsSettings.getLink());
@@ -686,12 +686,14 @@ public class ProxySettingsActivity extends BaseFragment {
                     return;
                 }
                 if (currentType == ProxySettings.Type.WEB) {
-                    showShareQrCode(context, ProxySettings.builder()
+                    ProxySettings webSettings = ProxySettings.builder()
                         .setType(currentType)
                         .setAddress(address)
                         .setSecret(secret)
-                        .build()
-                        .getLink());
+                        .build();
+                    if (webSettings.isValid()) { // Veyra: share normalized WEB proxy link + QR code
+                        showShareQrCode(context, webSettings.getLink());
+                    }
                     return;
                 }
                 if (!TextUtils.isEmpty(address)) {
@@ -838,12 +840,16 @@ public class ProxySettingsActivity extends BaseFragment {
         boolean enabled;
         if (org.veyra.client.dnstunnel.VeyraDnsProxy.isDnsType(currentType)) { // Veyra: validate DNS tunnel domain, pubkey, and resolvers/DoH URL
             enabled = veyraDnsHelper != null && veyraDnsHelper.isValid(currentType, inputFields[FIELD_IP].getText().toString());
+        } else if (currentType == ProxySettings.Type.WEB) { // Veyra: validate WEB proxy via ProxySettings (supports host/path, https://, and marked/base64 secrets)
+            enabled = ProxySettings.builder()
+                    .setType(ProxySettings.Type.WEB)
+                    .setAddress(inputFields[FIELD_IP].getText().toString())
+                    .setSecret(inputFields[FIELD_SECRET].getText().toString())
+                    .build()
+                    .isValid();
         } else {
-            enabled = currentType == ProxySettings.Type.WEB
-                    ? !TextUtils.isEmpty(WebProxyTransport.normalizeHost(inputFields[FIELD_IP].getText().toString()))
-                        && WebProxyTransport.isValidSecret(inputFields[FIELD_SECRET].getText().toString())
-                    : inputFields[FIELD_IP].length() != 0
-                        && Utilities.parseInt(inputFields[FIELD_PORT].getText().toString()) != 0;
+            enabled = inputFields[FIELD_IP].length() != 0
+                    && Utilities.parseInt(inputFields[FIELD_PORT].getText().toString()) != 0;
         }
         setShareDoneEnabled(enabled, animated);
     }

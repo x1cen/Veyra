@@ -1,7 +1,14 @@
 package org.veyra.client.dnstunnel;
 
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.os.Build;
+
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -19,8 +26,9 @@ import java.util.concurrent.Future;
 
 /**
  * Parallel UDP DNS resolver prober and Auto-Tune recommender.
- * Measures real RTT, EDNS0/TXT support, and safe QNAME length across candidate resolvers,
- * then recommends optimal resolvers, maxQnameLen, maxPayload, and RPS.
+ * Measures real multi-packet reliability, median RTT, EDNS0/TXT support, and safe QNAME length
+ * across active network/ISP DNS servers, user resolvers, and public candidates, then recommends
+ * optimal resolvers, maxQnameLen, maxPayload, and RPS.
  */
 public final class VeyraDnsProber {
 
@@ -62,12 +70,75 @@ public final class VeyraDnsProber {
     private VeyraDnsProber() {
     }
 
+    /**
+     * Discovers the active Android network's DNS servers (Wi-Fi / cellular ISP resolvers),
+     * which are often the fastest and least restricted UDP DNS path on censored networks.
+     */
+    public static List<String> getSystemDnsResolvers(Context context) {
+        List<String> out = new ArrayList<>();
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return out;
+        }
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return out;
+            }
+            Network active = cm.getActiveNetwork();
+            if (active == null) {
+                return out;
+            }
+            LinkProperties lp = cm.getLinkProperties(active);
+            if (lp == null) {
+                return out;
+            }
+            List<InetAddress> servers = lp.getDnsServers();
+            if (servers == null) {
+                return out;
+            }
+            for (InetAddress addr : servers) {
+                if (addr == null || addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()) {
+                    continue;
+                }
+                String host = addr.getHostAddress();
+                if (host == null || host.isEmpty()) {
+                    continue;
+                }
+                int pct = host.indexOf('%');
+                if (pct > 0) {
+                    host = host.substring(0, pct);
+                }
+                if (addr instanceof Inet6Address) {
+                    out.add("[" + host + "]:53");
+                } else {
+                    out.add(host + ":53");
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return out;
+    }
+
     public static AutoTuneResult probeAndAutoTune(
             List<String> candidates,
             String domain,
             String protocol,
             int timeoutMs) {
+        return probeAndAutoTune(null, candidates, domain, protocol, timeoutMs);
+    }
+
+    public static AutoTuneResult probeAndAutoTune(
+            Context context,
+            List<String> candidates,
+            String domain,
+            String protocol,
+            int timeoutMs) {
         Set<String> unique = new LinkedHashSet<>();
+        for (String sys : getSystemDnsResolvers(context)) {
+            if (sys != null && !sys.trim().isEmpty()) {
+                unique.add(normalizeResolver(sys.trim()));
+            }
+        }
         if (candidates != null) {
             for (String c : candidates) {
                 if (c != null && !c.trim().isEmpty()) {
@@ -84,7 +155,7 @@ public final class VeyraDnsProber {
         final int effectiveTimeout = Math.max(500, Math.min(8000, timeoutMs));
         final boolean useNative = VeyraDnsBridge.isAvailable();
 
-        int poolSize = Math.min(6, Math.max(1, unique.size()));
+        int poolSize = Math.min(8, Math.max(1, unique.size()));
         ExecutorService exec = Executors.newFixedThreadPool(poolSize);
         List<VeyraDnsBridge.ProbeResult> results = new ArrayList<>();
         try {
@@ -122,9 +193,20 @@ public final class VeyraDnsProber {
 
             private int score(VeyraDnsBridge.ProbeResult r) {
                 if (!r.reachable) return 0;
-                int s = 1;
-                if (r.supportsTxt) s += 2;
-                if (r.supportsEdns0) s += 1;
+                int s = 10;
+                if (r.supportsTxt) s += 40;
+                // Strongly reward zero-loss resolvers over lossy ones.
+                int rate = r.successRatePercent();
+                s += (rate / 5); // 0..20
+                if (rate == 100) s += 10;
+                if (r.supportsEdns0) s += 8;
+                if (r.maxQnameLen >= 220) {
+                    s += 8;
+                } else if (r.maxQnameLen >= 160) {
+                    s += 5;
+                } else if (r.maxQnameLen >= 120) {
+                    s += 2;
+                }
                 return s;
             }
         });
@@ -189,12 +271,14 @@ public final class VeyraDnsProber {
     }
 
     /**
-     * Pure-Java UDP TXT+EDNS0 fallback prober used if native library is not loaded.
+     * Pure-Java multi-probe UDP TXT+EDNS0 fallback prober used if native library is not loaded.
      */
     private static VeyraDnsBridge.ProbeResult probeResolverJavaFallback(
             String resolver, String domain, int timeoutMs) {
         VeyraDnsBridge.ProbeResult res = new VeyraDnsBridge.ProbeResult();
         res.resolver = resolver;
+        res.probesSent = 0;
+        res.successCount = 0;
         try {
             String host = resolver;
             int port = 53;
@@ -212,30 +296,59 @@ public final class VeyraDnsProber {
 
             InetAddress addr = InetAddress.getByName(host);
             Random rnd = new Random();
-            int txId = rnd.nextInt(0xFFFF);
-            String qname = "p" + Integer.toHexString(txId) + "." + domain;
-            byte[] packet = buildTxtEdns0Query(txId, qname, 1232);
+            int perProbeTimeout = Math.max(400, Math.min(1200, timeoutMs));
+            List<Integer> rtts = new ArrayList<>(3);
 
             try (DatagramSocket sock = new DatagramSocket()) {
-                sock.setSoTimeout(timeoutMs);
-                long startNs = System.nanoTime();
-                sock.send(new DatagramPacket(packet, packet.length, addr, port));
+                sock.setSoTimeout(perProbeTimeout);
                 byte[] buf = new byte[2048];
-                DatagramPacket resp = new DatagramPacket(buf, buf.length);
-                sock.receive(resp);
-                long elapsedMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
-                if (resp.getLength() >= 12) {
-                    int flags = ((buf[2] & 0xFF) << 8) | (buf[3] & 0xFF);
-                    int rcode = flags & 0x0F;
-                    boolean ok = (rcode == 0 || rcode == 3);
-                    res.reachable = true;
-                    res.supportsTxt = ok;
-                    res.supportsEdns0 = ok;
-                    res.rttMs = (int) Math.min(60000L, elapsedMs);
-                    res.maxQnameLen = ok ? 160 : 101;
-                } else {
-                    res.error = "Short DNS response";
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    if (attempt > 0) {
+                        try {
+                            Thread.sleep(35L);
+                        } catch (InterruptedException ignore) {
+                        }
+                    }
+                    int txId = rnd.nextInt(0xFFFF);
+                    String qname = "p" + Integer.toHexString(txId) + attempt + "." + domain;
+                    byte[] packet = buildTxtEdns0Query(txId, qname, 1232);
+                    res.probesSent++;
+                    long startNs = System.nanoTime();
+                    try {
+                        sock.send(new DatagramPacket(packet, packet.length, addr, port));
+                        DatagramPacket resp = new DatagramPacket(buf, buf.length);
+                        sock.receive(resp);
+                        long elapsedMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+                        if (resp.getLength() >= 12) {
+                            int respId = ((buf[0] & 0xFF) << 8) | (buf[1] & 0xFF);
+                            if (respId == txId) {
+                                int flags = ((buf[2] & 0xFF) << 8) | (buf[3] & 0xFF);
+                                int rcode = flags & 0x0F;
+                                boolean ok = (rcode == 0 || rcode == 3);
+                                res.reachable = true;
+                                if (ok) {
+                                    res.supportsTxt = true;
+                                    res.supportsEdns0 = true;
+                                }
+                                res.successCount++;
+                                rtts.add((int) Math.min(60000L, elapsedMs));
+                            }
+                        }
+                    } catch (Throwable ignore) {
+                        if (attempt == 1 && res.successCount == 0) {
+                            break;
+                        }
+                    }
                 }
+            }
+
+            if (!rtts.isEmpty()) {
+                Collections.sort(rtts);
+                res.rttMs = rtts.get(rtts.size() / 2);
+                res.maxQnameLen = res.supportsTxt ? 160 : 101;
+            } else {
+                res.reachable = false;
+                res.error = "Timeout";
             }
         } catch (Throwable t) {
             res.reachable = false;
@@ -251,8 +364,8 @@ public final class VeyraDnsProber {
         }
         String[] labels = clean.split("\\.");
         int qnameLen = 1;
-        for (String lbl : labels) {
-            qnameLen += 1 + lbl.length();
+        for (String l : labels) {
+            qnameLen += 1 + l.length();
         }
         byte[] out = new byte[12 + qnameLen + 4 + 11];
         int p = 0;
@@ -263,26 +376,29 @@ public final class VeyraDnsProber {
         out[p++] = 0x00;
         out[p++] = 0x01; // QDCOUNT=1
         out[p++] = 0x00;
+        out[p++] = 0x00; // ANCOUNT=0
         out[p++] = 0x00;
-        out[p++] = 0x00;
-        out[p++] = 0x00;
+        out[p++] = 0x00; // NSCOUNT=0
         out[p++] = 0x00;
         out[p++] = 0x01; // ARCOUNT=1 (OPT)
-        for (String lbl : labels) {
-            byte[] b = lbl.getBytes(StandardCharsets.US_ASCII);
+
+        for (String l : labels) {
+            byte[] b = l.getBytes(StandardCharsets.US_ASCII);
             out[p++] = (byte) b.length;
             System.arraycopy(b, 0, out, p, b.length);
             p += b.length;
         }
         out[p++] = 0x00;
+
         out[p++] = 0x00;
-        out[p++] = 0x10; // QTYPE=TXT
+        out[p++] = 0x10; // QTYPE=TXT (16)
         out[p++] = 0x00;
         out[p++] = 0x01; // QCLASS=IN
-        // OPT RR
+
+        // OPT pseudo-RR
         out[p++] = 0x00;
         out[p++] = 0x00;
-        out[p++] = 0x29; // TYPE=OPT(41)
+        out[p++] = 0x29; // TYPE=OPT (41)
         out[p++] = (byte) ((edns0 >> 8) & 0xFF);
         out[p++] = (byte) (edns0 & 0xFF);
         out[p++] = 0x00;

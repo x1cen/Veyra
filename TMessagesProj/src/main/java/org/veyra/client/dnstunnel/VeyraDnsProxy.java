@@ -1,16 +1,26 @@
 package org.veyra.client.dnstunnel;
 
+import android.app.Activity;
+import android.content.Context;
 import android.net.Uri;
+import android.text.Spannable;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.URLSpan;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.ui.Components.URLSpanNoUnderline;
+import org.telegram.ui.LaunchActivity;
 import org.telegram.utils.proxy.ProxySettings;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Bridges Veyra's native DNS Tunnel profiles (DNSTT, Slipstream, NoizDNS, VayDNS)
@@ -209,12 +219,78 @@ public final class VeyraDnsProxy {
         return fromRawLink(uri.toString());
     }
 
+    private static final Pattern VEYRANET_LINK_PATTERN =
+            Pattern.compile("(?i)veyranet://[A-Za-z0-9+/=_\\-]+");
+
+    public static boolean isProxyLink(String url) {
+        if (url == null || url.isEmpty()) {
+            return false;
+        }
+        String trimmed = url.trim().toLowerCase(Locale.US);
+        return trimmed.startsWith("veyranet://")
+                || trimmed.startsWith("slipnet://")
+                || trimmed.startsWith("dnst://");
+    }
+
+    /**
+     * Turns plain-text {@code veyranet://...} proxy links inside Telegram messages and captions
+     * into clickable {@link URLSpanNoUnderline} spans without overriding existing URL spans.
+     */
+    public static boolean addClickableLinks(CharSequence text) {
+        if (!(text instanceof Spannable) || text.length() < 12) {
+            return false;
+        }
+        String str = text.toString();
+        if (!str.toLowerCase(Locale.US).contains("veyranet://")) {
+            return false;
+        }
+        Spannable spannable = (Spannable) text;
+        Matcher matcher = VEYRANET_LINK_PATTERN.matcher(str);
+        boolean added = false;
+        while (matcher.find()) {
+            int start = matcher.start();
+            int end = matcher.end();
+            URLSpan[] existing = spannable.getSpans(start, end, URLSpan.class);
+            if (existing != null && existing.length > 0) {
+                continue;
+            }
+            String url = str.substring(start, end);
+            spannable.setSpan(new URLSpanNoUnderline(url), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            added = true;
+        }
+        return added;
+    }
+
+    /**
+     * Opens Telegram's native Connect Proxy sheet directly when a {@code veyranet://},
+     * {@code slipnet://}, or {@code dnst://} link is tapped anywhere in the app.
+     */
+    public static boolean handleProxyUrl(Context context, Uri uri) {
+        if (uri == null || !isProxyLink(uri.toString())) {
+            return false;
+        }
+        ProxySettings settings = fromUri(uri);
+        if (settings == null || !settings.isValid()) {
+            return false;
+        }
+        Activity activity = context != null ? AndroidUtilities.findActivity(context) : null;
+        if (activity == null) {
+            activity = LaunchActivity.instance;
+        }
+        if (activity == null) {
+            return false;
+        }
+        final Activity targetActivity = activity;
+        AndroidUtilities.runOnUIThread(() -> AndroidUtilities.showProxyAlert(targetActivity, settings));
+        return true;
+    }
+
     public static ProxySettings fromRawLink(String raw) {
         if (raw == null || raw.isEmpty()) {
             return null;
         }
         String lower = raw.toLowerCase(Locale.US);
-        if (!lower.contains("slipnet://") && !lower.contains("dnst://")) {
+        if (!lower.contains("veyranet://") && !lower.contains("slipnet://") && !lower.contains("dnst://")) {
             return null;
         }
         VeyraSlipnetImporter.ImportResult res = VeyraSlipnetImporter.parseUri(raw);
@@ -231,7 +307,7 @@ public final class VeyraDnsProxy {
             return null;
         }
         String lower = raw.toLowerCase(Locale.US);
-        if (!lower.contains("slipnet://") && !lower.contains("dnst://")) {
+        if (!lower.contains("veyranet://") && !lower.contains("slipnet://") && !lower.contains("dnst://")) {
             return null;
         }
         VeyraSlipnetImporter.ImportResult res = VeyraSlipnetImporter.parseUri(raw);

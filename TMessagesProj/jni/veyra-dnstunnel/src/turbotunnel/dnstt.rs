@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 pub const DNSTT_CLIENT_ID_LEN: usize = 8;
-pub const DNSTT_NUM_PADDING_DATA: usize = 0;
+pub const DNSTT_NUM_PADDING_DATA: usize = 3;
 pub const DNSTT_NUM_PADDING_POLL: usize = 8;
 
 /// Pluggable DNS packet codec used by TurboTunnel (DNSTT, NoizDNS, VayDNS).
@@ -137,20 +137,19 @@ pub fn decode_dnstt_txt_response(wire: &[u8], domain: &DnsName) -> Vec<Vec<u8>> 
     if !msg.header.is_response() || msg.header.rcode() != RCODE_NOERROR {
         return Vec::new();
     }
-    if msg.answers.len() != 1 {
-        return Vec::new();
+    let mut packets = Vec::new();
+    for ans in &msg.answers {
+        if ans.rtype != RR_TXT {
+            continue;
+        }
+        if ans.name.trim_suffix(domain).is_none() {
+            continue;
+        }
+        if let Ok(payload) = decode_rdata_txt(&ans.rdata) {
+            packets.extend(unpack_length_prefixed_packets(&payload));
+        }
     }
-    let ans = &msg.answers[0];
-    if ans.rtype != RR_TXT {
-        return Vec::new();
-    }
-    if ans.name.trim_suffix(domain).is_none() {
-        return Vec::new();
-    }
-    let Ok(payload) = decode_rdata_txt(&ans.rdata) else {
-        return Vec::new();
-    };
-    unpack_length_prefixed_packets(&payload)
+    packets
 }
 
 /// Extracts `[u16 BE len][packet]` sequence from a DNS downstream payload.
@@ -199,8 +198,8 @@ pub fn spawn_dns_packet_loop(
     background: Arc<AtomicBool>,
     shutdown: watch::Receiver<bool>,
 ) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
-    let (kcp_out_tx, mut kcp_out_rx) = mpsc::channel::<Vec<u8>>(128);
-    let (kcp_in_tx, kcp_in_rx) = mpsc::channel::<Vec<u8>>(128);
+    let (kcp_out_tx, mut kcp_out_rx) = mpsc::channel::<Vec<u8>>(256);
+    let (kcp_in_tx, kcp_in_rx) = mpsc::channel::<Vec<u8>>(256);
 
     let poll_limit = config.poll_limit.clamp(1, 32);
     let (poll_tx, mut poll_rx) = mpsc::channel::<()>(poll_limit);
@@ -232,6 +231,9 @@ pub fn spawn_dns_packet_loop(
                 }
             }
             if got_any {
+                // Match upstream dnstt-client: queue up to 2 polls when data arrives so
+                // downstream concurrency ramps to poll_limit and survives single drops.
+                let _ = poll_tx.try_send(());
                 let _ = poll_tx.try_send(());
             }
         }
@@ -245,6 +247,10 @@ pub fn spawn_dns_packet_loop(
     tokio::spawn(async move {
         let mut poll_delay = init_delay;
         let mut burst_remaining: u8 = 0;
+        // Soft micro-burst pacing: allow 8 immediate queries, then space sustained bursts by 2ms
+        // so resolver/NAT UDP queues don't drop packets during multi-connection surges.
+        let mut burst_tokens: u32 = 8;
+        let mut last_send_at = std::time::Instant::now();
 
         loop {
             let effective_max = if background.load(Ordering::Relaxed) {
@@ -311,6 +317,17 @@ pub fn spawn_dns_packet_loop(
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
+            } else {
+                let elapsed_ms = last_send_at.elapsed().as_millis() as u32;
+                if elapsed_ms >= 2 {
+                    burst_tokens = (burst_tokens + elapsed_ms / 2).min(8);
+                }
+                if burst_tokens == 0 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                } else {
+                    burst_tokens -= 1;
+                }
+                last_send_at = std::time::Instant::now();
             }
 
             match codec.encode_query(&payload) {
@@ -387,7 +404,7 @@ mod tests {
         assert_eq!(q_msg.questions.len(), 1);
         assert_eq!(q_msg.questions[0].qtype, RR_TXT);
 
-        // Verify prefix decodes back to [ClientID:8][0xE0][len][sample]
+        // Verify prefix decodes back to [ClientID:8][224+3][pad:3][len][sample]
         let prefix_labels = q_msg.questions[0]
             .name
             .trim_suffix(&codec.domain)
@@ -395,9 +412,15 @@ mod tests {
         let joined: Vec<u8> = prefix_labels.into_iter().flatten().collect();
         let decoded = base32_decode(&joined).unwrap();
         assert_eq!(&decoded[..8], &codec.client_id);
-        assert_eq!(decoded[8], 224); // 0 bytes padding for data packet
-        assert_eq!(decoded[9] as usize, sample.len());
-        assert_eq!(&decoded[10..], sample);
+        assert_eq!(decoded[8], (224 + DNSTT_NUM_PADDING_DATA) as u8);
+        let len_off = 9 + DNSTT_NUM_PADDING_DATA;
+        assert_eq!(decoded[len_off] as usize, sample.len());
+        assert_eq!(&decoded[len_off + 1..], sample);
+
+        // Two queries for the exact same payload must have randomized padding to prevent DNS caching.
+        let q_wire2 = codec.encode_query(sample).unwrap();
+        let q_msg2 = DnsMessage::decode(&q_wire2).unwrap();
+        assert_ne!(q_msg.questions[0].name, q_msg2.questions[0].name);
 
         // Empty poll has 8 bytes random padding (prefix byte = 232)
         let poll_wire = codec.encode_query(&[]).unwrap();

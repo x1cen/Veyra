@@ -76,7 +76,7 @@ impl DnsTransport {
             DnsTransportMode::Doh => {
                 let url = config.doh_url.trim().to_string();
                 let parsed = ParsedDohUrl::parse(&url)?;
-                spawn_doh_transport(parsed, rx_out, tx_in, metrics, shutdown)?;
+                spawn_doh_transport(parsed, rx_out, tx_in, metrics, rebind_rx, shutdown)?;
             }
         }
 
@@ -139,6 +139,86 @@ async fn bind_udp_for(target: SocketAddr) -> Result<UdpSocket, String> {
         .map_err(|e| format!("UDP bind failed: {e}"))
 }
 
+struct ResolverHealth {
+    addr: SocketAddr,
+    unanswered: u32,
+    cooldown_until: Option<Instant>,
+}
+
+const RESOLVER_FAIL_THRESHOLD: u32 = 6;
+const RESOLVER_COOLDOWN: Duration = Duration::from_secs(10);
+
+fn mark_resolver_reply(health: &std::sync::Mutex<Vec<ResolverHealth>>, src: SocketAddr) {
+    if let Ok(mut list) = health.lock() {
+        for entry in list.iter_mut() {
+            if entry.addr == src
+                || (entry.addr.port() == src.port()
+                    && match (entry.addr.ip(), src.ip()) {
+                        (std::net::IpAddr::V4(v4), std::net::IpAddr::V6(v6)) => {
+                            v6.to_ipv4_mapped() == Some(v4)
+                        }
+                        (std::net::IpAddr::V6(v6), std::net::IpAddr::V4(v4)) => {
+                            v6.to_ipv4_mapped() == Some(v4)
+                        }
+                        _ => false,
+                    })
+            {
+                entry.unanswered = 0;
+                entry.cooldown_until = None;
+                break;
+            }
+        }
+    }
+}
+
+fn pick_round_robin_resolver(
+    health: &std::sync::Mutex<Vec<ResolverHealth>>,
+    rr_index: &AtomicUsize,
+) -> Option<SocketAddr> {
+    let mut list = health.lock().ok()?;
+    if list.is_empty() {
+        return None;
+    }
+    let len = list.len();
+    if len == 1 {
+        return Some(list[0].addr);
+    }
+    let now = Instant::now();
+    let start = rr_index.fetch_add(1, Ordering::Relaxed) % len;
+
+    // Prefer a resolver that is not currently on cooldown.
+    let mut chosen = None;
+    for offset in 0..len {
+        let idx = (start + offset) % len;
+        let ready = list[idx]
+            .cooldown_until
+            .map(|until| now >= until)
+            .unwrap_or(true);
+        if ready {
+            chosen = Some(idx);
+            break;
+        }
+    }
+    // If all resolvers are in cooldown (e.g. transient network outage), fall back to round-robin.
+    let idx = chosen.unwrap_or(start);
+    let addr = list[idx].addr;
+    list[idx].unanswered = list[idx].unanswered.saturating_add(1);
+
+    if list[idx].unanswered >= RESOLVER_FAIL_THRESHOLD {
+        let has_other_healthy = list.iter().enumerate().any(|(i, e)| {
+            i != idx
+                && e.unanswered < RESOLVER_FAIL_THRESHOLD
+                && e.cooldown_until.map(|until| now >= until).unwrap_or(true)
+        });
+        if has_other_healthy {
+            list[idx].cooldown_until = Some(now + RESOLVER_COOLDOWN);
+            list[idx].unanswered = 0;
+            log::info!("Deprioritizing unresponsive UDP DNS resolver {addr} for 10s");
+        }
+    }
+    Some(addr)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn spawn_udp_transport(
     resolvers: Vec<SocketAddr>,
@@ -176,12 +256,23 @@ async fn spawn_udp_transport(
     let active_v6 = Arc::new(tokio::sync::RwLock::new(sock_v6));
     let rr_index = Arc::new(AtomicUsize::new(0));
     let last_send = Arc::new(Mutex::new(Instant::now()));
+    let health = Arc::new(std::sync::Mutex::new(
+        resolvers
+            .iter()
+            .map(|&addr| ResolverHealth {
+                addr,
+                unanswered: 0,
+                cooldown_until: None,
+            })
+            .collect::<Vec<_>>(),
+    ));
 
     // Recv loop helper
     let spawn_recv = |sock: Arc<UdpSocket>,
                       tx_in: mpsc::Sender<Vec<u8>>,
                       metrics: Arc<TunnelMetrics>,
                       last_send: Arc<Mutex<Instant>>,
+                      health: Arc<std::sync::Mutex<Vec<ResolverHealth>>>,
                       mut stop: watch::Receiver<bool>| {
         tokio::spawn(async move {
             let mut buf = vec![0u8; MAX_DNS_PACKET];
@@ -192,8 +283,9 @@ async fn spawn_udp_transport(
                     }
                     res = sock.recv_from(&mut buf) => {
                         match res {
-                            Ok((n, _src)) if n >= 12 => {
+                            Ok((n, src)) if n >= 12 => {
                                 metrics.inc_responses_recv();
+                                mark_resolver_reply(&health, src);
                                 if let Ok(sent_at) = last_send.try_lock() {
                                     let rtt = sent_at.elapsed().as_millis().min(60_000) as u32;
                                     if rtt > 0 && rtt < 15_000 {
@@ -218,10 +310,24 @@ async fn spawn_udp_transport(
 
     let (mut gen_stop_tx, gen_stop_rx) = watch::channel(false);
     if let Some(s) = active_v4.read().await.clone() {
-        spawn_recv(s, tx_in.clone(), metrics.clone(), last_send.clone(), gen_stop_rx.clone());
+        spawn_recv(
+            s,
+            tx_in.clone(),
+            metrics.clone(),
+            last_send.clone(),
+            health.clone(),
+            gen_stop_rx.clone(),
+        );
     }
     if let Some(s) = active_v6.read().await.clone() {
-        spawn_recv(s, tx_in.clone(), metrics.clone(), last_send.clone(), gen_stop_rx.clone());
+        spawn_recv(
+            s,
+            tx_in.clone(),
+            metrics.clone(),
+            last_send.clone(),
+            health.clone(),
+            gen_stop_rx.clone(),
+        );
     }
 
     tokio::spawn(async move {
@@ -238,18 +344,38 @@ async fn spawn_udp_transport(
                     let _ = gen_stop_tx.send(true);
                     let (new_stop_tx, new_stop_rx) = watch::channel(false);
                     gen_stop_tx = new_stop_tx;
+                    if let Ok(mut list) = health.lock() {
+                        for entry in list.iter_mut() {
+                            entry.unanswered = 0;
+                            entry.cooldown_until = None;
+                        }
+                    }
                     if has_v4 {
                         if let Ok(s) = UdpSocket::bind("0.0.0.0:0").await {
                             let arc = Arc::new(s);
                             *active_v4.write().await = Some(arc.clone());
-                            spawn_recv(arc, tx_in.clone(), metrics.clone(), last_send.clone(), new_stop_rx.clone());
+                            spawn_recv(
+                                arc,
+                                tx_in.clone(),
+                                metrics.clone(),
+                                last_send.clone(),
+                                health.clone(),
+                                new_stop_rx.clone(),
+                            );
                         }
                     }
                     if has_v6 {
                         if let Ok(s) = UdpSocket::bind("[::]:0").await {
                             let arc = Arc::new(s);
                             *active_v6.write().await = Some(arc.clone());
-                            spawn_recv(arc, tx_in.clone(), metrics.clone(), last_send.clone(), new_stop_rx.clone());
+                            spawn_recv(
+                                arc,
+                                tx_in.clone(),
+                                metrics.clone(),
+                                last_send.clone(),
+                                health.clone(),
+                                new_stop_rx.clone(),
+                            );
                         }
                     }
                 }
@@ -270,10 +396,10 @@ async fn spawn_udp_transport(
                             }
                         }
                         ResolverMode::RoundRobin => {
-                            let idx = rr_index.fetch_add(1, Ordering::Relaxed) % resolvers.len();
-                            let target = resolvers[idx];
-                            send_udp_one(&active_v4, &active_v6, target, &pkt).await;
-                            metrics.inc_queries_sent();
+                            if let Some(target) = pick_round_robin_resolver(&health, &rr_index) {
+                                send_udp_one(&active_v4, &active_v6, target, &pkt).await;
+                                metrics.inc_queries_sent();
+                            }
                         }
                     }
                 }
@@ -336,7 +462,7 @@ fn spawn_tcp_transport(
             let (mut reader, mut writer) = stream.into_split();
             let tx_in_clone = tx_in.clone();
             let metrics_r = metrics.clone();
-            let read_task = tokio::spawn(async move {
+            let mut read_task = tokio::spawn(async move {
                 let mut len_buf = [0u8; 2];
                 loop {
                     if reader.read_exact(&mut len_buf).await.is_err() {
@@ -364,6 +490,9 @@ fn spawn_tcp_transport(
                         if *shutdown.borrow() { closed = true; break; }
                     }
                     Ok(()) = rebind_rx.changed() => {
+                        break;
+                    }
+                    _ = &mut read_task => {
                         break;
                     }
                     maybe_pkt = rx_out.recv() => {
@@ -468,7 +597,7 @@ fn spawn_dot_transport(
             let (mut reader, mut writer) = tokio::io::split(tls);
             let tx_in_clone = tx_in.clone();
             let metrics_r = metrics.clone();
-            let read_task = tokio::spawn(async move {
+            let mut read_task = tokio::spawn(async move {
                 let mut len_buf = [0u8; 2];
                 loop {
                     if reader.read_exact(&mut len_buf).await.is_err() {
@@ -496,6 +625,9 @@ fn spawn_dot_transport(
                         if *shutdown.borrow() { closed = true; break; }
                     }
                     Ok(()) = rebind_rx.changed() => {
+                        break;
+                    }
+                    _ = &mut read_task => {
                         break;
                     }
                     maybe_pkt = rx_out.recv() => {
@@ -571,11 +703,77 @@ impl ParsedDohUrl {
     }
 }
 
+enum DohStream {
+    Tls(tokio_rustls::client::TlsStream<TcpStream>),
+    Plain(TcpStream),
+}
+
+impl DohStream {
+    async fn connect(
+        url: &ParsedDohUrl,
+        connector: Option<&TlsConnector>,
+        server_name: Option<&ServerName<'static>>,
+    ) -> Result<Self, String> {
+        let addr = format!("{}:{}", url.host, url.port);
+        let tcp = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect(&addr))
+            .await
+            .map_err(|_| "DoH connect timeout".to_string())?
+            .map_err(|e| format!("DoH connect error: {e}"))?;
+        let _ = tcp.set_nodelay(true);
+
+        if let (Some(conn), Some(sni)) = (connector, server_name) {
+            let tls = tokio::time::timeout(Duration::from_secs(12), conn.connect(sni.clone(), tcp))
+                .await
+                .map_err(|_| "DoH TLS handshake timeout".to_string())?
+                .map_err(|e| format!("DoH TLS error: {e}"))?;
+            Ok(Self::Tls(tls))
+        } else {
+            Ok(Self::Plain(tcp))
+        }
+    }
+
+    async fn exchange(
+        &mut self,
+        url: &ParsedDohUrl,
+        query: &[u8],
+    ) -> Result<(DohOutcome, bool), String> {
+        let req = format!(
+            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/dns-message\r\nAccept: application/dns-message\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+            url.path,
+            url.host,
+            query.len()
+        );
+        match self {
+            Self::Tls(s) => {
+                s.write_all(req.as_bytes())
+                    .await
+                    .map_err(|e| format!("DoH write error: {e}"))?;
+                s.write_all(query)
+                    .await
+                    .map_err(|e| format!("DoH write body error: {e}"))?;
+                s.flush().await.map_err(|e| format!("DoH flush: {e}"))?;
+                read_http_dns_response(s).await
+            }
+            Self::Plain(s) => {
+                s.write_all(req.as_bytes())
+                    .await
+                    .map_err(|e| format!("DoH write error: {e}"))?;
+                s.write_all(query)
+                    .await
+                    .map_err(|e| format!("DoH write body error: {e}"))?;
+                s.flush().await.map_err(|e| format!("DoH flush: {e}"))?;
+                read_http_dns_response(s).await
+            }
+        }
+    }
+}
+
 fn spawn_doh_transport(
     url: ParsedDohUrl,
     rx_out: mpsc::Receiver<Vec<u8>>,
     tx_in: mpsc::Sender<Vec<u8>>,
     metrics: Arc<TunnelMetrics>,
+    rebind_rx: watch::Receiver<u64>,
     shutdown: watch::Receiver<bool>,
 ) -> Result<(), String> {
     let connector = if url.tls {
@@ -602,13 +800,19 @@ fn spawn_doh_transport(
         let url = url.clone();
         let connector = connector.clone();
         let server_name = server_name.clone();
+        let mut rebind_rx = rebind_rx.clone();
         let mut shutdown = shutdown.clone();
 
         tokio::spawn(async move {
+            let mut cached: Option<DohStream> = None;
             loop {
                 let pkt = tokio::select! {
                     _ = shutdown.changed() => {
                         if *shutdown.borrow() { break; }
+                        continue;
+                    }
+                    Ok(()) = rebind_rx.changed() => {
+                        cached = None;
                         continue;
                     }
                     maybe = async { rx_shared.lock().await.recv().await } => {
@@ -621,7 +825,51 @@ fn spawn_doh_transport(
 
                 metrics.inc_queries_sent();
                 let started = Instant::now();
-                match doh_exchange_once(&url, connector.as_ref(), server_name.as_ref(), &pkt).await {
+
+                // Reuse persistent connection if available; retry once with a fresh connection
+                // if the server closed an idle keep-alive socket.
+                let res = if let Some(mut stream) = cached.take() {
+                    match stream.exchange(&url, &pkt).await {
+                        Ok((outcome, keep_alive)) => {
+                            if keep_alive {
+                                cached = Some(stream);
+                            }
+                            Ok(outcome)
+                        }
+                        Err(_) => {
+                            // Stale keep-alive connection; reconnect once immediately.
+                            match DohStream::connect(&url, connector.as_ref(), server_name.as_ref())
+                                .await
+                            {
+                                Ok(mut fresh) => match fresh.exchange(&url, &pkt).await {
+                                    Ok((outcome, keep_alive)) => {
+                                        if keep_alive {
+                                            cached = Some(fresh);
+                                        }
+                                        Ok(outcome)
+                                    }
+                                    Err(e) => Err(e),
+                                },
+                                Err(e) => Err(e),
+                            }
+                        }
+                    }
+                } else {
+                    match DohStream::connect(&url, connector.as_ref(), server_name.as_ref()).await {
+                        Ok(mut fresh) => match fresh.exchange(&url, &pkt).await {
+                            Ok((outcome, keep_alive)) => {
+                                if keep_alive {
+                                    cached = Some(fresh);
+                                }
+                                Ok(outcome)
+                            }
+                            Err(e) => Err(e),
+                        },
+                        Err(e) => Err(e),
+                    }
+                };
+
+                match res {
                     Ok(DohOutcome::Response(resp)) => {
                         metrics.inc_responses_recv();
                         let rtt = started.elapsed().as_millis().min(60_000) as u32;
@@ -633,9 +881,11 @@ fn spawn_doh_transport(
                         }
                     }
                     Ok(DohOutcome::RateLimited(retry_secs)) => {
+                        cached = None;
                         tokio::time::sleep(Duration::from_secs(retry_secs.clamp(1, 30))).await;
                     }
                     Err(e) => {
+                        cached = None;
                         log::debug!("DoH request failed: {e}");
                         tokio::time::sleep(Duration::from_millis(400)).await;
                     }
@@ -652,57 +902,9 @@ enum DohOutcome {
     RateLimited(u64),
 }
 
-async fn doh_exchange_once(
-    url: &ParsedDohUrl,
-    connector: Option<&TlsConnector>,
-    server_name: Option<&ServerName<'static>>,
-    query: &[u8],
-) -> Result<DohOutcome, String> {
-    let addr = format!("{}:{}", url.host, url.port);
-    let tcp = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect(&addr))
-        .await
-        .map_err(|_| "DoH connect timeout".to_string())?
-        .map_err(|e| format!("DoH connect error: {e}"))?;
-    let _ = tcp.set_nodelay(true);
-
-    let req = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/dns-message\r\nAccept: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        url.path,
-        url.host,
-        query.len()
-    );
-
-    if let (Some(conn), Some(sni)) = (connector, server_name) {
-        let mut tls = tokio::time::timeout(Duration::from_secs(12), conn.connect(sni.clone(), tcp))
-            .await
-            .map_err(|_| "DoH TLS handshake timeout".to_string())?
-            .map_err(|e| format!("DoH TLS error: {e}"))?;
-        tls.write_all(req.as_bytes())
-            .await
-            .map_err(|e| format!("DoH write error: {e}"))?;
-        tls.write_all(query)
-            .await
-            .map_err(|e| format!("DoH write body error: {e}"))?;
-        tls.flush().await.map_err(|e| format!("DoH flush: {e}"))?;
-        read_http_dns_response(&mut tls).await
-    } else {
-        let mut plain = tcp;
-        plain
-            .write_all(req.as_bytes())
-            .await
-            .map_err(|e| format!("DoH write error: {e}"))?;
-        plain
-            .write_all(query)
-            .await
-            .map_err(|e| format!("DoH write body error: {e}"))?;
-        plain.flush().await.map_err(|e| format!("DoH flush: {e}"))?;
-        read_http_dns_response(&mut plain).await
-    }
-}
-
 async fn read_http_dns_response<S: tokio::io::AsyncRead + Unpin>(
     stream: &mut S,
-) -> Result<DohOutcome, String> {
+) -> Result<(DohOutcome, bool), String> {
     let mut raw = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
@@ -742,12 +944,20 @@ async fn read_http_dns_response<S: tokio::io::AsyncRead + Unpin>(
                 }
             })
             .unwrap_or(5);
-        return Ok(DohOutcome::RateLimited(retry));
+        return Ok((DohOutcome::RateLimited(retry), false));
     }
     if status_code != 200 {
         return Err(format!("DoH HTTP status {status_code}"));
     }
 
+    let peer_wants_close = header_str.lines().any(|line| {
+        line.split_once(':')
+            .map(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("connection")
+                    && v.to_ascii_lowercase().contains("close")
+            })
+            .unwrap_or(false)
+    });
     let is_chunked = header_str.lines().any(|line| {
         line.split_once(':')
             .map(|(k, v)| {
@@ -766,18 +976,23 @@ async fn read_http_dns_response<S: tokio::io::AsyncRead + Unpin>(
     });
 
     let mut body = raw[header_end..].to_vec();
+    let mut can_keep_alive = !peer_wants_close && (content_len.is_some() || is_chunked);
+
     while body.len() < MAX_DNS_PACKET * 2 {
         if let Some(cl) = content_len {
             if body.len() >= cl {
                 body.truncate(cl);
                 break;
             }
+        } else if is_chunked && chunked_is_complete(&body) {
+            break;
         }
         let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp))
             .await
             .unwrap_or(Ok(0))
             .unwrap_or(0);
         if n == 0 {
+            can_keep_alive = false;
             break;
         }
         body.extend_from_slice(&tmp[..n]);
@@ -789,7 +1004,34 @@ async fn read_http_dns_response<S: tokio::io::AsyncRead + Unpin>(
     if body.len() < 12 {
         return Err("DoH DNS body too short".to_string());
     }
-    Ok(DohOutcome::Response(body))
+    Ok((DohOutcome::Response(body), can_keep_alive))
+}
+
+fn chunked_is_complete(input: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos < input.len() {
+        let Some(crlf) = input[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return false;
+        };
+        let size_str = std::str::from_utf8(&input[pos..pos + crlf])
+            .unwrap_or("0")
+            .split(';')
+            .next()
+            .unwrap_or("0")
+            .trim();
+        let Ok(size) = usize::from_str_radix(size_str, 16) else {
+            return false;
+        };
+        pos += crlf + 2;
+        if size == 0 {
+            return pos + 2 <= input.len() && &input[pos..pos + 2] == b"\r\n";
+        }
+        if pos + size + 2 > input.len() {
+            return false;
+        }
+        pos += size + 2;
+    }
+    false
 }
 
 fn decode_chunked(input: &[u8]) -> Result<Vec<u8>, String> {
@@ -827,10 +1069,46 @@ pub struct ResolverProbeResult {
     pub supports_txt: bool,
     pub rtt_ms: u32,
     pub max_qname_len: usize,
+    pub probes_sent: u32,
+    pub success_count: u32,
     pub error: String,
 }
 
-/// Probes a UDP DNS resolver for reachability, RTT, EDNS0/TXT support, and safe QNAME length.
+async fn send_and_recv_dns(
+    sock: &UdpSocket,
+    target: SocketAddr,
+    query: &[u8],
+    expected_id: u16,
+    timeout: Duration,
+    buf: &mut [u8],
+) -> Option<(DnsMessage, u32)> {
+    let started = Instant::now();
+    if sock.send_to(query, target).await.is_err() {
+        return None;
+    }
+    let deadline = started + timeout;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let remain = deadline - now;
+        match tokio::time::timeout(remain, sock.recv_from(buf)).await {
+            Ok(Ok((n, _))) => {
+                if let Ok(parsed) = DnsMessage::decode(&buf[..n]) {
+                    if parsed.header.id == expected_id {
+                        let rtt = started.elapsed().as_millis().clamp(1, 60_000) as u32;
+                        return Some((parsed, rtt));
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Probes a UDP DNS resolver for reachability, multi-probe reliability, median RTT,
+/// EDNS0/TXT support, and safe QNAME length.
 pub async fn probe_resolver_udp(
     resolver: &str,
     domain: &str,
@@ -847,6 +1125,8 @@ pub async fn probe_resolver_udp(
                 supports_txt: false,
                 rtt_ms: 0,
                 max_qname_len: 0,
+                probes_sent: 0,
+                success_count: 0,
                 error: "Cannot resolve address".to_string(),
             };
         }
@@ -862,37 +1142,84 @@ pub async fn probe_resolver_udp(
                 supports_txt: false,
                 rtt_ms: 0,
                 max_qname_len: 0,
+                probes_sent: 0,
+                success_count: 0,
                 error: e,
             };
         }
     };
 
     let timeout = Duration::from_millis(timeout_ms.clamp(300, 10_000));
+    let per_probe_timeout = timeout.min(Duration::from_millis(1200));
     let base_domain = if domain.trim().is_empty() {
         "example.com"
     } else {
         domain.trim().trim_end_matches('.')
     };
 
-    // 1. Basic TXT + EDNS0 probe
-    let probe_name = match DnsName::parse(&format!("p{:04x}.{base_domain}", rand::random::<u16>())) {
-        Ok(n) => n,
-        Err(e) => {
-            return ResolverProbeResult {
-                resolver: resolver.to_string(),
-                reachable: false,
-                supports_edns0: false,
-                supports_txt: false,
-                rtt_ms: 0,
-                max_qname_len: 0,
-                error: e,
-            };
+    // 1. Multi-packet TXT + EDNS0 probe (up to 3 spaced packets for reliability & median RTT).
+    // Stop early after 2 consecutive timeouts so dead resolvers do not stall Auto-Tune.
+    let mut buf = vec![0u8; MAX_DNS_PACKET];
+    let mut rtts: Vec<u32> = Vec::with_capacity(3);
+    let mut probes_sent = 0u32;
+    let mut success_count = 0u32;
+    let mut supports_txt = false;
+    let mut supports_edns0 = false;
+
+    for attempt in 0..3u32 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(35)).await;
         }
-    };
-    let id: u16 = rand::random();
-    let msg = DnsMessage::new_query(id, probe_name, RR_TXT, 1232, true).encode();
-    let started = Instant::now();
-    if let Err(e) = sock.send_to(&msg, target).await {
+        let probe_name = match DnsName::parse(&format!(
+            "p{:04x}{:x}.{base_domain}",
+            rand::random::<u16>(),
+            attempt
+        )) {
+            Ok(n) => n,
+            Err(e) => {
+                return ResolverProbeResult {
+                    resolver: resolver.to_string(),
+                    reachable: false,
+                    supports_edns0: false,
+                    supports_txt: false,
+                    rtt_ms: 0,
+                    max_qname_len: 0,
+                    probes_sent,
+                    success_count,
+                    error: e,
+                };
+            }
+        };
+        let id: u16 = rand::random();
+        let msg = DnsMessage::new_query(id, probe_name, RR_TXT, 1232, true).encode();
+        probes_sent += 1;
+
+        if let Some((parsed, rtt)) =
+            send_and_recv_dns(&sock, target, &msg, id, per_probe_timeout, &mut buf).await
+        {
+            let rcode = parsed.header.rcode();
+            // NOERROR(0) or NXDOMAIN(3) both confirm the resolver processed the TXT/EDNS0 query cleanly.
+            let ok_rcode = rcode == RCODE_NOERROR || rcode == 3;
+            let edns = parsed
+                .additionals
+                .iter()
+                .any(|r| r.rtype == crate::dns::wire::RR_OPT)
+                || ok_rcode;
+            if ok_rcode {
+                supports_txt = true;
+            }
+            if edns {
+                supports_edns0 = true;
+            }
+            success_count += 1;
+            rtts.push(rtt);
+        } else if attempt == 1 && success_count == 0 {
+            // Two consecutive misses: resolver is unreachable on UDP.
+            break;
+        }
+    }
+
+    if success_count == 0 {
         return ResolverProbeResult {
             resolver: resolver.to_string(),
             reachable: false,
@@ -900,62 +1227,57 @@ pub async fn probe_resolver_udp(
             supports_txt: false,
             rtt_ms: 0,
             max_qname_len: 0,
-            error: format!("Send failed: {e}"),
+            probes_sent,
+            success_count: 0,
+            error: "Timeout".to_string(),
         };
     }
 
-    let mut buf = vec![0u8; MAX_DNS_PACKET];
-    let resp = match tokio::time::timeout(timeout, sock.recv_from(&mut buf)).await {
-        Ok(Ok((n, _))) => DnsMessage::decode(&buf[..n]).ok(),
-        _ => None,
-    };
-    let rtt_ms = started.elapsed().as_millis().min(60_000) as u32;
+    rtts.sort_unstable();
+    let rtt_ms = rtts[rtts.len() / 2];
 
-    let Some(parsed) = resp else {
-        return ResolverProbeResult {
-            resolver: resolver.to_string(),
-            reachable: false,
-            supports_edns0: false,
-            supports_txt: false,
-            rtt_ms: 0,
-            max_qname_len: 0,
-            error: "Timeout".to_string(),
-        };
-    };
-
-    let rcode = parsed.header.rcode();
-    // NOERROR(0) or NXDOMAIN(3) both confirm the resolver processed the TXT/EDNS0 query cleanly.
-    let ok_rcode = rcode == RCODE_NOERROR || rcode == 3;
-    let supports_edns0 = parsed.additionals.iter().any(|r| r.rtype == crate::dns::wire::RR_OPT)
-        || ok_rcode;
-
-    // 2. Test long QNAME support (step down from 220 -> 150 -> 101)
+    // 2. Test long QNAME support (step down from 220 -> 160 -> 120 -> 101) with random nonce prefix
+    // to prevent stale negative-cache hits from earlier probes.
     let mut best_qname = 63usize;
+    let qname_timeout = timeout.min(Duration::from_millis(1200));
     for &target_len in &[220usize, 160, 120, 101] {
         if target_len <= base_domain.len() + 6 {
             continue;
         }
         let needed = target_len - base_domain.len() - 1;
+        let nonce = format!("q{:04x}", rand::random::<u16>());
         let mut labels = Vec::new();
         let mut rem = needed;
+        let mut first = true;
         while rem > 0 {
             let chunk = rem.min(50);
-            let s: String = (0..chunk).map(|i| (b'a' + ((i % 26) as u8)) as char).collect();
+            let s: String = if first && chunk >= nonce.len() {
+                first = false;
+                let mut head = nonce.clone();
+                for i in nonce.len()..chunk {
+                    head.push((b'a' + ((i % 26) as u8)) as char);
+                }
+                head
+            } else {
+                first = false;
+                (0..chunk)
+                    .map(|i| (b'a' + ((i % 26) as u8)) as char)
+                    .collect()
+            };
             labels.push(s);
             rem = rem.saturating_sub(chunk + 1);
         }
         let qstr = format!("{}.{base_domain}", labels.join("."));
         if let Ok(qname) = DnsName::parse(&qstr) {
-            let q = DnsMessage::new_query(rand::random(), qname, RR_TXT, 1232, true).encode();
-            if sock.send_to(&q, target).await.is_ok() {
-                if let Ok(Ok((n, _))) = tokio::time::timeout(timeout, sock.recv_from(&mut buf)).await {
-                    if let Ok(r) = DnsMessage::decode(&buf[..n]) {
-                        let rc = r.header.rcode();
-                        if rc == RCODE_NOERROR || rc == 3 {
-                            best_qname = target_len;
-                            break;
-                        }
-                    }
+            let qid: u16 = rand::random();
+            let q = DnsMessage::new_query(qid, qname, RR_TXT, 1232, true).encode();
+            if let Some((r, _)) =
+                send_and_recv_dns(&sock, target, &q, qid, qname_timeout, &mut buf).await
+            {
+                let rc = r.header.rcode();
+                if rc == RCODE_NOERROR || rc == 3 {
+                    best_qname = target_len;
+                    break;
                 }
             }
         }
@@ -965,9 +1287,88 @@ pub async fn probe_resolver_udp(
         resolver: resolver.to_string(),
         reachable: true,
         supports_edns0,
-        supports_txt: ok_rcode,
+        supports_txt,
         rtt_ms,
         max_qname_len: best_qname,
+        probes_sent,
+        success_count,
         error: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn udp_resolver_health_deprioritizes_dead_resolver() {
+        let dead: SocketAddr = "198.51.100.1:53".parse().unwrap();
+        let good: SocketAddr = "198.51.100.2:53".parse().unwrap();
+        let health = std::sync::Mutex::new(vec![
+            ResolverHealth {
+                addr: dead,
+                unanswered: 0,
+                cooldown_until: None,
+            },
+            ResolverHealth {
+                addr: good,
+                unanswered: 0,
+                cooldown_until: None,
+            },
+        ]);
+        let rr = AtomicUsize::new(0);
+
+        // Simulate queries where `good` always replies and `dead` never replies.
+        for _ in 0..(RESOLVER_FAIL_THRESHOLD * 2 + 2) {
+            let picked = pick_round_robin_resolver(&health, &rr).unwrap();
+            if picked == good {
+                mark_resolver_reply(&health, good);
+            }
+        }
+
+        // Now `dead` must be on cooldown and all subsequent picks should go to `good`.
+        for _ in 0..10 {
+            let picked = pick_round_robin_resolver(&health, &rr).unwrap();
+            assert_eq!(picked, good);
+            mark_resolver_reply(&health, good);
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_resolver_udp_measures_multi_probe_reliability() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+
+        let srv_task = tokio::spawn(async move {
+            let mut buf = vec![0u8; MAX_DNS_PACKET];
+            for _ in 0..4 {
+                let Ok((n, from)) = server.recv_from(&mut buf).await else {
+                    break;
+                };
+                if let Ok(req) = DnsMessage::decode(&buf[..n]) {
+                    let resp = DnsMessage {
+                        header: crate::dns::wire::DnsHeader {
+                            id: req.header.id,
+                            flags: 0x8180,
+                        },
+                        questions: req.questions,
+                        answers: Vec::new(),
+                        authorities: Vec::new(),
+                        additionals: Vec::new(),
+                    };
+                    let _ = server.send_to(&resp.encode(), from).await;
+                }
+            }
+        });
+
+        let res = probe_resolver_udp(&addr.to_string(), "t.example.com", 1500).await;
+        let _ = srv_task.await;
+
+        assert!(res.reachable);
+        assert!(res.supports_txt);
+        assert_eq!(res.probes_sent, 3);
+        assert_eq!(res.success_count, 3);
+        assert_eq!(res.max_qname_len, 220);
+        assert!(res.rtt_ms >= 1);
     }
 }

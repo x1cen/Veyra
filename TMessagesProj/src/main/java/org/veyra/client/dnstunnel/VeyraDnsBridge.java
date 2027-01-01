@@ -69,7 +69,16 @@ public final class VeyraDnsBridge {
         public boolean supportsTxt;
         public int rttMs;
         public int maxQnameLen;
+        public int probesSent = 1;
+        public int successCount;
         public String error = "";
+
+        public int successRatePercent() {
+            if (probesSent <= 0) {
+                return reachable ? 100 : 0;
+            }
+            return Math.max(0, Math.min(100, (successCount * 100) / probesSent));
+        }
 
         public static ProbeResult fromJson(String fallbackResolver, String json) {
             ProbeResult r = new ProbeResult();
@@ -86,6 +95,8 @@ public final class VeyraDnsBridge {
                 r.supportsTxt = o.optBoolean("supports_txt", false);
                 r.rttMs = o.optInt("rtt_ms", 0);
                 r.maxQnameLen = o.optInt("max_qname_len", 0);
+                r.probesSent = o.optInt("probes_sent", r.reachable ? 1 : 0);
+                r.successCount = o.optInt("success_count", r.reachable ? r.probesSent : 0);
                 r.error = o.optString("error", "");
             } catch (Throwable t) {
                 r.error = t.getMessage() != null ? t.getMessage() : "Parse error";

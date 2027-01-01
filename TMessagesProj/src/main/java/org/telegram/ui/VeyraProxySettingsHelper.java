@@ -1,15 +1,10 @@
 package org.telegram.ui;
 
 import android.content.Context;
-import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.transition.ChangeBounds;
-import android.transition.Fade;
-import android.transition.TransitionManager;
-import android.transition.TransitionSet;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -32,7 +27,6 @@ import org.telegram.ui.Cells.ShadowSectionCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.BulletinFactory;
-import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.utils.proxy.ProxySettings;
@@ -43,15 +37,14 @@ import org.veyra.client.dnstunnel.VeyraDnsTunnelManager;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.function.Consumer;
 
 /**
  * Telegram-native UI helper for DNS Tunnel protocols (DNSTT, Slipstream, NoizDNS, VayDNS)
  * embedded directly inside {@link ProxySettingsActivity}.
  *
- * Keeps all DNS-specific inline inputs, resolver Auto-Tune, and collapsible Advanced Settings
- * visually identical to Telegram's proxy form while minimizing hooks in upstream code.
+ * Places Advanced Settings inside the upper options card (opening a dedicated
+ * {@link VeyraDnsAdvancedActivity} screen) and gives Auto-Tune Resolvers its own
+ * independent card right below.
  */
 final class VeyraProxySettingsHelper {
 
@@ -64,11 +57,9 @@ final class VeyraProxySettingsHelper {
     private String resolversDraft;
     private String dohUrlDraft;
     private boolean ignoreResolverChange;
-    private boolean advancedExpanded;
     private int lastAutoTuneMs;
     private ProxySettings.Type currentType = ProxySettings.Type.SOCKS5;
 
-    private LinearLayout rootLayout;
     private LinearLayout inputFieldsContainer;
     private FrameLayout pubkeyContainer;
     private EditTextBoldCursor pubkeyField;
@@ -76,10 +67,9 @@ final class VeyraProxySettingsHelper {
     private EditTextBoldCursor resolverField;
 
     private TextCheckCell autoLightCell;
+    private TextSettingsCell advancedSettingsCell;
     private TextSettingsCell autoTuneCell;
-    private TextSettingsCell advancedToggleCell;
-    private LinearLayout advancedContainer;
-    private ShadowSectionCell dnsToolsShadow;
+    private ShadowSectionCell autoTuneShadow;
 
     VeyraProxySettingsHelper(
             BaseFragment fragment,
@@ -158,14 +148,14 @@ final class VeyraProxySettingsHelper {
     }
 
     /**
-     * Adds Auto-Enable Light Mode (inside the routing options card) and the DNS Tools / Advanced
-     * Settings card directly into ProxySettingsActivity's {@code linearLayout2}.
+     * Places Auto-Enable Light Mode and Advanced Settings inside the upper routing options card
+     * (right before {@code routingOptionsShadow}), and gives Auto-Tune Resolvers its own
+     * independent card directly below {@code routingOptionsShadow}.
      */
     void attachOptionRows(LinearLayout linearLayout2, ShadowSectionCell routingOptionsShadow) {
-        this.rootLayout = linearLayout2;
-
-        // Place Auto-Enable Light Mode right before routingOptionsShadow (same rounded card as Calls / In-App Browser).
         int shadowIdx = linearLayout2.indexOfChild(routingOptionsShadow);
+        int insertUpper = shadowIdx >= 0 ? shadowIdx : linearLayout2.getChildCount();
+
         autoLightCell = new TextCheckCell(context);
         ThemeBind.selectorBackground(autoLightCell, Theme.getSelectorDrawable(true),
                 ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
@@ -174,7 +164,7 @@ final class VeyraProxySettingsHelper {
                 "Limit automatic downloads while connected",
                 VeyraDnsTunnelManager.getInstance().isAutoLightMode(),
                 true,
-                false
+                true
         );
         autoLightCell.setOnClickListener(v -> {
             VeyraDnsTunnelManager mgr = VeyraDnsTunnelManager.getInstance();
@@ -183,41 +173,65 @@ final class VeyraProxySettingsHelper {
             autoLightCell.setChecked(next);
         });
         autoLightCell.setVisibility(View.GONE);
-        linearLayout2.addView(autoLightCell, shadowIdx >= 0 ? shadowIdx : linearLayout2.getChildCount(),
+        linearLayout2.addView(autoLightCell, insertUpper++,
                 LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        // Add DNS Tools & Advanced Settings card right after routingOptionsShadow (before Share).
+        advancedSettingsCell = new TextSettingsCell(context);
+        ThemeBind.selectorBackground(advancedSettingsCell, Theme.getSelectorDrawable(true),
+                ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
+        advancedSettingsCell.setOnClickListener(v -> openAdvancedSettings());
+        advancedSettingsCell.setVisibility(View.GONE);
+        linearLayout2.addView(advancedSettingsCell, insertUpper,
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        // Independent Auto-Tune Resolvers card right after routingOptionsShadow (before Share).
         int afterShadow = linearLayout2.indexOfChild(routingOptionsShadow) + 1;
 
         autoTuneCell = new TextSettingsCell(context);
         ThemeBind.selectorBackground(autoTuneCell, Theme.getSelectorDrawable(true),
                 ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
-        autoTuneCell.setText("Auto-Tune Resolvers", true);
+        autoTuneCell.setText("Auto-Tune Resolvers", false);
         ThemeBind.textColor(autoTuneCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
         autoTuneCell.setOnClickListener(v -> runAutoTune());
         autoTuneCell.setVisibility(View.GONE);
-        linearLayout2.addView(autoTuneCell, afterShadow++, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        linearLayout2.addView(autoTuneCell, afterShadow++,
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        advancedToggleCell = new TextSettingsCell(context);
-        ThemeBind.selectorBackground(advancedToggleCell, Theme.getSelectorDrawable(true),
-                ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
-        advancedToggleCell.setOnClickListener(v -> {
-            advancedExpanded = !advancedExpanded;
-            animateLayoutChange();
-            rebuildAdvancedRows();
-            updateAdvancedHeaderRow();
-        });
-        advancedToggleCell.setVisibility(View.GONE);
-        linearLayout2.addView(advancedToggleCell, afterShadow++, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        autoTuneShadow = new ShadowSectionCell(context);
+        autoTuneShadow.setVisibility(View.GONE);
+        linearLayout2.addView(autoTuneShadow, afterShadow,
+                LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    }
 
-        advancedContainer = new LinearLayout(context);
-        advancedContainer.setOrientation(LinearLayout.VERTICAL);
-        advancedContainer.setVisibility(View.GONE);
-        linearLayout2.addView(advancedContainer, afterShadow++, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    private void openAdvancedSettings() {
+        if (fragment.getParentActivity() == null || !VeyraDnsProxy.isDnsType(currentType)) {
+            return;
+        }
+        if (isDohActive(currentType)) {
+            profile.dohUrl = dohUrlDraft != null ? dohUrlDraft.trim() : "";
+        } else {
+            profile.setResolversFromText(resolversDraft);
+        }
+        fragment.presentFragment(new VeyraDnsAdvancedActivity(currentType, profile, this::onAdvancedChanged));
+    }
 
-        dnsToolsShadow = new ShadowSectionCell(context);
-        dnsToolsShadow.setVisibility(View.GONE);
-        linearLayout2.addView(dnsToolsShadow, afterShadow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    private void onAdvancedChanged() {
+        if (!VeyraDnsProxy.isDnsType(currentType)) {
+            return;
+        }
+        if (isDohActive(currentType)) {
+            dohUrlDraft = profile.dohUrl != null ? profile.dohUrl : "";
+        } else {
+            if (TextUtils.isEmpty(resolversDraft)) {
+                resolversDraft = "8.8.8.8:53, 1.1.1.1:53";
+            }
+            profile.setResolversFromText(resolversDraft);
+        }
+        syncResolverFieldTextAndHint(false);
+        updateAutoTuneCardVisibility(true);
+        updateAdvancedHeaderRow();
+        onInfoTextChanged.run();
+        onValidationChanged.run();
     }
 
     /** Moves IME focus to the next visible input field inside {@code inputFieldsContainer}. */
@@ -298,37 +312,31 @@ final class VeyraProxySettingsHelper {
                 autoLightCell.setChecked(VeyraDnsTunnelManager.getInstance().isAutoLightMode());
             }
         }
+        if (advancedSettingsCell != null) {
+            advancedSettingsCell.setVisibility(isDns ? View.VISIBLE : View.GONE);
+        }
 
-        updateToolsCardVisibility(isDns);
+        updateAutoTuneCardVisibility(isDns);
         if (isDns) {
             updateAdvancedHeaderRow();
-            if (advancedExpanded) {
-                rebuildAdvancedRows();
-            }
         }
     }
 
-    private void updateToolsCardVisibility(boolean isDns) {
+    private void updateAutoTuneCardVisibility(boolean isDns) {
         boolean showAutoTune = isDns && !isDohActive(currentType);
         if (autoTuneCell != null) {
             autoTuneCell.setVisibility(showAutoTune ? View.VISIBLE : View.GONE);
             if (showAutoTune) {
                 if (lastAutoTuneMs > 0) {
-                    autoTuneCell.setTextAndValue("Auto-Tune Resolvers", lastAutoTuneMs + " ms", true);
+                    autoTuneCell.setTextAndValue("Auto-Tune Resolvers", lastAutoTuneMs + " ms", false);
                 } else {
-                    autoTuneCell.setText("Auto-Tune Resolvers", true);
+                    autoTuneCell.setText("Auto-Tune Resolvers", false);
                 }
                 ThemeBind.textColor(autoTuneCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
             }
         }
-        if (advancedToggleCell != null) {
-            advancedToggleCell.setVisibility(isDns ? View.VISIBLE : View.GONE);
-        }
-        if (advancedContainer != null) {
-            advancedContainer.setVisibility(isDns && advancedExpanded ? View.VISIBLE : View.GONE);
-        }
-        if (dnsToolsShadow != null) {
-            dnsToolsShadow.setVisibility(isDns ? View.VISIBLE : View.GONE);
+        if (autoTuneShadow != null) {
+            autoTuneShadow.setVisibility(showAutoTune ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -348,18 +356,20 @@ final class VeyraProxySettingsHelper {
     }
 
     private void updateAdvancedHeaderRow() {
-        if (advancedToggleCell == null) {
+        if (advancedSettingsCell == null) {
             return;
         }
         String summary;
-        if (advancedExpanded) {
-            summary = "Hide";
-        } else if (currentType == ProxySettings.Type.SLIPSTREAM) {
+        if (currentType == ProxySettings.Type.SLIPSTREAM) {
             summary = VeyraDnsProfile.CC_DCUBIC.equalsIgnoreCase(profile.congestionControl) ? "DCUBIC" : "BBR";
         } else {
             summary = VeyraDnsProfile.transportDisplayName(profile.transport);
+            if (VeyraDnsProfile.TRANSPORT_UDP.equals(profile.transport)
+                    && VeyraDnsProfile.MODE_FANOUT.equals(profile.resolverMode)) {
+                summary = summary + " · Fanout";
+            }
         }
-        advancedToggleCell.setTextAndValue("Advanced Settings", summary, advancedExpanded);
+        advancedSettingsCell.setTextAndValue("Advanced Settings", summary, false);
     }
 
     void applyPastedSettings(
@@ -492,426 +502,6 @@ final class VeyraProxySettingsHelper {
         return field;
     }
 
-    private void rebuildAdvancedRows() {
-        if (advancedContainer == null) {
-            return;
-        }
-        advancedContainer.removeAllViews();
-        if (!advancedExpanded || !VeyraDnsProxy.isDnsType(currentType)) {
-            advancedContainer.setVisibility(View.GONE);
-            return;
-        }
-        advancedContainer.setVisibility(View.VISIBLE);
-
-        boolean isSlipstream = currentType == ProxySettings.Type.SLIPSTREAM;
-        boolean isNoiz = currentType == ProxySettings.Type.NOIZDNS;
-        boolean isVay = currentType == ProxySettings.Type.VAYDNS;
-
-        if (!isSlipstream) {
-            addValueRow("DNS Transport", VeyraDnsProfile.transportDisplayName(profile.transport), this::pickTransport);
-            if (VeyraDnsProfile.TRANSPORT_DOT.equals(profile.transport)) {
-                addValueRow("DoT Server Name",
-                        TextUtils.isEmpty(profile.dotSni) ? "Auto" : profile.dotSni,
-                        () -> editTextDialog("DoT Server Name", "dns.google", profile.dotSni, false, v -> {
-                            profile.dotSni = v.trim();
-                            refreshAdvancedUi();
-                        }));
-            }
-            if (VeyraDnsProfile.TRANSPORT_UDP.equals(profile.transport)) {
-                addValueRow("Resolver Mode",
-                        VeyraDnsProfile.MODE_FANOUT.equals(profile.resolverMode) ? "Fanout" : "Round-Robin",
-                        this::pickResolverMode);
-                if (!VeyraDnsProfile.MODE_FANOUT.equals(profile.resolverMode)) {
-                    addValueRow("Spread Count", String.valueOf(profile.rrSpreadCount),
-                            () -> editNumberDialog("Spread Count (1–16)", profile.rrSpreadCount, 1, 16, v -> {
-                                profile.rrSpreadCount = v;
-                                refreshAdvancedUi();
-                            }));
-                }
-            }
-            addCheckRow("Authoritative Mode", "Direct server IP without recursion", profile.authoritative, v -> {
-                profile.authoritative = v;
-                profile.setResolversFromText(resolversDraft);
-                refreshAdvancedUi();
-            });
-            addValueRow("EDNS0 Size", profile.edns0Size + " B",
-                    () -> editNumberDialog("EDNS0 Size (512–4096 B)", profile.edns0Size, 512, 4096, v -> {
-                        profile.edns0Size = v;
-                        refreshAdvancedUi();
-                    }));
-            addValueRow("Max Payload", profile.maxPayload <= 0 ? "Auto" : profile.maxPayload + " B",
-                    () -> editNumberDialog("Max Payload Bytes (0 = Auto)", profile.maxPayload, 0, 255, v -> {
-                        profile.maxPayload = v;
-                        refreshAdvancedUi();
-                    }));
-            addValueRow("Poll Timing",
-                    profile.initPollMs + "–" + profile.maxPollMs + " ms · " + profile.pollLimit,
-                    this::editPollTiming);
-        }
-
-        if (isNoiz) {
-            addCheckRow("Stealth Mode", "Variable DNS label lengths (25–40 chars)", profile.stealthMode, v -> {
-                profile.stealthMode = v;
-                refreshAdvancedUi();
-            });
-            addCheckRow("Zero-Pad Data Queries", "Skip padding on data queries", profile.noizZeroPad, v -> {
-                profile.noizZeroPad = v;
-                refreshAdvancedUi();
-            });
-            addCheckRow("Poll Jitter", "Randomize poll timing (±30%)", profile.pollJitter, v -> {
-                profile.pollJitter = v;
-                refreshAdvancedUi();
-            });
-            addCheckRow("Burst / Slow-Poll", "Fast bursts on traffic, slow when idle", profile.burstMode, v -> {
-                profile.burstMode = v;
-                refreshAdvancedUi();
-            });
-            addCheckRow("Cover Traffic", "Send occasional decoy DNS queries", profile.coverTraffic, v -> {
-                profile.coverTraffic = v;
-                refreshAdvancedUi();
-            });
-        }
-
-        if (isVay) {
-            addCheckRow("DNSTT Compatibility", "8-byte ClientID and DNSTT framing", profile.vaydnsCompat, v -> {
-                profile.vaydnsCompat = v;
-                refreshAdvancedUi();
-            });
-            if (!profile.vaydnsCompat) {
-                addValueRow("Client ID Length", profile.vaydnsClientIdLen + " B",
-                        () -> editNumberDialog("Client ID Length (1–8 bytes)", profile.vaydnsClientIdLen, 1, 8, v -> {
-                            profile.vaydnsClientIdLen = v;
-                            refreshAdvancedUi();
-                        }));
-            }
-            addValueRow("Record Type",
-                    profile.vaydnsRrType != null ? profile.vaydnsRrType.toUpperCase(Locale.US) : "TXT",
-                    this::pickVaydnsRrType);
-            addValueRow("Max QNAME Length",
-                    profile.vaydnsMaxQnameLen <= 0 ? "253" : String.valueOf(profile.vaydnsMaxQnameLen),
-                    () -> editNumberDialog("Max QNAME Length (63–253)", profile.vaydnsMaxQnameLen, 63, 253, v -> {
-                        profile.vaydnsMaxQnameLen = v;
-                        refreshAdvancedUi();
-                    }));
-            addValueRow("Max Labels",
-                    profile.vaydnsMaxNumLabels <= 0 ? "Auto" : String.valueOf(profile.vaydnsMaxNumLabels),
-                    () -> editNumberDialog("Max Subdomain Labels (0 = Auto)", profile.vaydnsMaxNumLabels, 0, 10, v -> {
-                        profile.vaydnsMaxNumLabels = v;
-                        refreshAdvancedUi();
-                    }));
-            addValueRow("Rate Limit",
-                    profile.vaydnsRps <= 0 ? "Unlimited" : profile.vaydnsRps + " req/s",
-                    () -> editNumberDialog("Max Requests/Sec (0 = Unlimited)", profile.vaydnsRps, 0, 5000, v -> {
-                        profile.vaydnsRps = v;
-                        refreshAdvancedUi();
-                    }));
-            addValueRow("Timeouts",
-                    (profile.vaydnsKeepaliveMs / 1000) + "s / "
-                            + (profile.vaydnsIdleTimeoutMs / 1000) + "s / "
-                            + (profile.vaydnsUdpTimeoutMs / 1000) + "s",
-                    this::editVaydnsTimeouts);
-        }
-
-        if (isSlipstream) {
-            addValueRow("Congestion Control",
-                    VeyraDnsProfile.CC_DCUBIC.equalsIgnoreCase(profile.congestionControl) ? "DCUBIC" : "BBR",
-                    this::pickCongestionControl);
-            addCheckRow("Authoritative Mode", "Direct Slipstream server IP", profile.authoritative, v -> {
-                profile.authoritative = v;
-                profile.setResolversFromText(resolversDraft);
-                refreshAdvancedUi();
-            });
-            addValueRow("Keep-Alive Interval", profile.keepAliveMs + " ms",
-                    () -> editNumberDialog("Keep-Alive Interval (ms)", profile.keepAliveMs, 0, 60000, v -> {
-                        profile.keepAliveMs = v;
-                        refreshAdvancedUi();
-                    }));
-            addValueRow("Idle Poll Interval", profile.idlePollMs + " ms",
-                    () -> editNumberDialog("Idle Poll Interval (ms)", profile.idlePollMs, 50, 10000, v -> {
-                        profile.idlePollMs = v;
-                        refreshAdvancedUi();
-                    }));
-            addValueRow("Idle Timeout", profile.idleTimeoutMs + " ms",
-                    () -> editNumberDialog("Idle Timeout (ms)", profile.idleTimeoutMs, 5000, 300000, v -> {
-                        profile.idleTimeoutMs = v;
-                        refreshAdvancedUi();
-                    }));
-            addCheckRow("GSO Segmentation", "Coalesce outgoing QUIC bursts", profile.gsoEnabled, v -> {
-                profile.gsoEnabled = v;
-                refreshAdvancedUi();
-            });
-            addValueRow("Pinned Certificate",
-                    !TextUtils.isEmpty(profile.pinnedCertPem) ? "Configured" : "None",
-                    () -> editTextDialog("Pinned Certificate", "PEM or 64-char SHA-256 hex", profile.pinnedCertPem, true, v -> {
-                        profile.pinnedCertPem = v.trim();
-                        refreshAdvancedUi();
-                    }));
-        }
-
-        TextSettingsCell resetCell = new TextSettingsCell(context);
-        ThemeBind.selectorBackground(resetCell, Theme.getSelectorDrawable(true),
-                ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
-        resetCell.setText("Reset to Defaults", false);
-        ThemeBind.textColor(resetCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
-        resetCell.setOnClickListener(v -> {
-            profile.resetAdvancedToOptimalDefaults();
-            dohUrlDraft = "";
-            if (TextUtils.isEmpty(resolversDraft)) {
-                resolversDraft = "8.8.8.8:53, 1.1.1.1:53";
-            }
-            profile.setResolversFromText(resolversDraft);
-            syncResolverFieldTextAndHint(true);
-            updateToolsCardVisibility(true);
-            onInfoTextChanged.run();
-            onValidationChanged.run();
-            refreshAdvancedUi();
-            BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, "Advanced settings reset").show();
-        });
-        advancedContainer.addView(resetCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-    }
-
-    private void addValueRow(String title, String value, Runnable onClick) {
-        TextSettingsCell cell = new TextSettingsCell(context);
-        ThemeBind.selectorBackground(cell, Theme.getSelectorDrawable(true),
-                ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
-        cell.setTextAndValue(title, value, true);
-        cell.setOnClickListener(v -> onClick.run());
-        advancedContainer.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-    }
-
-    private void addCheckRow(String title, String subtitle, boolean checked, Consumer<Boolean> onToggle) {
-        TextCheckCell cell = new TextCheckCell(context);
-        ThemeBind.selectorBackground(cell, Theme.getSelectorDrawable(true),
-                ThemeBind.of(Theme.key_windowBackgroundWhite), ThemeBind.of(Theme.key_listSelector));
-        cell.setTextAndValueAndCheck(title, subtitle, checked, true, true);
-        cell.setOnClickListener(v -> {
-            boolean next = !cell.isChecked();
-            cell.setChecked(next);
-            onToggle.accept(next);
-        });
-        advancedContainer.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-    }
-
-    private void refreshAdvancedUi() {
-        updateAdvancedHeaderRow();
-        rebuildAdvancedRows();
-    }
-
-    private void animateLayoutChange() {
-        if (rootLayout == null) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            TransitionManager.endTransitions(rootLayout);
-        }
-        TransitionSet ts = new TransitionSet()
-                .addTransition(new Fade(Fade.OUT))
-                .addTransition(new ChangeBounds())
-                .addTransition(new Fade(Fade.IN))
-                .setInterpolator(CubicBezierInterpolator.DEFAULT)
-                .setDuration(220);
-        TransitionManager.beginDelayedTransition(rootLayout, ts);
-    }
-
-    private void pickTransport() {
-        if (fragment.getParentActivity() == null) return;
-        final String[] keys = {
-                VeyraDnsProfile.TRANSPORT_UDP,
-                VeyraDnsProfile.TRANSPORT_TCP,
-                VeyraDnsProfile.TRANSPORT_DOT,
-                VeyraDnsProfile.TRANSPORT_DOH
-        };
-        CharSequence[] labels = {"UDP", "TCP (Port 53)", "DoT (TLS 853)", "DoH (HTTPS)"};
-        AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
-        b.setTitle("DNS Transport");
-        b.setItems(labels, (d, which) -> {
-            profile.transport = keys[which];
-            syncResolverFieldTextAndHint(true);
-            updateToolsCardVisibility(true);
-            onInfoTextChanged.run();
-            onValidationChanged.run();
-            refreshAdvancedUi();
-        });
-        fragment.showDialog(b.create());
-    }
-
-    private void pickResolverMode() {
-        if (fragment.getParentActivity() == null) return;
-        CharSequence[] labels = {"Round-Robin", "Fanout"};
-        AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
-        b.setTitle("Resolver Mode");
-        b.setItems(labels, (d, which) -> {
-            profile.resolverMode = which == 1 ? VeyraDnsProfile.MODE_FANOUT : VeyraDnsProfile.MODE_ROUND_ROBIN;
-            refreshAdvancedUi();
-        });
-        fragment.showDialog(b.create());
-    }
-
-    private void pickVaydnsRrType() {
-        if (fragment.getParentActivity() == null) return;
-        CharSequence[] labels = new CharSequence[VeyraDnsProfile.VAYDNS_RR_TYPES.length];
-        for (int i = 0; i < labels.length; i++) {
-            labels[i] = VeyraDnsProfile.VAYDNS_RR_TYPES[i].toUpperCase(Locale.US);
-        }
-        AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
-        b.setTitle("Record Type");
-        b.setItems(labels, (d, which) -> {
-            profile.vaydnsRrType = VeyraDnsProfile.VAYDNS_RR_TYPES[which];
-            refreshAdvancedUi();
-        });
-        fragment.showDialog(b.create());
-    }
-
-    private void pickCongestionControl() {
-        if (fragment.getParentActivity() == null) return;
-        CharSequence[] labels = {"BBR", "DCUBIC"};
-        AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
-        b.setTitle("Congestion Control");
-        b.setItems(labels, (d, which) -> {
-            profile.congestionControl = which == 1 ? VeyraDnsProfile.CC_DCUBIC : VeyraDnsProfile.CC_BBR;
-            refreshAdvancedUi();
-        });
-        fragment.showDialog(b.create());
-    }
-
-    private void editPollTiming() {
-        if (fragment.getParentActivity() == null) return;
-        CharSequence[] items = {
-                "Initial Poll Delay (" + profile.initPollMs + " ms)",
-                "Maximum Poll Delay (" + profile.maxPollMs + " ms)",
-                "Poll Burst Limit (" + profile.pollLimit + ")"
-        };
-        AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
-        b.setTitle("Poll Timing");
-        b.setItems(items, (d, which) -> {
-            if (which == 0) {
-                editNumberDialog("Initial Poll Delay (ms)", profile.initPollMs, 10, 5000, v -> {
-                    profile.initPollMs = v;
-                    refreshAdvancedUi();
-                });
-            } else if (which == 1) {
-                editNumberDialog("Maximum Poll Delay (ms)", profile.maxPollMs, 100, 15000, v -> {
-                    profile.maxPollMs = v;
-                    refreshAdvancedUi();
-                });
-            } else {
-                editNumberDialog("Poll Burst Limit (1–32)", profile.pollLimit, 1, 32, v -> {
-                    profile.pollLimit = v;
-                    refreshAdvancedUi();
-                });
-            }
-        });
-        fragment.showDialog(b.create());
-    }
-
-    private void editVaydnsTimeouts() {
-        if (fragment.getParentActivity() == null) return;
-        CharSequence[] items = {
-                "Keepalive (" + profile.vaydnsKeepaliveMs + " ms)",
-                "Idle Timeout (" + profile.vaydnsIdleTimeoutMs + " ms)",
-                "UDP Timeout (" + profile.vaydnsUdpTimeoutMs + " ms)"
-        };
-        AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
-        b.setTitle("Timeouts");
-        b.setItems(items, (d, which) -> {
-            if (which == 0) {
-                editNumberDialog("Keepalive (ms)", profile.vaydnsKeepaliveMs, 1000, 60000, v -> {
-                    profile.vaydnsKeepaliveMs = v;
-                    refreshAdvancedUi();
-                });
-            } else if (which == 1) {
-                editNumberDialog("Idle Timeout (ms)", profile.vaydnsIdleTimeoutMs, 5000, 300000, v -> {
-                    profile.vaydnsIdleTimeoutMs = v;
-                    refreshAdvancedUi();
-                });
-            } else {
-                editNumberDialog("UDP Timeout (ms)", profile.vaydnsUdpTimeoutMs, 1000, 60000, v -> {
-                    profile.vaydnsUdpTimeoutMs = v;
-                    refreshAdvancedUi();
-                });
-            }
-        });
-        fragment.showDialog(b.create());
-    }
-
-    private void editTextDialog(String title, String hint, String current, boolean multiline, Consumer<String> onSave) {
-        if (fragment.getParentActivity() == null) return;
-        EditTextBoldCursor field = new EditTextBoldCursor(fragment.getParentActivity());
-        field.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-        field.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
-        field.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint));
-        field.setHint(hint);
-        int inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
-        if (multiline) {
-            inputType |= InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-            field.setMaxLines(6);
-        } else {
-            field.setSingleLine(true);
-        }
-        field.setInputType(inputType);
-        field.setBackground(null);
-        field.setLineColors(Theme.getColor(Theme.key_dialogInputField),
-                Theme.getColor(Theme.key_dialogInputFieldActivated),
-                Theme.getColor(Theme.key_text_RedBold));
-        field.setCursorColor(Theme.getColor(Theme.key_dialogTextBlack));
-        field.setCursorSize(AndroidUtilities.dp(20));
-        field.setCursorWidth(1.5f);
-        field.setPadding(0, AndroidUtilities.dp(6), 0, AndroidUtilities.dp(6));
-        if (current != null) {
-            field.setText(current);
-            field.setSelection(current.length());
-        }
-
-        FrameLayout box = new FrameLayout(fragment.getParentActivity());
-        box.addView(field, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 4, 24, 8));
-
-        AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
-        b.setTitle(title);
-        b.setView(box);
-        b.setPositiveButton(LocaleController.getString(R.string.Save), (d, w) -> {
-            String val = field.getText() != null ? field.getText().toString() : "";
-            onSave.accept(val);
-        });
-        b.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        fragment.showDialog(b.create());
-    }
-
-    private void editNumberDialog(String title, int current, int min, int max, Consumer<Integer> onSave) {
-        if (fragment.getParentActivity() == null) return;
-        EditTextBoldCursor field = new EditTextBoldCursor(fragment.getParentActivity());
-        field.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-        field.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
-        field.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint));
-        field.setInputType(InputType.TYPE_CLASS_NUMBER);
-        field.setSingleLine(true);
-        field.setBackground(null);
-        field.setLineColors(Theme.getColor(Theme.key_dialogInputField),
-                Theme.getColor(Theme.key_dialogInputFieldActivated),
-                Theme.getColor(Theme.key_text_RedBold));
-        field.setCursorColor(Theme.getColor(Theme.key_dialogTextBlack));
-        field.setCursorSize(AndroidUtilities.dp(20));
-        field.setCursorWidth(1.5f);
-        field.setPadding(0, AndroidUtilities.dp(6), 0, AndroidUtilities.dp(6));
-        String s = String.valueOf(current);
-        field.setText(s);
-        field.setSelection(s.length());
-
-        FrameLayout box = new FrameLayout(fragment.getParentActivity());
-        box.addView(field, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 4, 24, 8));
-
-        AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
-        b.setTitle(title);
-        b.setView(box);
-        b.setPositiveButton(LocaleController.getString(R.string.Save), (d, w) -> {
-            try {
-                int parsed = Integer.parseInt(field.getText() != null ? field.getText().toString().trim() : "");
-                onSave.accept(Math.max(min, Math.min(max, parsed)));
-            } catch (NumberFormatException ignore) {
-                BulletinFactory.of(fragment).createErrorBulletin("Enter a valid number").show();
-            }
-        });
-        b.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        fragment.showDialog(b.create());
-    }
-
     private void runAutoTune() {
         if (fragment.getParentActivity() == null) return;
         final AlertDialog progress = new AlertDialog(fragment.getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
@@ -944,9 +534,11 @@ final class VeyraProxySettingsHelper {
         }
         final String domain = probeDomain;
         final String proto = VeyraDnsProxy.protocolForType(currentType);
+        final Context appContext = context.getApplicationContext();
 
         Utilities.globalQueue.postRunnable(() -> {
-            final VeyraDnsProber.AutoTuneResult res = VeyraDnsProber.probeAndAutoTune(candidates, domain, proto, 2500);
+            final VeyraDnsProber.AutoTuneResult res =
+                    VeyraDnsProber.probeAndAutoTune(appContext, candidates, domain, proto, 2500);
             AndroidUtilities.runOnUIThread(() -> {
                 try {
                     progress.dismiss();
@@ -965,18 +557,31 @@ final class VeyraProxySettingsHelper {
                 profile.resolvers = top;
                 resolversDraft = profile.getResolversEditableText();
                 lastAutoTuneMs = res.bestRttMs;
+
+                String tuningNote = "";
                 if (currentType == ProxySettings.Type.VAYDNS) {
                     profile.vaydnsMaxQnameLen = res.recommendedMaxQnameLen;
                     profile.vaydnsRps = res.recommendedRps;
+                    tuningNote = " · QNAME " + res.recommendedMaxQnameLen;
+                } else if (currentType == ProxySettings.Type.DNSTT || currentType == ProxySettings.Type.NOIZDNS) {
+                    if (res.recommendedMaxQnameLen < 220 && res.recommendedMaxPayload > 0) {
+                        profile.maxPayload = res.recommendedMaxPayload;
+                        tuningNote = " · Payload " + res.recommendedMaxPayload + " B";
+                    } else {
+                        profile.maxPayload = 0;
+                    }
                 }
+
                 syncResolverFieldTextAndHint(false);
-                updateToolsCardVisibility(VeyraDnsProxy.isDnsType(currentType));
-                if (advancedExpanded) {
-                    rebuildAdvancedRows();
-                }
+                updateAutoTuneCardVisibility(VeyraDnsProxy.isDnsType(currentType));
+                updateAdvancedHeaderRow();
                 onValidationChanged.run();
+
                 BulletinFactory.of(fragment)
-                        .createSimpleBulletin(R.raw.contact_check, "Selected " + top.size() + " resolvers (" + res.bestRttMs + " ms)")
+                        .createSimpleBulletin(
+                                R.raw.contact_check,
+                                "Selected " + top.size() + " resolvers (" + res.bestRttMs + " ms" + tuningNote + ")"
+                        )
                         .show();
             });
         });

@@ -183,8 +183,14 @@ public final class VeyraDnsTunnelManager {
 
         final long gen;
         synchronized (this) {
-            if (enabled && activeLocalPort > 0 && settings.equals(activeSettings) && VeyraDnsBridge.isRunning()) {
-                return activeLocalPort;
+            if (enabled && settings.equals(activeSettings)) {
+                if (activeLocalPort > 0 && VeyraDnsBridge.isRunning()) {
+                    return activeLocalPort;
+                }
+                if (activeLocalPort == 0) {
+                    // Startup for these exact settings is already in flight (e.g. multi-account init).
+                    return 0;
+                }
             }
             gen = ++startGeneration;
             activeSettings = settings;
@@ -501,11 +507,15 @@ public final class VeyraDnsTunnelManager {
     /** Called from {@code ConnectionsManager.checkConnection}: rebinds sockets on network switch. */
     public static void onNetworkChanged(boolean online, int networkType) {
         try {
-            boolean changed = (!INSTANCE.lastOnline && online)
-                    || (online && INSTANCE.lastNetworkType != -1 && INSTANCE.lastNetworkType != networkType);
-            INSTANCE.lastOnline = online;
-            INSTANCE.lastNetworkType = networkType;
-            if (changed && INSTANCE.enabled && VeyraDnsBridge.isRunning()) {
+            boolean shouldRebind;
+            synchronized (INSTANCE) {
+                boolean changed = (!INSTANCE.lastOnline && online)
+                        || (online && INSTANCE.lastNetworkType != -1 && INSTANCE.lastNetworkType != networkType);
+                INSTANCE.lastOnline = online;
+                INSTANCE.lastNetworkType = networkType;
+                shouldRebind = changed && INSTANCE.enabled;
+            }
+            if (shouldRebind && VeyraDnsBridge.isRunning()) {
                 INSTANCE.executor.execute(VeyraDnsBridge::rebindNetwork);
             }
         } catch (Throwable ignore) {
