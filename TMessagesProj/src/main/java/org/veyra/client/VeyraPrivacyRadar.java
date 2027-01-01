@@ -7,8 +7,9 @@ import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
-import android.graphics.PorterDuffColorFilter;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
@@ -41,6 +42,7 @@ import org.telegram.tlgen.TLGen_Update_updateEditMessage;
 import org.telegram.tlgen.TLGen_User;
 import org.telegram.tlgen.TLGen_Username;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
+import org.telegram.ui.ActionBar.Theme;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -1197,17 +1199,21 @@ public final class VeyraPrivacyRadar {
     private static final class AlertBadgeDrawable extends Drawable {
         private final Drawable baseIcon;
         private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cutoutPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF badgeRect = new RectF();
+        private final RectF cutoutRect = new RectF();
         private int count;
         private boolean highRisk;
+        private int currentAlpha = 255;
 
         AlertBadgeDrawable(Context context, int count, boolean highRisk) {
-            Drawable src = ContextCompat.getDrawable(context, R.drawable.msg_warning);
+            Drawable src = ContextCompat.getDrawable(context, R.drawable.msg_notifications);
             this.baseIcon = src != null ? src.mutate() : null;
-            this.textPaint.setColor(0xFFFFFFFF);
+            this.cutoutPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
             this.textPaint.setTextAlign(Paint.Align.CENTER);
             this.textPaint.setTypeface(AndroidUtilities.bold());
-            this.textPaint.setTextSize(AndroidUtilities.dp(10));
+            this.textPaint.setTextSize(AndroidUtilities.dp(9));
             update(count, highRisk);
         }
 
@@ -1222,38 +1228,90 @@ public final class VeyraPrivacyRadar {
 
         @Override
         public int getIntrinsicWidth() {
-            return AndroidUtilities.dp(24);
+            return AndroidUtilities.dp(28);
         }
 
         @Override
         public int getIntrinsicHeight() {
-            return AndroidUtilities.dp(24);
+            return AndroidUtilities.dp(28);
         }
 
         @Override
         public void draw(@NonNull Canvas canvas) {
             Rect bounds = getBounds();
-            int accent = highRisk ? 0xFFE53935 : 0xFFF59E0B;
             if (baseIcon != null) {
-                baseIcon.setBounds(bounds);
-                baseIcon.setColorFilter(new PorterDuffColorFilter(accent, PorterDuff.Mode.SRC_IN));
+                int iconW = baseIcon.getIntrinsicWidth() > 0 ? baseIcon.getIntrinsicWidth() : AndroidUtilities.dp(24);
+                int iconH = baseIcon.getIntrinsicHeight() > 0 ? baseIcon.getIntrinsicHeight() : AndroidUtilities.dp(24);
+                int cx = bounds.centerX();
+                int cy = bounds.centerY();
+                baseIcon.setBounds(cx - iconW / 2, cy - iconH / 2, cx + iconW / 2, cy + iconH / 2);
+            }
+
+            if (count <= 0) {
+                if (baseIcon != null) {
+                    baseIcon.draw(canvas);
+                }
+                return;
+            }
+
+            String label = count > 9 ? "9+" : String.valueOf(count);
+            float badgeH = AndroidUtilities.dp(13);
+            float textW = textPaint.measureText(label);
+            float badgeW = Math.max(badgeH, textW + AndroidUtilities.dp(6));
+            float right = bounds.right - AndroidUtilities.dp(0.5f);
+            float top = bounds.top + AndroidUtilities.dp(0.5f);
+            badgeRect.set(right - badgeW, top, right, top + badgeH);
+            float cutoutPad = AndroidUtilities.dp(1.5f);
+            cutoutRect.set(
+                    badgeRect.left - cutoutPad,
+                    badgeRect.top - cutoutPad,
+                    badgeRect.right + cutoutPad,
+                    badgeRect.bottom + cutoutPad
+            );
+
+            int save = canvas.saveLayer(
+                    bounds.left - cutoutPad,
+                    bounds.top - cutoutPad,
+                    bounds.right + cutoutPad,
+                    bounds.bottom + cutoutPad,
+                    null
+            );
+            if (baseIcon != null) {
                 baseIcon.draw(canvas);
             }
-            if (count > 0) {
-                String label = count > 9 ? "9+" : String.valueOf(count);
-                float r = AndroidUtilities.dp(7.5f);
-                float cx = bounds.right - AndroidUtilities.dp(2);
-                float cy = bounds.top + AndroidUtilities.dp(4);
-                badgePaint.setColor(accent);
-                canvas.drawCircle(cx, cy, r, badgePaint);
-                Paint.FontMetrics fm = textPaint.getFontMetrics();
-                float ty = cy - (fm.ascent + fm.descent) / 2f;
-                canvas.drawText(label, cx, ty, textPaint);
+            float cutoutR = cutoutRect.height() / 2f;
+            canvas.drawRoundRect(cutoutRect, cutoutR, cutoutR, cutoutPaint);
+
+            int badgeBg = highRisk
+                    ? Theme.getColor(Theme.key_text_RedBold)
+                    : Theme.getColor(Theme.key_chats_unreadCounter);
+            if (badgeBg == 0) {
+                badgeBg = highRisk ? 0xFFE53935 : 0xFF3390EC;
             }
+            int badgeText = highRisk
+                    ? 0xFFFFFFFF
+                    : Theme.getColor(Theme.key_chats_unreadCounterText);
+            if (badgeText == 0) {
+                badgeText = 0xFFFFFFFF;
+            }
+
+            badgePaint.setColor(badgeBg);
+            badgePaint.setAlpha(currentAlpha);
+            float r = badgeH / 2f;
+            canvas.drawRoundRect(badgeRect, r, r, badgePaint);
+
+            textPaint.setColor(badgeText);
+            textPaint.setAlpha(currentAlpha);
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            float ty = badgeRect.centerY() - (fm.ascent + fm.descent) / 2f;
+            canvas.drawText(label, badgeRect.centerX(), ty, textPaint);
+
+            canvas.restoreToCount(save);
         }
 
         @Override
         public void setAlpha(int alpha) {
+            currentAlpha = alpha;
             if (baseIcon != null) {
                 baseIcon.setAlpha(alpha);
             }
@@ -1263,7 +1321,9 @@ public final class VeyraPrivacyRadar {
 
         @Override
         public void setColorFilter(@Nullable ColorFilter colorFilter) {
-            // Preserve severity accent color so alert urgency stays immediately visible.
+            if (baseIcon != null) {
+                baseIcon.setColorFilter(colorFilter);
+            }
         }
 
         @Override

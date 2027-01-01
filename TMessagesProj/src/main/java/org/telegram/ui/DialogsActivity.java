@@ -3374,10 +3374,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         fragmentSearchFieldWatcher.setDoNotCloseAfterFieldEmpty();
 
         if (initialDialogsType == DIALOGS_TYPE_DEFAULT) {
-            // Veyra: conditional Security & Privacy Alert button right next to 3-dot menu (hidden until an unreviewed alert is detected)
+            // Veyra: Security & Privacy Alert bell button right next to 3-dot menu (always visible)
             veyraAlertItem = menu.addItem(991, org.veyra.client.VeyraPrivacyRadar.createAlertDrawable(context, currentAccount));
             veyraAlertItem.setContentDescription("Security Alerts");
-            veyraAlertItem.setVisibility(View.GONE);
             veyraAlertItem.setOnClickListener(v -> presentFragment(new VeyraPrivacyAlertsActivity()));
             veyraAlertItem.setOnLongClickListener(v -> {
                 presentFragment(new VeyraPrivacyAlertSettingsActivity());
@@ -14065,7 +14064,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     private void checkUi_menuItems() {
         checkUi_itemBackButtonVisibility();
-        checkUi_itemVeyraAlertVisibility(); // Veyra: show alert icon next to 3-dot menu only when unread alerts exist
+        checkUi_itemVeyraAlertVisibility(); // Veyra: keep alert bell next to 3-dot menu and update its badge
         checkUi_itemOptionsVisibility();
         checkUi_itemDownloadsVisibility();
         checkUi_itemSpeedVisibility();
@@ -14077,13 +14076,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (veyraAlertItem == null) {
             return;
         }
-        final boolean hasAlerts = org.veyra.client.VeyraPrivacyRadar.isEnabled(currentAccount)
-                && org.veyra.client.VeyraPrivacyRadar.getUnreadCount(currentAccount) > 0;
-        final float factor0 = hasAlerts ? 1 : 0;
         final float factor1 = 1f - animatorSearchVisible.getFloatValue();
         final float factor2 = 1f - getRightSlidingProgress();
         final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
-        final float factor = factor0 * factor1 * factor2 * factor3;
+        final float factor = factor1 * factor2 * factor3;
         org.veyra.client.VeyraPrivacyRadar.updateAlertMenuItem(veyraAlertItem, currentAccount);
         FragmentFloatingButton.setAnimatedVisibility(veyraAlertItem, factor);
     }
