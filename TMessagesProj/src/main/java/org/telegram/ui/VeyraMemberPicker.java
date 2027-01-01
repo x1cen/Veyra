@@ -324,13 +324,6 @@ public final class VeyraMemberPicker {
                     Gravity.CENTER_VERTICAL, rtl ? 124 : 22, 0, rtl ? 22 : 124, 0));
 
             resetView = createResetPill(context, textColor);
-            resetView.setOnClickListener(v -> {
-                picked.clear();
-                if (listView.getAdapter() != null) {
-                    listView.getAdapter().notifyDataSetChanged();
-                }
-                updateButton(true);
-            });
             titleRow.addView(resetView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 28,
                     (rtl ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, rtl ? 54 : 0, 0, rtl ? 0 : 54, 0));
 
@@ -458,6 +451,14 @@ public final class VeyraMemberPicker {
                 callback.onPicked(new LinkedHashSet<>(picked), names);
             });
             layout.addView(button, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 16, 10, 16, 12));
+
+            resetView.setOnClickListener(v -> {
+                picked.clear();
+                if (listView.getAdapter() != null) {
+                    listView.getAdapter().notifyDataSetChanged();
+                }
+                updateButton(true);
+            });
 
             setCustomView(layout);
             filter();
