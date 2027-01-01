@@ -1055,7 +1055,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
         if (currentTab == VeyraActionLog.GROUP_ACTIVITY) {
             switch (activitySubFilter) {
                 case ACT_FILTER_ONLINE:
-                    return type == VeyraActionLog.TYPE_ONLINE || type == VeyraActionLog.TYPE_OFFLINE;
+                    return type == VeyraActionLog.TYPE_ONLINE;
                 case ACT_FILTER_TYPING:
                     return type == VeyraActionLog.TYPE_TYPED_NOT_SENT;
                 case ACT_FILTER_STORIES:
@@ -1108,7 +1108,7 @@ public class VeyraActionLogActivity extends BaseFragment implements VeyraActionL
                 int t = items.get(i).entry.type;
                 if (VeyraActionLog.groupOf(t) != VeyraActionLog.GROUP_ACTIVITY) continue;
                 total++;
-                if (t == VeyraActionLog.TYPE_ONLINE || t == VeyraActionLog.TYPE_OFFLINE) online++;
+                if (t == VeyraActionLog.TYPE_ONLINE) online++;
                 else if (t == VeyraActionLog.TYPE_TYPED_NOT_SENT) typing++;
                 else if (t == VeyraActionLog.TYPE_STORY) stories++;
                 else if (t == VeyraActionLog.TYPE_LAST_SEEN) lastSeen++;
