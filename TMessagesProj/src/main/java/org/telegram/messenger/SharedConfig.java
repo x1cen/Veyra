@@ -1587,10 +1587,10 @@ public class SharedConfig {
     public static void checkSaveToGalleryFiles() {
         Utilities.globalQueue.postRunnable(() -> {
             try {
-                File telegramPath = new File(Environment.getExternalStorageDirectory(), "Telegram");
-                File imagePath = new File(telegramPath, "Telegram Images");
+                File telegramPath = new File(Environment.getExternalStorageDirectory(), org.veyra.client.VeyraSaveDirs.FOLDER); // Veyra: Veyra folder instead of Telegram
+                File imagePath = new File(telegramPath, org.veyra.client.VeyraSaveDirs.IMAGES_FOLDER);
                 imagePath.mkdir();
-                File videoPath = new File(telegramPath, "Telegram Video");
+                File videoPath = new File(telegramPath, org.veyra.client.VeyraSaveDirs.VIDEO_FOLDER);
                 videoPath.mkdir();
 
                 if (!BuildVars.NO_SCOPED_STORAGE) {

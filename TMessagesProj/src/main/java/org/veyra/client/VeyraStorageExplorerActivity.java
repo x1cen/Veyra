@@ -180,12 +180,12 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
             }
         }
         if (extRoot != null) {
-            File telegramDir = new File(extRoot, "Telegram");
-            if (!telegramDir.exists()) {
-                telegramDir.mkdirs();
+            File veyraDir = VeyraSaveDirs.appRoot(extRoot);
+            if (!veyraDir.exists()) {
+                veyraDir.mkdirs();
             }
-            if (telegramDir.isDirectory()) {
-                addRootIfAbsent(seen, new StorageRoot("Telegram Storage", telegramDir.getAbsolutePath(), telegramDir, R.drawable.files_folder));
+            if (veyraDir.isDirectory()) {
+                addRootIfAbsent(seen, new StorageRoot("Veyra Storage", veyraDir.getAbsolutePath(), veyraDir, R.drawable.files_folder));
             }
             addRootIfAbsent(seen, new StorageRoot("App External Files", extRoot.getAbsolutePath(), extRoot, R.drawable.files_storage));
         }
@@ -206,9 +206,9 @@ public class VeyraStorageExplorerActivity extends BaseFragment {
                 if (mediaDirs != null) {
                     for (File m : mediaDirs) {
                         if (m != null && m.isDirectory()) {
-                            File pubTelegram = new File(m, "Telegram");
-                            File target = pubTelegram.isDirectory() ? pubTelegram : m;
-                            addRootIfAbsent(seen, new StorageRoot("App Media", target.getAbsolutePath(), target, R.drawable.files_gallery));
+                            File pubVeyra = VeyraSaveDirs.appRoot(m);
+                            File target = pubVeyra.isDirectory() ? pubVeyra : m;
+                            addRootIfAbsent(seen, new StorageRoot("Veyra Media", target.getAbsolutePath(), target, R.drawable.files_gallery));
                             break;
                         }
                     }
