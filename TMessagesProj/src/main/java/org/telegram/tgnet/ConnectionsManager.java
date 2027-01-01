@@ -754,10 +754,12 @@ public class ConnectionsManager extends BaseController {
         }
         native_setIpStrategy(currentAccount, selectedStrategy);
         boolean online = ApplicationLoader.isNetworkOnline();
+        int networkType = ApplicationLoader.getCurrentNetworkType();
         if (!online) {
             org.veyra.client.VeyraDevCommands.onNetworkOffline(); // Veyra: eliminate developer repeat tasks on network loss
         }
-        native_setNetworkAvailable(currentAccount, online, ApplicationLoader.getCurrentNetworkType(), ApplicationLoader.isConnectionSlow());
+        org.veyra.client.dnstunnel.VeyraDnsTunnelManager.onNetworkChanged(online, networkType); // Veyra: rebind native DNS tunnel sockets on network switch
+        native_setNetworkAvailable(currentAccount, online, networkType, ApplicationLoader.isConnectionSlow());
     }
 
     public void setPushConnectionEnabled(boolean value) {
@@ -765,16 +767,18 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void init(int version, int layer, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode, String configPath, String logPath, String regId, String cFingerprint, int timezoneOffset, long userId, boolean userPremium, boolean enablePushConnection) {
-        final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
-        final ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
-        if (preferences.getBoolean("proxy_enabled", false) && proxySettings.isValid()) {
-            if (proxySettings.getType() == ProxySettings.Type.WEB) {
-                int localPort = WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
-                native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "",
-                        proxySettings.getSecret());
-            } else {
-                native_setProxySettings(currentAccount, proxySettings.getAddress(), proxySettings.getPort(),
-                        proxySettings.getUser(), proxySettings.getPassword(), proxySettings.getSecret());
+        if (!org.veyra.client.dnstunnel.VeyraDnsTunnelManager.applyProxyOnInit(currentAccount)) { // Veyra: restore native DNS tunnel loopback proxy when enabled
+            final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+            final ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
+            if (preferences.getBoolean("proxy_enabled", false) && proxySettings.isValid()) {
+                if (proxySettings.getType() == ProxySettings.Type.WEB) {
+                    int localPort = WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
+                    native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "",
+                            proxySettings.getSecret());
+                } else {
+                    native_setProxySettings(currentAccount, proxySettings.getAddress(), proxySettings.getPort(),
+                            proxySettings.getUser(), proxySettings.getPassword(), proxySettings.getSecret());
+                }
             }
         }
         String installer = "";
@@ -1061,6 +1065,7 @@ public class ConnectionsManager extends BaseController {
         String secret = "";
 
         if (enabled && settings != null && settings.isValid()) {
+            org.veyra.client.dnstunnel.VeyraDnsTunnelManager.onTelegramProxyEnabled(); // Veyra: stop native DNS tunnel when switching to a standard Telegram proxy
             address = settings.getAddress();
             port = settings.getPort();
             username = settings.getUser();
@@ -1078,6 +1083,9 @@ public class ConnectionsManager extends BaseController {
             }
         } else {
             WebProxyTransport.stop();
+            if (org.veyra.client.dnstunnel.VeyraDnsTunnelManager.isActive()) { // Veyra: preserve active native DNS tunnel loopback proxy
+                return;
+            }
         }
 
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {

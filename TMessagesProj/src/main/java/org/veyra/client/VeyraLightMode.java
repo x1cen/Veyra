@@ -61,6 +61,9 @@ public final class VeyraLightMode {
     }
 
     public static boolean isActive() {
+        if (org.veyra.client.dnstunnel.VeyraDnsTunnelManager.shouldApplyAutoLightMode()) {
+            return true;
+        }
         if (!VeyraUIConfig.lightEnabled) {
             return false;
         }
@@ -82,6 +85,9 @@ public final class VeyraLightMode {
 
     /** Why auto mode is on right now, or null. Only meaningful after {@link #isActive()}. */
     public static String autoReason() {
+        if (org.veyra.client.dnstunnel.VeyraDnsTunnelManager.shouldApplyAutoLightMode()) {
+            return "DNS Tunnel";
+        }
         return VeyraUIConfig.lightEnabled && VeyraUIConfig.lightAuto && autoSlow ? autoReason : null;
     }
 
