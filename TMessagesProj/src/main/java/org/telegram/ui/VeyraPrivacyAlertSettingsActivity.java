@@ -46,7 +46,7 @@ public class VeyraPrivacyAlertSettingsActivity extends VeyraSettingsBaseActivity
         r.add(VeyraSettingsRow.header("Privacy & Security Monitor"));
         r.add(VeyraSettingsRow.toggle(
                 "Enable Security Alerts",
-                "Show top-bar alert icon only when a privacy or security risk is detected",
+                "Monitor chats for privacy exposures and security risks",
                 () -> VeyraPrivacyRadar.isEnabled(acc),
                 val -> {
                     VeyraPrivacyRadar.setEnabled(acc, val);
@@ -63,7 +63,7 @@ public class VeyraPrivacyAlertSettingsActivity extends VeyraSettingsBaseActivity
                 false,
                 () -> presentFragment(new VeyraPrivacyAlertsActivity())
         ));
-        r.add(VeyraSettingsRow.info("The alert icon next to the three-dot menu on the main chat screen stays hidden by default and only appears when an unreviewed exposure or risk is detected."));
+        r.add(VeyraSettingsRow.info("Tap the alert bell next to the three-dot menu on the main chat screen to view alerts, or long-press it to open these settings."));
 
         // Section 2: Detection Categories
         r.add(VeyraSettingsRow.header("What to Detect"));
