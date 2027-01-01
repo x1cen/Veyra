@@ -15,6 +15,7 @@ fn main() {
         .expect("DEP_OPENSSL_INCLUDE must be provided by openssl-sys");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
 
     // 1. Compile picoquic-core + our clean FFI shim BEFORE picotls so static linking
     // resolves symbols left-to-right: veyra_picoquic -> veyra_picotls -> openssl-sys.
@@ -96,6 +97,12 @@ fn main() {
         .include(picotls_dir.join("deps/cifra/src/ext"))
         .include(picotls_dir.join("deps/micro-ecc"))
         .include(&openssl_include);
+
+    // NDK 27 Clang rejects micro-ecc's legacy `.syntax divided` ARM32 inline asm (asm_arm.inc).
+    // uECC_PLATFORM=0 (uECC_arch_other) selects the portable 32-bit C implementation.
+    if target_arch == "arm" {
+        ptls.define("uECC_PLATFORM", "0");
+    }
 
     let picotls_files = [
         // picotls-core
