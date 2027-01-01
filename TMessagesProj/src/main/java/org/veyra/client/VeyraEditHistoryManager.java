@@ -23,8 +23,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class VeyraEditHistoryManager {
 
     private static final String DB_NAME = "veyra_edit_history.db";
-    private static final int DB_VERSION = 6;
+    private static final int DB_VERSION = 7;
     private static final String TABLE_NAME = "edit_history";
+    private static final String CURRENT_TABLE_NAME = "edit_current";
     private static final String REACTION_TABLE_NAME = "reaction_history";
     // Account-less read/clear overloads keep the pre-v5 behaviour and match rows of every account.
     private static final int ACCOUNT_ANY = -1;
@@ -67,6 +68,7 @@ public final class VeyraEditHistoryManager {
                     TLRPC.Message message = TLRPC.Message.TLdeserialize(byteBuffer, constructor, false);
                     byteBuffer.reuse();
                     if (message != null) {
+                        message.dialog_id = dialogId;
                         return new MessageObject(currentAccount, message, false, false);
                     }
                 } catch (Throwable e) {
@@ -107,6 +109,18 @@ public final class VeyraEditHistoryManager {
             super(ApplicationLoader.applicationContext, dbName, null, DB_VERSION);
         }
 
+        private static void createCurrentTable(SQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS " + CURRENT_TABLE_NAME + " (" +
+                    "account INTEGER NOT NULL DEFAULT 0, " +
+                    "dialog_id INTEGER NOT NULL, " +
+                    "message_id INTEGER NOT NULL, " +
+                    "date INTEGER NOT NULL DEFAULT 0, " +
+                    "text TEXT, " +
+                    "data BLOB, " +
+                    "logged_at INTEGER NOT NULL DEFAULT 0, " +
+                    "PRIMARY KEY (account, dialog_id, message_id));");
+        }
+
         @Override
         public void onCreate(SQLiteDatabase db) {
             db.execSQL("CREATE TABLE IF NOT EXISTS " + TABLE_NAME + " (" +
@@ -119,6 +133,7 @@ public final class VeyraEditHistoryManager {
                     "data BLOB, " +
                     "logged_at INTEGER NOT NULL DEFAULT 0);");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_msg ON " + TABLE_NAME + " (dialog_id, message_id);");
+            createCurrentTable(db);
             db.execSQL("CREATE TABLE IF NOT EXISTS " + REACTION_TABLE_NAME + " (" +
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     "account INTEGER NOT NULL DEFAULT 0, " +
@@ -182,6 +197,9 @@ public final class VeyraEditHistoryManager {
                 } catch (Exception e) {
                     FileLog.e(e);
                 }
+            }
+            if (oldVersion < 7) {
+                createCurrentTable(db);
             }
         }
     }
@@ -393,33 +411,116 @@ public final class VeyraEditHistoryManager {
         return account == ACCOUNT_ANY ? null : new String[]{String.valueOf(account)};
     }
 
+    private static byte[] serializeMessage(TLRPC.Message messageOwner) {
+        if (messageOwner == null) return null;
+        try {
+            NativeByteBuffer buf = new NativeByteBuffer(messageOwner.getObjectSize());
+            messageOwner.serializeToStream(buf);
+            byte[] serializedData = new byte[buf.length()];
+            buf.buffer.position(0);
+            buf.buffer.get(serializedData);
+            buf.reuse();
+            return serializedData;
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    private static String dialogWhere(long dialogId) {
+        return dialogId < 0 ? "(dialog_id = ? OR dialog_id = ?)" : "dialog_id = ?";
+    }
+
+    private static String[] dialogMessageArgs(int account, long dialogId, int messageId) {
+        if (dialogId < 0) {
+            return withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(messageId));
+        }
+        return withAccount(account, String.valueOf(dialogId), String.valueOf(messageId));
+    }
+
+    private static void saveCurrentVersion(SQLiteDatabase db, int account, long dialogId, int messageId, TLRPC.Message newMessage, int now) {
+        if (db == null || newMessage == null || messageId <= 0) return;
+        try {
+            int newDate = newMessage.edit_date > 0 ? newMessage.edit_date : newMessage.date;
+            if (newDate > 0) {
+                Cursor cur = db.rawQuery("SELECT date FROM " + CURRENT_TABLE_NAME
+                        + " WHERE account = ? AND dialog_id = ? AND message_id = ? LIMIT 1",
+                        new String[]{String.valueOf(account), String.valueOf(dialogId), String.valueOf(messageId)});
+                if (cur != null) {
+                    boolean olderThanSaved = cur.moveToFirst() && cur.getInt(0) > newDate;
+                    cur.close();
+                    if (olderThanSaved) {
+                        return;
+                    }
+                }
+            }
+            String newText = newMessage.message != null ? newMessage.message : "";
+            byte[] newData = serializeMessage(newMessage);
+            ContentValues cv = new ContentValues();
+            cv.put("account", account);
+            cv.put("dialog_id", dialogId);
+            cv.put("message_id", messageId);
+            cv.put("date", newDate);
+            cv.put("text", newText);
+            if (newData != null) {
+                cv.put("data", newData);
+            }
+            cv.put("logged_at", now);
+            db.insertWithOnConflict(CURRENT_TABLE_NAME, null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
     public static void logEdit(long dialogId, int messageId, int date, String text) {
-        logEdit(legacyAccount(), dialogId, messageId, date, text, null);
+        logEdit(legacyAccount(), dialogId, messageId, date, text, null, null);
     }
 
     public static void logEdit(long dialogId, int messageId, int date, String text, TLRPC.Message messageOwner) {
-        logEdit(legacyAccount(), dialogId, messageId, date, text, messageOwner);
+        logEdit(legacyAccount(), dialogId, messageId, date, text, messageOwner, null);
     }
 
     public static void logEdit(int account, long dialogId, int messageId, int date, String text, TLRPC.Message messageOwner) {
-        long fromId = messageOwner != null && messageOwner.from_id != null ? org.telegram.messenger.MessageObject.getPeerId(messageOwner.from_id) : (dialogId > 0 ? dialogId : 0);
+        logEdit(account, dialogId, messageId, date, text, messageOwner, null);
+    }
+
+    public static void logEdit(int account, long dialogId, int messageId, int date, String text, TLRPC.Message messageOwner, TLRPC.Message newMessage) {
+        long fromId = messageOwner != null && messageOwner.from_id != null
+                ? org.telegram.messenger.MessageObject.getPeerId(messageOwner.from_id)
+                : (newMessage != null && newMessage.from_id != null
+                        ? org.telegram.messenger.MessageObject.getPeerId(newMessage.from_id)
+                        : (dialogId > 0 ? dialogId : 0));
         if (VeyraProtection.isProtected(account, dialogId, fromId)
                 || !VeyraUIConfig.isChatTypeAllowedForEditHistory(dialogId) || !VeyraUIConfig.isHistoryInScope(account, dialogId, fromId) || (TextUtils.isEmpty(text) && messageOwner == null)) {
             return;
         }
         try {
             SQLiteDatabase db = getHelper(account).getWritableDatabase();
+            int now = (int) (System.currentTimeMillis() / 1000L);
 
-            // Store text
+            // Always keep the newest post-edit snapshot up to date so Current Version stays accurate
+            // even after cache trims, Reset Chats, or message deletion.
+            if (newMessage != null) {
+                saveCurrentVersion(db, account, dialogId, messageId, newMessage, now);
+            }
+
+            // Store prior version text
             String encryptedText = text != null ? text : "";
+            long oldMediaKey = messageOwner != null ? mediaKey(messageOwner) : 0;
 
-            Cursor checkCursor = db.rawQuery("SELECT text FROM " + TABLE_NAME + " WHERE dialog_id = ? AND message_id = ? AND account = ? ORDER BY id DESC LIMIT 1",
+            Cursor checkCursor = db.rawQuery("SELECT text, data FROM " + TABLE_NAME + " WHERE dialog_id = ? AND message_id = ? AND account = ? ORDER BY id DESC LIMIT 1",
                     new String[]{String.valueOf(dialogId), String.valueOf(messageId), String.valueOf(account)});
             if (checkCursor != null) {
                 if (checkCursor.moveToFirst()) {
                     String lastRaw = checkCursor.getString(0);
+                    byte[] lastData = checkCursor.isNull(1) ? null : checkCursor.getBlob(1);
                     checkCursor.close();
-                    if (text != null && text.equals(lastRaw)) {
+                    long lastMediaKey = 0;
+                    if (lastData != null && lastData.length > 0) {
+                        TLRPC.Message lastMsg = deserialize(lastData);
+                        if (lastMsg != null) lastMediaKey = mediaKey(lastMsg);
+                    }
+                    if (encryptedText.equals(lastRaw != null ? lastRaw : "") && oldMediaKey == lastMediaKey) {
                         return; // no change
                     }
                 } else {
@@ -448,19 +549,7 @@ public final class VeyraEditHistoryManager {
                 }
             }
 
-            byte[] serializedData = null;
-            if (messageOwner != null) {
-                try {
-                    NativeByteBuffer buf = new NativeByteBuffer(messageOwner.getObjectSize());
-                    messageOwner.serializeToStream(buf);
-                    serializedData = new byte[buf.length()];
-                    buf.buffer.position(0);
-                    buf.buffer.get(serializedData);
-                    buf.reuse();
-                } catch (Throwable e) {
-                    FileLog.e(e);
-                }
-            }
+            byte[] serializedData = serializeMessage(messageOwner);
 
             ContentValues values = new ContentValues();
             values.put("account", account);
@@ -471,7 +560,7 @@ public final class VeyraEditHistoryManager {
             if (serializedData != null) {
                 values.put("data", serializedData);
             }
-            values.put("logged_at", (int) (System.currentTimeMillis() / 1000L));
+            values.put("logged_at", now);
             db.insert(TABLE_NAME, null, values);
         } catch (Exception e) {
             FileLog.e(e);
@@ -489,8 +578,8 @@ public final class VeyraEditHistoryManager {
         }
         try {
             SQLiteDatabase db = getHelper(account).getReadableDatabase();
-            Cursor cursor = db.rawQuery("SELECT date, text, data FROM " + TABLE_NAME + " WHERE (dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account) + " ORDER BY id ASC",
-                    withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(messageId)));
+            Cursor cursor = db.rawQuery("SELECT date, text, data FROM " + TABLE_NAME + " WHERE " + dialogWhere(dialogId) + " AND message_id = ?" + accountClause(account) + " ORDER BY id ASC",
+                    dialogMessageArgs(account, dialogId, messageId));
             if (cursor != null) {
                 while (cursor.moveToNext()) {
                     int date = cursor.getInt(0);
@@ -504,6 +593,119 @@ public final class VeyraEditHistoryManager {
             FileLog.e(e);
         }
         return list;
+    }
+
+    /** Returns the latest saved post-edit snapshot for a message, or null if none was stored yet. */
+    public static EditEntry getLatestCurrent(int account, long dialogId, int messageId) {
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        if (dialogId == 0 || messageId <= 0 || VeyraProtection.isProtectedDialog(acc, dialogId) || !hasAnyHistory(acc)) {
+            return null;
+        }
+        Cursor cursor = null;
+        try {
+            SQLiteDatabase db = getHelper(acc).getReadableDatabase();
+            cursor = db.rawQuery("SELECT dialog_id, date, text, data FROM " + CURRENT_TABLE_NAME
+                    + " WHERE " + dialogWhere(dialogId) + " AND message_id = ? AND account = ?",
+                    dialogMessageArgs(acc, dialogId, messageId));
+            EditEntry fallback = null;
+            while (cursor != null && cursor.moveToNext()) {
+                long rowDid = cursor.getLong(0);
+                int date = cursor.getInt(1);
+                String text = cursor.isNull(2) ? "" : cursor.getString(2);
+                byte[] data = cursor.isNull(3) ? null : cursor.getBlob(3);
+                EditEntry entry = new EditEntry(dialogId, messageId, date, text, data);
+                if (rowDid == dialogId) {
+                    return entry;
+                }
+                if (fallback == null) {
+                    fallback = entry;
+                }
+            }
+            return fallback;
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+    }
+
+    /** Batch-loads saved post-edit current snapshots across all dialogs (or one dialog), keyed by "did_mid". */
+    public static java.util.HashMap<String, EditEntry> loadAllLatestCurrents(int account, long onlyDialogId) {
+        java.util.HashMap<String, EditEntry> out = new java.util.HashMap<>();
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        if (!hasAnyHistory(acc)) {
+            return out;
+        }
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getHelper(acc).getReadableDatabase();
+            String sql;
+            String[] args;
+            if (onlyDialogId != 0) {
+                sql = "SELECT dialog_id, message_id, date, text, data FROM " + CURRENT_TABLE_NAME
+                        + " WHERE " + dialogWhere(onlyDialogId) + " AND account = ?";
+                args = onlyDialogId < 0
+                        ? new String[]{String.valueOf(onlyDialogId), String.valueOf(-onlyDialogId), String.valueOf(acc)}
+                        : new String[]{String.valueOf(onlyDialogId), String.valueOf(acc)};
+            } else {
+                sql = "SELECT dialog_id, message_id, date, text, data FROM " + CURRENT_TABLE_NAME + " WHERE account = ?";
+                args = new String[]{String.valueOf(acc)};
+            }
+            c = db.rawQuery(sql, args);
+            while (c != null && c.moveToNext()) {
+                long did = c.getLong(0);
+                int mid = c.getInt(1);
+                if (mid <= 0 || VeyraProtection.isProtectedDialog(acc, did)) continue;
+                int date = c.getInt(2);
+                String text = c.isNull(3) ? "" : c.getString(3);
+                byte[] data = c.isNull(4) ? null : c.getBlob(4);
+                long normDid = onlyDialogId != 0 ? onlyDialogId : did;
+                String key = normDid + "_" + mid;
+                if (did == normDid || !out.containsKey(key)) {
+                    out.put(key, new EditEntry(normDid, mid, date, text, data));
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        } finally {
+            if (c != null) c.close();
+        }
+        return out;
+    }
+
+    /** Loads saved post-edit current snapshots for a single dialog, keyed by message id. */
+    public static java.util.HashMap<Integer, EditEntry> loadDialogLatestCurrents(int account, long dialogId) {
+        java.util.HashMap<Integer, EditEntry> out = new java.util.HashMap<>();
+        int acc = (account >= 0 && account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT) ? account : legacyAccount();
+        if (dialogId == 0 || VeyraProtection.isProtectedDialog(acc, dialogId) || !hasAnyHistory(acc)) {
+            return out;
+        }
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getHelper(acc).getReadableDatabase();
+            String sql = "SELECT dialog_id, message_id, date, text, data FROM " + CURRENT_TABLE_NAME
+                    + " WHERE " + dialogWhere(dialogId) + " AND account = ?";
+            String[] args = dialogId < 0
+                    ? new String[]{String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(acc)}
+                    : new String[]{String.valueOf(dialogId), String.valueOf(acc)};
+            c = db.rawQuery(sql, args);
+            while (c != null && c.moveToNext()) {
+                long rowDid = c.getLong(0);
+                int mid = c.getInt(1);
+                int date = c.getInt(2);
+                String text = c.isNull(3) ? "" : c.getString(3);
+                byte[] data = c.isNull(4) ? null : c.getBlob(4);
+                if (rowDid == dialogId || !out.containsKey(mid)) {
+                    out.put(mid, new EditEntry(dialogId, mid, date, text, data));
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        } finally {
+            if (c != null) c.close();
+        }
+        return out;
     }
 
     // Messages of one chat with saved earlier versions: message id -> {versions, last saved (unix seconds)}.
@@ -657,6 +859,13 @@ public final class VeyraEditHistoryManager {
         return out;
     }
 
+    private static String[] dialogArgs(int account, long dialogId) {
+        if (dialogId < 0) {
+            return withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId));
+        }
+        return withAccount(account, String.valueOf(dialogId));
+    }
+
     public static boolean hasHistory(long dialogId, int messageId) {
         return hasHistory(ACCOUNT_ANY, dialogId, messageId);
     }
@@ -668,8 +877,8 @@ public final class VeyraEditHistoryManager {
         }
         try {
             SQLiteDatabase db = getHelper(account).getReadableDatabase();
-            Cursor cursor = db.rawQuery("SELECT 1 FROM " + TABLE_NAME + " WHERE (dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account) + " LIMIT 1",
-                    withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(messageId)));
+            Cursor cursor = db.rawQuery("SELECT 1 FROM " + TABLE_NAME + " WHERE " + dialogWhere(dialogId) + " AND message_id = ?" + accountClause(account) + " LIMIT 1",
+                    dialogMessageArgs(account, dialogId, messageId));
             boolean exists = cursor != null && cursor.moveToFirst();
             if (cursor != null) cursor.close();
             return exists;
@@ -686,9 +895,11 @@ public final class VeyraEditHistoryManager {
     public static void deleteHistory(int account, long dialogId, int messageId) {
         try {
             SQLiteDatabase db = getHelper(account).getWritableDatabase();
-            String[] args = withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(messageId));
-            db.delete(TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account), args);
-            db.delete(REACTION_TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account), args);
+            String where = dialogWhere(dialogId) + " AND message_id = ?" + accountClause(account);
+            String[] args = dialogMessageArgs(account, dialogId, messageId);
+            db.delete(TABLE_NAME, where, args);
+            db.delete(CURRENT_TABLE_NAME, where, args);
+            db.delete(REACTION_TABLE_NAME, where, args);
             unmarkReactionRemoved(account, dialogId, messageId);
         } catch (Exception e) {
             FileLog.e(e);
@@ -703,12 +914,14 @@ public final class VeyraEditHistoryManager {
         if (messageIds == null || messageIds.isEmpty()) return;
         try {
             SQLiteDatabase db = getHelper(account).getWritableDatabase();
+            String where = dialogWhere(dialogId) + " AND message_id = ?" + accountClause(account);
             db.beginTransaction();
             try {
                 for (int msgId : messageIds) {
-                    String[] args = withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(msgId));
-                    db.delete(TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account), args);
-                    db.delete(REACTION_TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account), args);
+                    String[] args = dialogMessageArgs(account, dialogId, msgId);
+                    db.delete(TABLE_NAME, where, args);
+                    db.delete(CURRENT_TABLE_NAME, where, args);
+                    db.delete(REACTION_TABLE_NAME, where, args);
                     unmarkReactionRemoved(account, dialogId, msgId);
                 }
                 db.setTransactionSuccessful();
@@ -724,9 +937,11 @@ public final class VeyraEditHistoryManager {
         if (maxMessageId <= 0) return;
         try {
             SQLiteDatabase db = getHelper(account).getWritableDatabase();
-            String[] args = withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(maxMessageId));
-            db.delete(TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id > 0 AND message_id <= ?" + accountClause(account), args);
-            db.delete(REACTION_TABLE_NAME, "(dialog_id = ? OR dialog_id = ?) AND message_id > 0 AND message_id <= ?" + accountClause(account), args);
+            String where = dialogWhere(dialogId) + " AND message_id > 0 AND message_id <= ?" + accountClause(account);
+            String[] args = dialogMessageArgs(account, dialogId, maxMessageId);
+            db.delete(TABLE_NAME, where, args);
+            db.delete(CURRENT_TABLE_NAME, where, args);
+            db.delete(REACTION_TABLE_NAME, where, args);
             unmarkReactionRemovedUpTo(account, dialogId, maxMessageId);
         } catch (Exception e) {
             FileLog.e(e);
@@ -751,6 +966,7 @@ public final class VeyraEditHistoryManager {
                         SQLiteDatabase legacyDb = getHelper(0).getWritableDatabase();
                         String[] args = new String[]{String.valueOf(acc)};
                         legacyDb.delete(TABLE_NAME, "account = ?", args);
+                        legacyDb.delete(CURRENT_TABLE_NAME, "account = ?", args);
                         legacyDb.delete(REACTION_TABLE_NAME, "account = ?", args);
                     }
                 }
@@ -772,9 +988,11 @@ public final class VeyraEditHistoryManager {
             if (hasOtherAccounts) {
                 String[] args = new String[]{"0"};
                 db.delete(TABLE_NAME, "account = ?", args);
+                db.delete(CURRENT_TABLE_NAME, "account = ?", args);
                 db.delete(REACTION_TABLE_NAME, "account = ?", args);
             } else {
                 db.delete(TABLE_NAME, null, null);
+                db.delete(CURRENT_TABLE_NAME, null, null);
                 db.delete(REACTION_TABLE_NAME, null, null);
             }
             try {
@@ -809,6 +1027,7 @@ public final class VeyraEditHistoryManager {
                 db.execSQL("UPDATE " + TABLE_NAME + " SET logged_at = ? WHERE logged_at = 0 AND account = ?", new Object[]{now, accArg});
                 String cutoff = String.valueOf((int) (System.currentTimeMillis() / 1000L) - editDays * 86400);
                 removed += db.delete(TABLE_NAME, "account = ? AND logged_at < ?", new String[]{accArg, cutoff});
+                removed += db.delete(CURRENT_TABLE_NAME, "account = ? AND logged_at > 0 AND logged_at < ?", new String[]{accArg, cutoff});
             }
             if (reactionDays > 0) {
                 db.execSQL("UPDATE " + REACTION_TABLE_NAME + " SET logged_at = ? WHERE logged_at = 0 AND account = ?", new Object[]{now, accArg});
@@ -890,6 +1109,7 @@ public final class VeyraEditHistoryManager {
         try {
             SQLiteDatabase db = getHelper(acc).getWritableDatabase();
             db.delete(TABLE_NAME, null, null);
+            db.delete(CURRENT_TABLE_NAME, null, null);
             try {
                 Cursor c = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null);
                 if (c != null) c.close();
@@ -932,10 +1152,13 @@ public final class VeyraEditHistoryManager {
     public static void clearDialog(int account, long dialogId) {
         try {
             SQLiteDatabase db = getHelper(account).getWritableDatabase();
-            db.delete(TABLE_NAME, "(dialog_id = ? OR dialog_id = ?)" + accountClause(account), withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId)));
-            db.delete(REACTION_TABLE_NAME, "(dialog_id = ? OR dialog_id = ?)" + accountClause(account), withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId)));
+            String where = dialogWhere(dialogId) + accountClause(account);
+            String[] args = dialogArgs(account, dialogId);
+            db.delete(TABLE_NAME, where, args);
+            db.delete(CURRENT_TABLE_NAME, where, args);
+            db.delete(REACTION_TABLE_NAME, where, args);
             clearRemovedReactions(account, dialogId);
-            if (dialogId != 0) {
+            if (dialogId < 0) {
                 clearRemovedReactions(account, -dialogId);
             }
         } catch (Exception e) {
@@ -950,7 +1173,10 @@ public final class VeyraEditHistoryManager {
     public static void clearDialogEdits(int account, long dialogId) {
         try {
             SQLiteDatabase db = getHelper(account).getWritableDatabase();
-            db.delete(TABLE_NAME, "dialog_id = ?" + accountClause(account), withAccount(account, String.valueOf(dialogId)));
+            String where = dialogWhere(dialogId) + accountClause(account);
+            String[] args = dialogArgs(account, dialogId);
+            db.delete(TABLE_NAME, where, args);
+            db.delete(CURRENT_TABLE_NAME, where, args);
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -1030,8 +1256,8 @@ public final class VeyraEditHistoryManager {
         long currentMedia = mediaKey(msg.messageOwner);
         try {
             SQLiteDatabase db = getHelper(account).getReadableDatabase();
-            Cursor cursor = db.rawQuery("SELECT text, data FROM " + TABLE_NAME + " WHERE (dialog_id = ? OR dialog_id = ?) AND message_id = ?" + accountClause(account),
-                    withAccount(account, String.valueOf(dialogId), String.valueOf(-dialogId), String.valueOf(msg.getId())));
+            Cursor cursor = db.rawQuery("SELECT text, data FROM " + TABLE_NAME + " WHERE " + dialogWhere(dialogId) + " AND message_id = ?" + accountClause(account),
+                    dialogMessageArgs(account, dialogId, msg.getId()));
             if (cursor == null) {
                 return false;
             }
@@ -1073,7 +1299,7 @@ public final class VeyraEditHistoryManager {
     }
 
     // Identifies a message's attachment: the photo or document id, 0 for none (or a kind without one).
-    private static long mediaKey(TLRPC.Message message) {
+    public static long mediaKey(TLRPC.Message message) {
         TLRPC.MessageMedia media = message.media;
         if (media == null || media instanceof TLRPC.TL_messageMediaEmpty) {
             return 0;

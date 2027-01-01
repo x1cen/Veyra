@@ -4,14 +4,15 @@ import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.drawable.Drawable;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.method.LinkMovementMethod;
-import android.text.style.BackgroundColorSpan;
 import android.text.style.CharacterStyle;
 import android.text.style.URLSpan;
 import android.util.TypedValue;
@@ -39,84 +40,124 @@ import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
-import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
-import org.telegram.messenger.Utilities;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_keyboard;
 import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.ActionBar;
-import org.telegram.ui.ActionBar.AlertDialog;
+import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
-import org.telegram.ui.Cells.ChatActionCell;
 import org.telegram.ui.Cells.ChatMessageCell;
 import org.telegram.ui.Cells.TextSelectionHelper;
-import org.telegram.ui.Components.AvatarDrawable;
-import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
-import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.Components.RecyclerListView;
-import org.telegram.ui.Components.SizeNotifierFrameLayout;
 import org.telegram.ui.Components.StickersAlert;
+import org.veyra.client.VeyraDatabase;
 import org.veyra.client.VeyraEditHistoryManager;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
+// Veyra: structured Edit & Reaction History screen with authoritative Current Version resolution
+// and a Diff Timeline layout marking word-level additions (green) and removals (red strikethrough).
 public class VeyraMessageHistoryActivity extends BaseFragment {
 
     public static final int MODE_MESSAGES = 0;
     public static final int MODE_REACTIONS = 1;
     public static final int MODE_ALL = 2;
 
+    private static final int MENU_OPEN_IN_CHAT = 1;
+
     private final long dialogId;
-    private MessageObject currentMessageObject;
+    private final int realMessageId;
+    private final byte[] initialCurrentBlob;
+    private final String initialAttachPath;
+    private final String fallbackCurrentText;
+    private final int fallbackDate;
+    private final boolean fallbackOut;
+    private final long fallbackSenderId;
     private final int mode;
 
-    private RecyclerListView messagesListView;
+    private MessageObject resolvedCurrentMessage;
+    private RecyclerListView listView;
+    private HistoryAdapter adapter;
+    private RadialProgressView progressView;
     private TextSelectionHelper.ChatListTextSelectionHelper textSelectionHelper;
-    // The message whose menu or text selection is open; drawn highlighted like a selected message in a chat.
     private ChatMessageCell menuCell;
     private ItemOptions menuOptions;
+    private boolean loaded;
 
-    public static class VersionEntry {
-        public final int versionIndex;
-        public final int totalVersions;
-        public final int date;
-        public final int prevDate;
-        public final MessageObject messageObject;
-        public final String rawText;
-        public final boolean isOut;
+    private static final class VersionStep {
+        final int versionIndex;       // 0 = Original, ..., totalVersions - 1 = Current Version
+        final int totalVersions;
+        final boolean isCurrent;
+        final int date;
+        final int prevDate;
+        final MessageObject messageObject;
+        final String rawText;
+        final String mediaLabel;
+        final String prevMediaLabel;
+        final boolean mediaChanged;
+        final VeyraChatHistoryHelper.DiffResult diffFromPrev; // null for Original (index 0)
 
-        public VersionEntry(int versionIndex, int totalVersions, int date, int prevDate, MessageObject messageObject, String rawText) {
+        VersionStep(int versionIndex, int totalVersions, boolean isCurrent, int date, int prevDate,
+                    MessageObject messageObject, String rawText,
+                    String mediaLabel, String prevMediaLabel, boolean mediaChanged,
+                    VeyraChatHistoryHelper.DiffResult diffFromPrev) {
             this.versionIndex = versionIndex;
             this.totalVersions = totalVersions;
+            this.isCurrent = isCurrent;
             this.date = date;
             this.prevDate = prevDate;
             this.messageObject = messageObject;
-            this.rawText = rawText;
-            this.isOut = messageObject != null ? messageObject.isOut() : false;
+            this.rawText = rawText != null ? rawText : "";
+            this.mediaLabel = mediaLabel;
+            this.prevMediaLabel = prevMediaLabel;
+            this.mediaChanged = mediaChanged;
+            this.diffFromPrev = diffFromPrev;
         }
     }
 
-    private final ArrayList<VersionEntry> versionEntries = new ArrayList<>();
+    private static final class SectionHeaderRow {
+        final String title;
+        final String trailing;
 
-    // A reaction added or taken back, with the reactor's name resolved off the UI thread (null when unknown).
-    private static class RemovedReaction {
+        SectionHeaderRow(String title, String trailing) {
+            this.title = title;
+            this.trailing = trailing;
+        }
+    }
+
+    private static final class TimelineRow {
+        final VersionStep step;
+        final boolean isFirst;
+        final boolean isLast;
+
+        TimelineRow(VersionStep step, boolean isFirst, boolean isLast) {
+            this.step = step;
+            this.isFirst = isFirst;
+            this.isLast = isLast;
+        }
+    }
+
+    private static final class ReactionItem {
         final String who;
         final String key;
         final int count;
         final int date;
         final boolean added;
 
-        RemovedReaction(String who, String key, int count, int date, boolean added) {
+        ReactionItem(String who, String key, int count, int date, boolean added) {
             this.who = who;
             this.key = key;
             this.count = count;
@@ -125,7 +166,16 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         }
     }
 
-    private final ArrayList<RemovedReaction> removedReactions = new ArrayList<>();
+    private static final class ReactionsCardRow {
+        final ArrayList<ReactionItem> items;
+
+        ReactionsCardRow(ArrayList<ReactionItem> items) {
+            this.items = items;
+        }
+    }
+
+    private final ArrayList<Object> rows = new ArrayList<>();
+    private final ArrayList<VersionStep> allSteps = new ArrayList<>();
     private boolean hasEditHistory;
 
     public VeyraMessageHistoryActivity(long dialogId, MessageObject messageObject) {
@@ -136,39 +186,29 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         super();
         this.dialogId = dialogId;
         this.mode = mode;
-        this.currentMessageObject = deepCopyMessageObject(messageObject);
+        TLRPC.Message owner = messageObject != null ? messageObject.messageOwner : null;
+        this.realMessageId = owner != null ? (owner.realId > 0 ? owner.realId : owner.id) : 0;
+        this.initialCurrentBlob = owner != null ? VeyraChatHistoryHelper.serializeMessage(owner) : null;
+        this.initialAttachPath = owner != null ? owner.attachPath : null;
+        this.fallbackCurrentText = owner != null ? owner.message : null;
+        this.fallbackDate = owner != null ? (owner.edit_date > 0 ? owner.edit_date : owner.date) : 0;
+        this.fallbackOut = owner != null && owner.out;
+        this.fallbackSenderId = owner != null && owner.from_id != null ? MessageObject.getPeerId(owner.from_id) : 0;
     }
 
-    private MessageObject deepCopyMessageObject(MessageObject src) {
-        if (src == null) return null;
-        if (src.messageOwner != null) {
-            try {
-                int size = src.messageOwner.getObjectSize();
-                NativeByteBuffer buf = new NativeByteBuffer(size);
-                src.messageOwner.serializeToStream(buf);
-                buf.position(0);
-                int constructor = buf.readInt32(false);
-                TLRPC.Message copy = TLRPC.Message.TLdeserialize(buf, constructor, false);
-                buf.reuse();
-                if (copy != null) return new MessageObject(currentAccount, copy, true, false);
-            } catch (Throwable e) {
-                FileLog.e(e);
-            }
-        }
-        TLRPC.TL_message fallback = new TLRPC.TL_message();
-        if (src.messageOwner != null) {
-            fallback.id = src.messageOwner.id;
-            fallback.dialog_id = src.messageOwner.dialog_id;
-            fallback.date = src.messageOwner.date;
-            fallback.edit_date = src.messageOwner.edit_date;
-            fallback.message = src.messageOwner.message;
-            fallback.flags = src.messageOwner.flags;
-            fallback.from_id = src.messageOwner.from_id;
-            fallback.peer_id = src.messageOwner.peer_id;
-            fallback.entities = src.messageOwner.entities;
-            fallback.reply_markup = src.messageOwner.reply_markup;
-        }
-        return new MessageObject(currentAccount, fallback, true, false);
+    public VeyraMessageHistoryActivity(long dialogId, int realMessageId, byte[] currentBlob,
+                                       String fallbackCurrentText, int fallbackDate,
+                                       boolean fallbackOut, long fallbackSenderId, int mode) {
+        super();
+        this.dialogId = dialogId;
+        this.realMessageId = realMessageId;
+        this.initialCurrentBlob = currentBlob;
+        this.initialAttachPath = null;
+        this.fallbackCurrentText = fallbackCurrentText;
+        this.fallbackDate = fallbackDate;
+        this.fallbackOut = fallbackOut;
+        this.fallbackSenderId = fallbackSenderId;
+        this.mode = mode;
     }
 
     @Override
@@ -178,129 +218,405 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         return true;
     }
 
-    // SQLite reads run on globalQueue; results are swapped in on the UI thread.
+    private static TLRPC.Message deserializeMessage(int account, byte[] data, String attachPath) {
+        if (data == null || data.length == 0) return null;
+        NativeByteBuffer buf = null;
+        try {
+            buf = new NativeByteBuffer(data.length);
+            buf.writeBytes(data);
+            buf.position(0);
+            int constructor = buf.readInt32(false);
+            TLRPC.Message msg = TLRPC.Message.TLdeserialize(buf, constructor, false);
+            if (msg != null) {
+                if (msg instanceof TLRPC.TL_messageEmpty) return null;
+                try {
+                    msg.readAttachPath(buf, UserConfig.getInstance(account).clientUserId);
+                } catch (Throwable ignored) {}
+                if (!TextUtils.isEmpty(attachPath) && TextUtils.isEmpty(msg.attachPath)) {
+                    msg.attachPath = attachPath;
+                }
+            }
+            return msg;
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        } finally {
+            if (buf != null) buf.reuse();
+        }
+    }
+
+    private static int effectiveMessageTimestamp(TLRPC.Message msg) {
+        if (msg == null) return 0;
+        return msg.edit_date > 0 ? msg.edit_date : msg.date;
+    }
+
+    private static TLRPC.Message pickNewerMessage(TLRPC.Message a, TLRPC.Message b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        int ta = effectiveMessageTimestamp(a);
+        int tb = effectiveMessageTimestamp(b);
+        if (tb > ta) return b;
+        if (ta > tb) return a;
+        if (b.edit_date > a.edit_date) return b;
+        if (a.edit_date > b.edit_date) return a;
+        // Prefer the candidate that carries richer fields (entities/media/from_id).
+        boolean aRich = (a.entities != null && !a.entities.isEmpty()) || a.media != null || a.from_id != null;
+        boolean bRich = (b.entities != null && !b.entities.isEmpty()) || b.media != null || b.from_id != null;
+        if (bRich && !aRich) return b;
+        return a;
+    }
+
+    private MessageObject buildVersionMessageObject(int account, TLRPC.Message msg, int displayId,
+                                                    String fallbackText, int fbDate, boolean fbOut, long fbSenderId) {
+        if (msg == null || msg instanceof TLRPC.TL_messageEmpty) {
+            TLRPC.TL_message synthetic = new TLRPC.TL_message();
+            synthetic.id = realMessageId;
+            synthetic.date = fbDate;
+            synthetic.out = fbOut;
+            synthetic.message = fallbackText != null ? fallbackText : "";
+            msg = synthetic;
+        }
+        msg.dialog_id = dialogId;
+        if (msg.peer_id == null) {
+            msg.peer_id = VeyraChatHistoryHelper.peerForDialog(account, dialogId);
+        }
+        long selfId = UserConfig.getInstance(account).getClientUserId();
+        if (msg.from_id == null) {
+            long sender = fbSenderId;
+            if (sender == 0) {
+                sender = msg.out ? selfId : (dialogId > 0 ? dialogId : 0);
+            }
+            if (sender != 0) {
+                msg.from_id = VeyraChatHistoryHelper.peerForId(account, sender);
+            }
+        }
+        if (msg.date == 0 && fbDate > 0) {
+            msg.date = fbDate;
+        }
+        msg.realId = realMessageId > 0 ? realMessageId : msg.id;
+        msg.id = displayId;
+        MessageObject obj = new MessageObject(account, msg, true, false);
+        try {
+            obj.checkMediaExistance();
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        return obj;
+    }
+
+    // Runs on MessagesStorage's storageQueue so reading live messages_v2 + VeyraDatabase + EditHistory is thread-safe.
     private void loadData() {
-        if (currentMessageObject == null) return;
-        final ArrayList<VersionEntry> versionEntries = new ArrayList<>();
-        final ArrayList<RemovedReaction> reactions = new ArrayList<>();
-        Utilities.globalQueue.postRunnable(() -> {
+        final int account = currentAccount;
+        MessagesStorage storage = getMessagesStorage();
+        if (storage == null || realMessageId <= 0) {
+            loaded = true;
+            return;
+        }
+        storage.getStorageQueue().postRunnable(() -> {
+            final ArrayList<VersionStep> builtSteps = new ArrayList<>();
+            final ArrayList<ReactionItem> builtReactions = new ArrayList<>();
+            MessageObject currentMsgObj = null;
             try {
-                loadDataInternal(versionEntries);
+                // 1. Resolve the authoritative Current Version from all sources:
+                //    live messages_v2, caller-supplied live snapshot, Veyra deleted backup, and edit_current.
+                TLRPC.Message bestCurrent = null;
+                try {
+                    java.util.HashMap<Integer, byte[]> storageMap = VeyraChatHistoryHelper.loadStorageBlobsForDialog(
+                            storage.getDatabase(), dialogId, java.util.Collections.singletonList(realMessageId));
+                    byte[] storageBlob = storageMap.get(realMessageId);
+                    TLRPC.Message storageMsg = deserializeMessage(account, storageBlob, null);
+                    if (storageMsg != null) {
+                        bestCurrent = pickNewerMessage(bestCurrent, storageMsg);
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+
+                TLRPC.Message initialMsg = deserializeMessage(account, initialCurrentBlob, initialAttachPath);
+                if (initialMsg != null) {
+                    bestCurrent = pickNewerMessage(bestCurrent, initialMsg);
+                }
+
+                byte[] deletedBlob = VeyraDatabase.getInstance(account).loadDeletedMessageBlob(dialogId, realMessageId);
+                TLRPC.Message deletedMsg = deserializeMessage(account, deletedBlob, null);
+                if (deletedMsg != null) {
+                    bestCurrent = pickNewerMessage(bestCurrent, deletedMsg);
+                }
+
+                VeyraEditHistoryManager.EditEntry savedCurrent =
+                        VeyraEditHistoryManager.getLatestCurrent(account, dialogId, realMessageId);
+                if (savedCurrent != null) {
+                    TLRPC.Message savedCurMsg = deserializeMessage(account, savedCurrent.data, null);
+                    if (savedCurMsg != null) {
+                        bestCurrent = pickNewerMessage(bestCurrent, savedCurMsg);
+                    }
+                }
+
+                String curFallbackText = !TextUtils.isEmpty(fallbackCurrentText)
+                        ? fallbackCurrentText
+                        : (savedCurrent != null ? savedCurrent.text : "");
+                int curFallbackDate = fallbackDate > 0
+                        ? fallbackDate
+                        : (savedCurrent != null ? savedCurrent.date : 0);
+
+                // Load saved prior versions (oldest -> newest).
+                List<VeyraEditHistoryManager.EditEntry> rawHistory =
+                        VeyraEditHistoryManager.getHistory(account, dialogId, realMessageId);
+
+                // Infer sender/out metadata from the newest saved version if current is synthetic.
+                boolean resolvedOut = fallbackOut;
+                long resolvedSender = fallbackSenderId;
+                if (bestCurrent != null) {
+                    resolvedOut = bestCurrent.out;
+                    if (bestCurrent.from_id != null) {
+                        resolvedSender = MessageObject.getPeerId(bestCurrent.from_id);
+                    }
+                } else if (rawHistory != null && !rawHistory.isEmpty()) {
+                    TLRPC.Message lastOld = deserializeMessage(account, rawHistory.get(rawHistory.size() - 1).data, null);
+                    if (lastOld != null) {
+                        resolvedOut = lastOld.out;
+                        if (lastOld.from_id != null) {
+                            resolvedSender = MessageObject.getPeerId(lastOld.from_id);
+                        }
+                    }
+                }
+
+                currentMsgObj = buildVersionMessageObject(
+                        account, bestCurrent, realMessageId,
+                        curFallbackText, curFallbackDate, resolvedOut, resolvedSender);
+
+                String curText = currentMsgObj.messageOwner != null && currentMsgObj.messageOwner.message != null
+                        ? currentMsgObj.messageOwner.message : "";
+                long curMediaKey = currentMsgObj.messageOwner != null
+                        ? VeyraEditHistoryManager.mediaKey(currentMsgObj.messageOwner) : 0L;
+                String curMediaLabel = currentMsgObj.messageOwner != null
+                        ? VeyraDeletedMessagesActivity.mediaLabel(currentMsgObj.messageOwner) : null;
+                int curDate = currentMsgObj.messageOwner != null
+                        ? (currentMsgObj.messageOwner.edit_date > 0 ? currentMsgObj.messageOwner.edit_date : currentMsgObj.messageOwner.date)
+                        : curFallbackDate;
+
+                // Clean & deduplicate prior versions so identical copies (or a trailing copy equal to
+                // Current Version) never render twice.
+                ArrayList<TLRPC.Message> cleanPriorMsgs = new ArrayList<>();
+                ArrayList<String> cleanPriorTexts = new ArrayList<>();
+                ArrayList<Integer> cleanPriorDates = new ArrayList<>();
+                ArrayList<Long> cleanPriorMediaKeys = new ArrayList<>();
+                ArrayList<String> cleanPriorMediaLabels = new ArrayList<>();
+
+                if (rawHistory != null) {
+                    for (int i = 0; i < rawHistory.size(); i++) {
+                        VeyraEditHistoryManager.EditEntry e = rawHistory.get(i);
+                        TLRPC.Message oldMsg = deserializeMessage(account, e.data, null);
+                        String txt = oldMsg != null && oldMsg.message != null
+                                ? oldMsg.message
+                                : (e.text != null ? e.text : "");
+                        long mKey = oldMsg != null ? VeyraEditHistoryManager.mediaKey(oldMsg) : 0L;
+                        String mLabel = oldMsg != null ? VeyraDeletedMessagesActivity.mediaLabel(oldMsg) : null;
+                        int d = e.date > 0 ? e.date : (oldMsg != null ? effectiveMessageTimestamp(oldMsg) : 0);
+
+                        if (!cleanPriorTexts.isEmpty()) {
+                            int lastIdx = cleanPriorTexts.size() - 1;
+                            if (txt.equals(cleanPriorTexts.get(lastIdx)) && mKey == cleanPriorMediaKeys.get(lastIdx)) {
+                                continue;
+                            }
+                        }
+                        cleanPriorMsgs.add(oldMsg);
+                        cleanPriorTexts.add(txt);
+                        cleanPriorDates.add(d);
+                        cleanPriorMediaKeys.add(mKey);
+                        cleanPriorMediaLabels.add(mLabel);
+                    }
+                }
+
+                // Drop trailing history copy if it already equals the resolved Current Version.
+                while (!cleanPriorTexts.isEmpty()) {
+                    int lastIdx = cleanPriorTexts.size() - 1;
+                    if (curText.equals(cleanPriorTexts.get(lastIdx)) && curMediaKey == cleanPriorMediaKeys.get(lastIdx)) {
+                        cleanPriorMsgs.remove(lastIdx);
+                        cleanPriorTexts.remove(lastIdx);
+                        cleanPriorDates.remove(lastIdx);
+                        cleanPriorMediaKeys.remove(lastIdx);
+                        cleanPriorMediaLabels.remove(lastIdx);
+                    } else {
+                        break;
+                    }
+                }
+
+                int totalVersions = cleanPriorTexts.size() + 1;
+                int prevDate = 0;
+                String prevText = null;
+                long prevMediaKey = 0L;
+                String prevMediaLabel = null;
+
+                for (int i = 0; i < cleanPriorTexts.size(); i++) {
+                    TLRPC.Message oldMsg = cleanPriorMsgs.get(i);
+                    String txt = cleanPriorTexts.get(i);
+                    int d = cleanPriorDates.get(i);
+                    long mKey = cleanPriorMediaKeys.get(i);
+                    String mLabel = cleanPriorMediaLabels.get(i);
+                    MessageObject msgObj = buildVersionMessageObject(
+                            account, oldMsg, Integer.MAX_VALUE - 1 - i,
+                            txt, d, resolvedOut, resolvedSender);
+                    VeyraChatHistoryHelper.DiffResult diff = i > 0
+                            ? VeyraChatHistoryHelper.computeWordDiff(prevText, txt)
+                            : null;
+                    boolean mChanged = i > 0 && (mKey != prevMediaKey || !TextUtils.equals(mLabel, prevMediaLabel));
+                    builtSteps.add(new VersionStep(
+                            i, totalVersions, false, d, prevDate,
+                            msgObj, txt, mLabel, prevMediaLabel, mChanged, diff));
+                    prevDate = d;
+                    prevText = txt;
+                    prevMediaKey = mKey;
+                    prevMediaLabel = mLabel;
+                }
+
+                VeyraChatHistoryHelper.DiffResult currentDiff = !cleanPriorTexts.isEmpty()
+                        ? VeyraChatHistoryHelper.computeWordDiff(prevText, curText)
+                        : null;
+                boolean curMediaChanged = !cleanPriorTexts.isEmpty()
+                        && (curMediaKey != prevMediaKey || !TextUtils.equals(curMediaLabel, prevMediaLabel));
+                builtSteps.add(new VersionStep(
+                        cleanPriorTexts.size(), totalVersions, true, curDate, prevDate,
+                        currentMsgObj, curText, curMediaLabel, prevMediaLabel, curMediaChanged, currentDiff));
+
                 if (mode != MODE_MESSAGES) {
-                    loadReactions(reactions);
+                    loadReactions(account, builtReactions);
                 }
             } catch (Throwable e) {
                 FileLog.e(e);
             }
+
+            final MessageObject finalCurrent = currentMsgObj;
             AndroidUtilities.runOnUIThread(() -> {
-                if (isFinished || finishing) {
-                    return;
+                if (isFinished || finishing) return;
+                resolvedCurrentMessage = finalCurrent;
+                allSteps.clear();
+                allSteps.addAll(builtSteps);
+                hasEditHistory = builtSteps.size() > 1;
+                loaded = true;
+
+                rows.clear();
+                if (!builtSteps.isEmpty()) {
+                    // Top card: Current Version (with word-level diff vs the immediately preceding version).
+                    VersionStep currentStep = builtSteps.get(builtSteps.size() - 1);
+                    rows.add(currentStep);
+
+                    // Previous edits timeline below Current Version (most recent prior edit -> Original).
+                    int priorCount = builtSteps.size() - 1;
+                    if (priorCount > 0) {
+                        rows.add(new SectionHeaderRow(
+                                priorCount == 1 ? "Before Current Version" : "Previous Edits (" + priorCount + ")",
+                                "Newest first"));
+                        for (int i = priorCount - 1; i >= 0; i--) {
+                            rows.add(new TimelineRow(builtSteps.get(i), i == priorCount - 1, i == 0));
+                        }
+                    }
                 }
-                this.versionEntries.clear();
-                this.versionEntries.addAll(versionEntries);
-                this.removedReactions.clear();
-                this.removedReactions.addAll(reactions);
-                hasEditHistory = versionEntries.size() > 1;
-                if (actionBar != null && !hasEditHistory && !reactions.isEmpty()) {
-                    actionBar.setTitle("Reaction History");
+                if (!builtReactions.isEmpty()) {
+                    rows.add(new SectionHeaderRow(
+                            "Reaction History (" + builtReactions.size() + ")",
+                            null));
+                    rows.add(new ReactionsCardRow(builtReactions));
                 }
-                if (messagesListView != null && messagesListView.getAdapter() != null) {
-                    messagesListView.getAdapter().notifyDataSetChanged();
+
+                updateActionBarTitle(builtReactions.size());
+                if (progressView != null) {
+                    progressView.setVisibility(View.GONE);
+                }
+                if (adapter != null) {
+                    adapter.notifyDataSetChanged();
                 }
             });
         });
     }
 
-    private void loadDataInternal(ArrayList<VersionEntry> versionEntries) {
-        int messageId = currentMessageObject.getId();
-
-        // 1. Load Edit History
-        List<VeyraEditHistoryManager.EditEntry> history = VeyraEditHistoryManager.getHistory(currentAccount, dialogId, messageId);
-        int totalVersions = (history != null ? history.size() : 0) + 1;
-
-        int prevDate = 0;
-        if (history != null && !history.isEmpty()) {
-            for (int i = 0; i < history.size(); i++) {
-                VeyraEditHistoryManager.EditEntry entry = history.get(i);
-                MessageObject msgObj = deepCopyMessageObject(entry.toMessageObject(currentAccount));
-                giveDisplayId(msgObj, i);
-                versionEntries.add(new VersionEntry(i, totalVersions, entry.date, prevDate, msgObj, entry.text));
-                prevDate = entry.date;
-            }
-
-            // Current Version
-            int curDate = (currentMessageObject.messageOwner != null && currentMessageObject.messageOwner.edit_date > 0)
-                    ? currentMessageObject.messageOwner.edit_date
-                    : (currentMessageObject.messageOwner != null ? currentMessageObject.messageOwner.date : 0);
-            String curText = currentMessageObject.messageOwner != null ? currentMessageObject.messageOwner.message : "";
-            versionEntries.add(new VersionEntry(history.size(), totalVersions, curDate, prevDate, currentMessageObject, curText));
-        } else {
-            // No prior edits recorded — show current message as initial
-            int date = currentMessageObject.messageOwner != null ? currentMessageObject.messageOwner.date : 0;
-            String text = currentMessageObject.messageOwner != null ? currentMessageObject.messageOwner.message : "";
-            versionEntries.add(new VersionEntry(0, 1, date, 0, currentMessageObject, text));
-        }
-
-        // Downloaded media shows as downloaded, as in the chat (the copies don't check it themselves).
-        for (int i = 0; i < versionEntries.size(); i++) {
-            MessageObject msg = versionEntries.get(i).messageObject;
-            if (msg != null) {
-                try {
-                    msg.checkMediaExistance();
-                } catch (Throwable e) {
-                    FileLog.e(e);
-                }
-            }
-        }
-
-        // Highlight what each version changed compared with the one before it. The text is rendered by
-        // ChatMessageCell exactly as in the chat, so the highlight is a span on the message's own text.
-        for (int i = 1; i < versionEntries.size(); i++) {
-            VersionEntry prev = versionEntries.get(i - 1);
-            VersionEntry cur = versionEntries.get(i);
-            applyChangeHighlight(cur.messageObject, prev.rawText, cur.rawText);
-        }
-    }
-
-    // Every version has the message's id, but ChatMessageCell, the text selection and the media player tell
-    // messages apart by id. Old versions get an id no real message uses; realId keeps the real one, which is
-    // what file-reference refreshes ask the server for.
-    private static void giveDisplayId(MessageObject msg, int versionIndex) {
-        if (msg == null || msg.messageOwner == null) {
-            return;
-        }
-        msg.messageOwner.realId = msg.messageOwner.id;
-        msg.messageOwner.id = Integer.MAX_VALUE - 1 - versionIndex;
-    }
-
-    private void loadReactions(ArrayList<RemovedReaction> out) {
-        List<VeyraEditHistoryManager.ReactionEntry> list = VeyraEditHistoryManager.getReactionHistory(currentAccount, dialogId, currentMessageObject.getId());
+    private void loadReactions(int account, ArrayList<ReactionItem> out) {
+        List<VeyraEditHistoryManager.ReactionEntry> list =
+                VeyraEditHistoryManager.getReactionHistory(account, dialogId, realMessageId);
         for (int i = 0; i < list.size(); i++) {
             VeyraEditHistoryManager.ReactionEntry e = list.get(i);
-            if (TextUtils.isEmpty(e.reaction)) {
-                continue;
-            }
-            // The reactor's name and user id (also when the name is no longer known: the id still says who).
+            if (TextUtils.isEmpty(e.reaction)) continue;
             String who = null;
             if (e.userId > 0) {
-                TLGen_User u = org.veyra.client.VeyraScope.findUser(currentAccount, e.userId);
+                TLGen_User u = org.veyra.client.VeyraScope.findUser(account, e.userId);
                 if (u != null && UserObject.isUserSelf(u)) {
                     who = "You";
                 } else {
-                    who = (u != null ? UserObject.getUserName(u) + " " : "User ") + "(ID " + e.userId + ")";
+                    who = (u != null ? UserObject.getUserName(u) : ("User " + e.userId));
                 }
             } else if (e.userId < 0) {
-                TLGen_Chat c = org.veyra.client.VeyraScope.findChat(currentAccount, -e.userId);
-                who = (c != null ? c.title + " " : "Chat ") + "(ID " + (-e.userId) + ")";
+                TLGen_Chat c = org.veyra.client.VeyraScope.findChat(account, -e.userId);
+                who = c != null ? c.title : ("Chat " + (-e.userId));
             }
-            out.add(new RemovedReaction(who, e.reaction, Math.max(1, e.count), e.date, !"remove".equals(e.action)));
+            out.add(new ReactionItem(who, e.reaction, Math.max(1, e.count), e.date, !"remove".equals(e.action)));
         }
     }
 
-    private static CharSequence reactionText(RemovedReaction r) {
-        android.graphics.Paint.FontMetricsInt fm = Theme.chat_actionTextPaint != null ? Theme.chat_actionTextPaint.getFontMetricsInt() : null;
+    private void updateActionBarTitle(int reactionCount) {
+        if (actionBar == null) return;
+        if (!hasEditHistory && reactionCount > 0) {
+            actionBar.setTitle("Reaction History");
+        } else {
+            actionBar.setTitle(LocaleController.getString("EditHistory", R.string.EditHistory));
+        }
+        TLGen_Chat chat = dialogId < 0 ? getMessagesController().getChat(-dialogId) : null;
+        TLGen_User user = dialogId > 0 ? getMessagesController().getUser(dialogId) : null;
+        StringBuilder sub = new StringBuilder();
+        if (user != null) {
+            sub.append(UserObject.getUserName(user));
+        } else if (chat != null) {
+            String sender = getSenderName(chat);
+            if (!TextUtils.isEmpty(sender)) {
+                sub.append(sender).append(" \u00B7 ");
+            }
+            sub.append(chat.title);
+        }
+        if (hasEditHistory) {
+            int edits = allSteps.size() - 1;
+            if (sub.length() > 0) sub.append(" \u00B7 ");
+            sub.append(edits == 1 ? "1 edit" : edits + " edits");
+        }
+        if (sub.length() > 0) {
+            actionBar.setSubtitle(sub.toString());
+        }
+    }
+
+    private String getSenderName(TLGen_Chat chat) {
+        MessageObject ref = resolvedCurrentMessage;
+        if (ref == null) return null;
+        long from = ref.getFromChatId();
+        if (from > 0) {
+            TLGen_User u = getMessagesController().getUser(from);
+            if (u != null) {
+                return UserObject.isUserSelf(u) ? "You" : UserObject.getUserName(u);
+            }
+        } else if (from < 0 && from != -chat.id) {
+            TLGen_Chat c = getMessagesController().getChat(-from);
+            if (c != null) return c.title;
+        }
+        return null;
+    }
+
+    private static boolean hasRichBubbleContent(MessageObject msg) {
+        if (msg == null || msg.messageOwner == null) return false;
+        TLRPC.Message m = msg.messageOwner;
+        if (m.reply_markup != null) return true;
+        return m.media != null
+                && !(m.media instanceof TLRPC.TL_messageMediaEmpty)
+                && !(m.media instanceof TLRPC.TL_messageMediaWebPage);
+    }
+
+    private static String formatTimeDelta(int prevDate, int curDate) {
+        if (prevDate <= 0 || curDate <= 0 || curDate <= prevDate) return "";
+        int diff = curDate - prevDate;
+        if (diff < 60) return "+" + diff + "s";
+        if (diff < 3600) return "+" + (diff / 60) + "m";
+        if (diff < 86400) return "+" + (diff / 3600) + "h";
+        return "+" + (diff / 86400) + "d";
+    }
+
+    private static CharSequence formatReactionLine(ReactionItem r, Paint.FontMetricsInt fm) {
         long documentId = VeyraEditHistoryManager.customEmojiId(r.key);
-        // Custom emoji: a plain placeholder that gets the animated emoji span after replaceEmoji.
         String emoji = documentId != 0 ? "x" : r.key;
         SpannableStringBuilder sb = new SpannableStringBuilder();
         int emojiStart;
@@ -314,10 +630,10 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             sb.append(emoji).append(r.added ? " added" : " removed");
         } else {
             emojiStart = 0;
-            sb.append(emoji).append(r.added ? " was added" : " was removed");
+            sb.append(emoji).append(r.added ? " added" : " removed");
         }
         if (r.date > 0) {
-            sb.append(" \u2022 ").append(LocaleController.formatDateTime(r.date, false));
+            sb.append(" \u00B7 ").append(LocaleController.formatDateTime(r.date, false));
         }
         CharSequence text = Emoji.replaceEmoji(sb, fm, false);
         if (documentId != 0 && text instanceof android.text.Spannable) {
@@ -332,80 +648,43 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setAllowOverlayTitle(true);
         actionBar.setTitle(LocaleController.getString("EditHistory", R.string.EditHistory));
-
-        TLGen_Chat chat = dialogId < 0 ? getMessagesController().getChat(-dialogId) : null;
-        TLGen_User user = dialogId > 0 ? getMessagesController().getUser(dialogId) : null;
-        String subtitle = "";
-        if (user != null) {
-            subtitle = UserObject.getUserName(user);
-        } else if (chat != null) {
-            String sender = getSenderName(chat);
-            subtitle = sender != null ? sender + " \u2022 " + chat.title : chat.title;
-        }
-        if (!TextUtils.isEmpty(subtitle)) {
-            actionBar.setSubtitle(subtitle);
-        }
-
         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int id) {
                 if (id == -1) {
                     finishFragment();
+                } else if (id == MENU_OPEN_IN_CHAT) {
+                    VeyraChatHistoryHelper.openMessageInChat(VeyraMessageHistoryActivity.this, currentAccount, dialogId, realMessageId, true);
                 }
             }
         });
+        ActionBarMenu menu = actionBar.createMenu();
+        if (dialogId != 0 && realMessageId > 0) {
+            menu.addItem(MENU_OPEN_IN_CHAT, R.drawable.msg_message).setContentDescription("Open in Chat");
+        }
 
         hasOwnBackground = true;
-        SizeNotifierFrameLayout contentView = new SizeNotifierFrameLayout(context) {
+        FrameLayout root = new FrameLayout(context) {
             @Override
             public boolean dispatchTouchEvent(MotionEvent ev) {
-                // A tap outside the selected text ends the selection, as in a chat.
                 if (textSelectionHelper != null && textSelectionHelper.isInSelectionMode()
                         && textSelectionHelper.getOverlayView(getContext()).checkOnTap(ev)) {
                     ev.setAction(MotionEvent.ACTION_CANCEL);
                 }
                 return super.dispatchTouchEvent(ev);
             }
-
-            @Override
-            protected Drawable getNewDrawable() {
-                return Theme.getCachedWallpaperNonBlocking();
-            }
-
-            @Override
-            protected boolean isActionBarVisible() {
-                return false;
-            }
-
-            @Override
-            protected boolean isStatusBarVisible() {
-                return false;
-            }
-
-            @Override
-            protected boolean useRootView() {
-                return false;
-            }
         };
-        contentView.setOccupyStatusBar(false);
-        contentView.setBackgroundImage(Theme.getCachedWallpaper(), Theme.isWallpaperMotion());
+        root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
+        fragmentView = root;
 
-        fragmentView = contentView;
-
-        messagesListView = new RecyclerListView(context);
-        messagesListView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
-        messagesListView.setAdapter(new VersionsAdapter());
-        messagesListView.setPadding(0, AndroidUtilities.dp(8), 0, AndroidUtilities.dp(20));
-        messagesListView.setClipToPadding(false);
-        messagesListView.setSelectorDrawableColor(0);
-        messagesListView.setOnItemLongClickListener((view, position) -> {
-            if (view instanceof ChatMessageCell) {
-                showMessageOptions((ChatMessageCell) view);
-                return true;
-            }
-            return false;
-        });
-        messagesListView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+        listView = new RecyclerListView(context);
+        listView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
+        listView.setPadding(0, AndroidUtilities.dp(10), 0, AndroidUtilities.dp(24));
+        listView.setClipToPadding(false);
+        listView.setSelectorDrawableColor(0);
+        adapter = new HistoryAdapter();
+        listView.setAdapter(adapter);
+        listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
                 if (newState == RecyclerView.SCROLL_STATE_IDLE && textSelectionHelper != null) {
@@ -420,10 +699,12 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
                 }
             }
         });
+        root.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-        contentView.addView(messagesListView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        progressView = new RadialProgressView(context);
+        progressView.setVisibility(loaded ? View.GONE : View.VISIBLE);
+        root.addView(progressView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
 
-        // Text selection, as in a chat: handles, Copy / Select All, on the message picked with "Select Text".
         textSelectionHelper = new TextSelectionHelper.ChatListTextSelectionHelper();
         textSelectionHelper.setCallback(new TextSelectionHelper.Callback() {
             @Override
@@ -435,7 +716,8 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
 
             @Override
             public void onTextCopied() {
-                BulletinFactory.of(VeyraMessageHistoryActivity.this).createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
+                BulletinFactory.of(VeyraMessageHistoryActivity.this)
+                        .createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
             }
         });
         View overlay = textSelectionHelper.getOverlayView(context);
@@ -443,172 +725,12 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
             if (overlay.getParent() instanceof ViewGroup) {
                 ((ViewGroup) overlay.getParent()).removeView(overlay);
             }
-            contentView.addView(overlay, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            root.addView(overlay, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         }
-        textSelectionHelper.setParentView(messagesListView);
+        textSelectionHelper.setParentView(listView);
+
+        updateActionBarTitle(0);
         return fragmentView;
-    }
-
-    // Who sent the message in a group: a person, "You", or the chat/channel it was posted as.
-    private String getSenderName(TLGen_Chat chat) {
-        if (currentMessageObject == null) {
-            return null;
-        }
-        long from = currentMessageObject.getFromChatId();
-        if (from > 0) {
-            TLGen_User u = getMessagesController().getUser(from);
-            if (u != null) {
-                return UserObject.isUserSelf(u) ? "You" : UserObject.getUserName(u);
-            }
-        } else if (from < 0 && from != -chat.id) {
-            TLGen_Chat c = getMessagesController().getChat(-from);
-            if (c != null) {
-                return c.title;
-            }
-        }
-        return null;
-    }
-
-    private static String formatTimeDelta(int prevDate, int curDate) {
-        if (prevDate <= 0 || curDate <= 0 || curDate <= prevDate) return "";
-        int diff = curDate - prevDate;
-        if (diff < 60) return "edited after " + diff + "s";
-        if (diff < 3600) return "edited after " + (diff / 60) + "m";
-        if (diff < 86400) return "edited after " + (diff / 3600) + "h";
-        return "edited after " + (diff / 86400) + "d";
-    }
-
-    // Splits text into words (letters/digits runs) and single other characters.
-    private static ArrayList<int[]> tokenize(String text) {
-        ArrayList<int[]> tokens = new ArrayList<>();
-        int i = 0;
-        int n = text.length();
-        while (i < n) {
-            int start = i;
-            if (Character.isLetterOrDigit(text.charAt(i))) {
-                while (i < n && Character.isLetterOrDigit(text.charAt(i))) {
-                    i++;
-                }
-            } else {
-                i++;
-            }
-            tokens.add(new int[]{start, i});
-        }
-        return tokens;
-    }
-
-    // Character ranges of cur that are not in prev (word-level LCS diff). Falls back to a single
-    // common-prefix/suffix range for very long texts.
-    private static ArrayList<int[]> findChangedRanges(String prev, String cur) {
-        ArrayList<int[]> ranges = new ArrayList<>();
-        if (TextUtils.isEmpty(cur) || cur.equals(prev)) {
-            return ranges;
-        }
-        if (TextUtils.isEmpty(prev)) {
-            ranges.add(new int[]{0, cur.length()});
-            return ranges;
-        }
-        ArrayList<int[]> a = tokenize(prev);
-        ArrayList<int[]> b = tokenize(cur);
-        int n = a.size();
-        int m = b.size();
-        if ((long) n * m > 4_000_000L) {
-            int start = 0;
-            int minLen = Math.min(prev.length(), cur.length());
-            while (start < minLen && prev.charAt(start) == cur.charAt(start)) start++;
-            int endPrev = prev.length();
-            int endCur = cur.length();
-            while (endCur > start && endPrev > start && prev.charAt(endPrev - 1) == cur.charAt(endCur - 1)) {
-                endPrev--;
-                endCur--;
-            }
-            if (start < endCur) ranges.add(new int[]{start, endCur});
-            return ranges;
-        }
-        String[] at = new String[n];
-        String[] bt = new String[m];
-        for (int i = 0; i < n; i++) at[i] = prev.substring(a.get(i)[0], a.get(i)[1]);
-        for (int j = 0; j < m; j++) bt[j] = cur.substring(b.get(j)[0], b.get(j)[1]);
-        int[][] lcs = new int[n + 1][m + 1];
-        for (int i = n - 1; i >= 0; i--) {
-            for (int j = m - 1; j >= 0; j--) {
-                lcs[i][j] = at[i].equals(bt[j]) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
-            }
-        }
-        boolean[] changed = new boolean[m];
-        int i = 0, j = 0;
-        while (j < m) {
-            if (i < n && at[i].equals(bt[j])) {
-                i++;
-                j++;
-            } else if (i < n && lcs[i + 1][j] >= lcs[i][j + 1]) {
-                i++;
-            } else {
-                changed[j] = true;
-                j++;
-            }
-        }
-        // Join changed words separated only by whitespace into one block; never highlight bare whitespace.
-        for (int k = 0; k < m; k++) {
-            if (!changed[k] || !bt[k].trim().isEmpty()) continue;
-            changed[k] = false;
-        }
-        for (int k = 0; k < m; k++) {
-            if (changed[k] || !bt[k].trim().isEmpty()) continue;
-            int l = k - 1;
-            int r = k + 1;
-            while (r < m && !changed[r] && bt[r].trim().isEmpty()) r++;
-            if (l >= 0 && changed[l] && r < m && changed[r]) {
-                for (int x = k; x < r; x++) changed[x] = true;
-                k = r - 1;
-            }
-        }
-        int k = 0;
-        while (k < m) {
-            if (!changed[k]) {
-                k++;
-                continue;
-            }
-            int startToken = k;
-            while (k < m && changed[k]) k++;
-            ranges.add(new int[]{b.get(startToken)[0], b.get(k - 1)[1]});
-        }
-        return ranges;
-    }
-
-    private void applyChangeHighlight(MessageObject messageObject, String prevText, String curText) {
-        if (messageObject == null || messageObject.messageOwner == null || curText == null) {
-            return;
-        }
-        ArrayList<int[]> ranges = findChangedRanges(prevText != null ? prevText : "", curText);
-        if (ranges.isEmpty()) {
-            return;
-        }
-        int color = Theme.getColor(messageObject.isOutOwner() ? Theme.key_chat_outTextSelectionHighlight : Theme.key_chat_inTextSelectionHighlight);
-        try {
-            if (messageObject.type == MessageObject.TYPE_TEXT && curText.equals(messageObject.messageOwner.message)) {
-                // Same path as a translated message: entities, emoji and layout are rebuilt by MessageObject.
-                SpannableStringBuilder text = new SpannableStringBuilder(curText);
-                addHighlightSpans(text, ranges, color);
-                messageObject.applyNewText(text);
-            } else if (messageObject.caption != null && curText.equals(messageObject.caption.toString())) {
-                SpannableStringBuilder caption = new SpannableStringBuilder(messageObject.caption);
-                addHighlightSpans(caption, ranges, color);
-                messageObject.caption = caption;
-            }
-        } catch (Throwable e) {
-            FileLog.e(e);
-        }
-    }
-
-    private static void addHighlightSpans(SpannableStringBuilder text, ArrayList<int[]> ranges, int color) {
-        for (int[] r : ranges) {
-            int start = Math.max(0, Math.min(r[0], text.length()));
-            int end = Math.max(start, Math.min(r[1], text.length()));
-            if (start < end) {
-                text.setSpan(new BackgroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-        }
     }
 
     @Override
@@ -637,89 +759,63 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         }
     }
 
-    // The message's text as shown (caption for media), or null.
-    private static CharSequence shownText(ChatMessageCell cell) {
-        MessageObject msg = cell.getMessageObject();
-        if (msg == null) {
-            return null;
-        }
-        if (cell.hasCaptionLayout() && cell.getCaptionLayout() != null) {
-            return cell.getCaptionLayout().text;
-        }
-        if (msg.textLayoutBlocks != null && !msg.textLayoutBlocks.isEmpty()) {
-            return msg.messageText;
-        }
-        return null;
+    private void copyVersionText(String text) {
+        if (TextUtils.isEmpty(text)) return;
+        AndroidUtilities.addToClipboard(text);
+        BulletinFactory.of(this).createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
     }
 
-    // The downloaded file of a message's media, or null when there is none (yet).
-    private File mediaFile(MessageObject msg) {
-        if (msg == null || msg.messageOwner == null || msg.messageOwner.media == null) {
-            return null;
+    private void shareText(String text) {
+        if (TextUtils.isEmpty(text) || getParentActivity() == null) return;
+        try {
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("text/plain");
+            intent.putExtra(Intent.EXTRA_TEXT, text);
+            getParentActivity().startActivity(Intent.createChooser(intent, "Share"));
+        } catch (Exception e) {
+            FileLog.e(e);
         }
-        if (!TextUtils.isEmpty(msg.messageOwner.attachPath)) {
-            File f = new File(msg.messageOwner.attachPath);
-            if (f.exists()) {
-                return f;
-            }
-        }
-        File f = FileLoader.getInstance(currentAccount).getPathToMessage(msg.messageOwner);
-        return f != null && f.exists() ? f : null;
     }
 
-    private static boolean isVisualMedia(MessageObject msg) {
-        return msg.type == MessageObject.TYPE_PHOTO || msg.isVideo() || msg.isGif() || msg.isRoundVideo();
-    }
-
-    private void showMessageOptions(ChatMessageCell cell) {
-        MessageObject msg = cell != null ? cell.getMessageObject() : null;
-        if (getParentActivity() == null || msg == null || menuOptions != null) {
-            return;
-        }
+    private void showStepMenu(View anchor, VersionStep step, ChatMessageCell cell) {
+        if (getParentActivity() == null || step == null || menuOptions != null) return;
         if (textSelectionHelper != null && textSelectionHelper.isInSelectionMode()) {
             textSelectionHelper.clear();
         }
         clearMenuCell();
-        VersionEntry entry = findEntry(msg);
-        final String plainText = entry != null && !TextUtils.isEmpty(entry.rawText) ? entry.rawText
-                : (msg.messageOwner != null ? msg.messageOwner.message : null);
-        final CharSequence shown = shownText(cell);
-        final File file = mediaFile(msg);
-
-        ItemOptions options = ItemOptions.makeOptions(this, cell);
-        if (!TextUtils.isEmpty(plainText)) {
-            options.add(R.drawable.msg_copy, LocaleController.getString(R.string.Copy), () -> {
-                AndroidUtilities.addToClipboard(plainText);
-                BulletinFactory.of(this).createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
-            });
+        ItemOptions options = ItemOptions.makeOptions(this, anchor);
+        if (!TextUtils.isEmpty(step.rawText)) {
+            options.add(R.drawable.msg_copy, LocaleController.getString(R.string.Copy), () -> copyVersionText(step.rawText));
         }
-        if (!TextUtils.isEmpty(shown) && textSelectionHelper != null) {
-            options.add(R.drawable.msg_select, "Select Text", () -> AndroidUtilities.runOnUIThread(() -> selectText(cell)));
+        if (cell != null && cell.getMessageObject() != null) {
+            CharSequence shown = VeyraChatHistoryHelper.shownText(cell);
+            if (!TextUtils.isEmpty(shown) && textSelectionHelper != null) {
+                options.add(R.drawable.msg_select, "Select Text", () -> AndroidUtilities.runOnUIThread(() -> {
+                    if (cell.getMessageObject() == null || !cell.isAttachedToWindow()) return;
+                    clearMenuCell();
+                    menuCell = cell;
+                    cell.setDrawSelectionBackground(true);
+                    textSelectionHelper.select(cell, 0, shown.length());
+                }));
+            }
+            File file = VeyraChatHistoryHelper.mediaFile(currentAccount, cell.getMessageObject());
+            if (file != null) {
+                MessageObject msg = cell.getMessageObject();
+                boolean visual = msg.type == MessageObject.TYPE_PHOTO || msg.isVideo() || msg.isGif() || msg.isRoundVideo();
+                options.add(visual ? R.drawable.msg_gallery : R.drawable.msg_download,
+                        LocaleController.getString(visual ? R.string.SaveToGallery : msg.isMusic() ? R.string.SaveToMusic : R.string.SaveToDownloads),
+                        () -> saveMedia(msg, file));
+                options.add(R.drawable.msg_shareout, LocaleController.getString(R.string.ShareFile), () -> shareFile(msg, file));
+            }
         }
-        if (file != null) {
-            boolean visual = isVisualMedia(msg);
-            options.add(visual ? R.drawable.msg_gallery : R.drawable.msg_download,
-                    LocaleController.getString(visual ? R.string.SaveToGallery : msg.isMusic() ? R.string.SaveToMusic : R.string.SaveToDownloads),
-                    () -> saveMedia(msg, file));
-            options.add(R.drawable.msg_shareout, LocaleController.getString(R.string.ShareFile), () -> shareFile(msg, file));
+        if (!TextUtils.isEmpty(step.rawText)) {
+            options.add(R.drawable.msg_share, "Share Text", () -> shareText(step.rawText));
         }
-        if (!TextUtils.isEmpty(plainText)) {
-            options.add(R.drawable.msg_share, file != null ? "Share Text" : LocaleController.getString(R.string.ShareFile), () -> {
-                try {
-                    Intent intent = new Intent(Intent.ACTION_SEND);
-                    intent.setType("text/plain");
-                    intent.putExtra(Intent.EXTRA_TEXT, plainText);
-                    getParentActivity().startActivity(Intent.createChooser(intent, "Share"));
-                } catch (Exception e) {
-                    FileLog.e(e);
-                }
-            });
+        if (options.getItemsCount() == 0) return;
+        if (cell != null) {
+            menuCell = cell;
+            cell.setDrawSelectionBackground(true);
         }
-        if (options.getItemsCount() == 0) {
-            return;
-        }
-        menuCell = cell;
-        cell.setDrawSelectionBackground(true);
         options.setOnDismiss(() -> {
             menuOptions = null;
             if (textSelectionHelper == null || !textSelectionHelper.isInSelectionMode()) {
@@ -730,44 +826,18 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         options.show();
     }
 
-    // Selects the whole text; the handles then narrow it down to a part.
-    private void selectText(ChatMessageCell cell) {
-        CharSequence text = shownText(cell);
-        if (textSelectionHelper == null || TextUtils.isEmpty(text) || cell.getMessageObject() == null || !cell.isAttachedToWindow()) {
-            return;
-        }
-        if (menuCell != cell) {
-            clearMenuCell();
-            menuCell = cell;
-        }
-        cell.setDrawSelectionBackground(true);
-        textSelectionHelper.select(cell, 0, text.length());
-    }
-
     private void saveMedia(MessageObject msg, File file) {
-        if (getParentActivity() == null) {
-            return;
-        }
+        if (getParentActivity() == null) return;
         if (Build.VERSION.SDK_INT >= 23 && (Build.VERSION.SDK_INT <= 28 || BuildVars.NO_SCOPED_STORAGE)
                 && getParentActivity().checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             getParentActivity().requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 4);
             return;
         }
-        int type;
-        BulletinFactory.FileType fileType;
-        if (msg.type == MessageObject.TYPE_PHOTO) {
-            type = 0;
-            fileType = BulletinFactory.FileType.PHOTO;
-        } else if (isVisualMedia(msg)) {
-            type = 1;
-            fileType = BulletinFactory.FileType.VIDEO;
-        } else if (msg.isMusic()) {
-            type = 3;
-            fileType = BulletinFactory.FileType.AUDIO;
-        } else {
-            type = 2;
-            fileType = BulletinFactory.FileType.UNKNOWN;
-        }
+        boolean visual = msg.type == MessageObject.TYPE_PHOTO || msg.isVideo() || msg.isGif() || msg.isRoundVideo();
+        int type = msg.type == MessageObject.TYPE_PHOTO ? 0 : (visual ? 1 : (msg.isMusic() ? 3 : 2));
+        BulletinFactory.FileType fileType = type == 0 ? BulletinFactory.FileType.PHOTO
+                : (type == 1 ? BulletinFactory.FileType.VIDEO
+                : (type == 3 ? BulletinFactory.FileType.AUDIO : BulletinFactory.FileType.UNKNOWN));
         String name = type >= 2 ? FileLoader.getDocumentFileName(msg.getDocument()) : null;
         String mime = type >= 2 && msg.getDocument() != null ? msg.getDocument().mime_type : null;
         MediaController.saveFile(file.getAbsolutePath(), getParentActivity(), type, name, mime, uri -> {
@@ -782,6 +852,7 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
     }
 
     private void shareFile(MessageObject msg, File file) {
+        if (getParentActivity() == null) return;
         try {
             Intent intent = new Intent(Intent.ACTION_SEND);
             String mime = msg.getDocument() != null && !TextUtils.isEmpty(msg.getDocument().mime_type) ? msg.getDocument().mime_type
@@ -795,15 +866,13 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
         }
     }
 
-    // Opens a version's media the way the chat does: photos and videos in the viewer, files in their app.
     private void openMedia(ChatMessageCell cell) {
-        MessageObject msg = cell.getMessageObject();
-        if (msg == null || getParentActivity() == null) {
-            return;
-        }
+        MessageObject msg = cell != null ? cell.getMessageObject() : null;
+        if (msg == null || getParentActivity() == null) return;
         if (msg.getInputStickerSet() != null) {
             showDialog(new StickersAlert(getParentActivity(), this, msg.getInputStickerSet(), null, null, false));
-        } else if (msg.type == MessageObject.TYPE_PHOTO || msg.isVideo() || msg.isGif() || msg.type == MessageObject.TYPE_TEXT && !msg.isWebpageDocument()) {
+        } else if (msg.type == MessageObject.TYPE_PHOTO || msg.isVideo() || msg.isGif()
+                || (msg.type == MessageObject.TYPE_TEXT && !msg.isWebpageDocument())) {
             PhotoViewer.getInstance().setParentActivity(this);
             PhotoViewer.getInstance().openPhoto(msg, null, 0, 0, 0, photoViewerProvider);
         } else {
@@ -818,147 +887,154 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
     private final PhotoViewer.PhotoViewerProvider photoViewerProvider = new PhotoViewer.EmptyPhotoViewerProvider() {
         @Override
         public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
-            if (messagesListView == null || messageObject == null) {
-                return null;
-            }
-            for (int a = 0; a < messagesListView.getChildCount(); a++) {
-                View view = messagesListView.getChildAt(a);
-                if (!(view instanceof ChatMessageCell)) {
-                    continue;
-                }
-                ChatMessageCell cell = (ChatMessageCell) view;
-                MessageObject message = cell.getMessageObject();
-                if (message == null || message.getId() != messageObject.getId()) {
-                    continue;
-                }
-                ImageReceiver imageReceiver = cell.getPhotoImage();
-                int[] coords = new int[2];
-                view.getLocationInWindow(coords);
-                PhotoViewer.PlaceProviderObject object = new PhotoViewer.PlaceProviderObject();
-                object.viewX = coords[0];
-                object.viewY = coords[1];
-                object.parentView = messagesListView;
-                object.imageReceiver = imageReceiver;
-                object.thumb = imageReceiver.getBitmapSafe();
-                object.radius = imageReceiver.getRoundRadius(true);
-                return object;
-            }
-            return null;
+            if (listView == null || messageObject == null) return null;
+            ChatMessageCell match = findBubbleCell(listView, messageObject.getId());
+            if (match == null) return null;
+            ImageReceiver imageReceiver = match.getPhotoImage();
+            int[] coords = new int[2];
+            match.getLocationInWindow(coords);
+            PhotoViewer.PlaceProviderObject object = new PhotoViewer.PlaceProviderObject();
+            object.viewX = coords[0];
+            object.viewY = coords[1];
+            object.parentView = listView;
+            object.imageReceiver = imageReceiver;
+            object.thumb = imageReceiver.getBitmapSafe();
+            object.radius = imageReceiver.getRoundRadius(true);
+            return object;
         }
     };
 
-    // --- Versions adapter: each version is a service date pill plus the message drawn by Telegram's own
-    // ChatMessageCell, so fonts, entities, emoji, media, buttons and bubbles look exactly as in the chat.
-    private static final int VIEW_TYPE_DATE = 0;
-    private static final int VIEW_TYPE_MESSAGE = 1;
+    private static ChatMessageCell findBubbleCell(ViewGroup root, int msgId) {
+        if (root == null) return null;
+        for (int i = 0; i < root.getChildCount(); i++) {
+            View child = root.getChildAt(i);
+            if (child instanceof ChatMessageCell) {
+                MessageObject m = ((ChatMessageCell) child).getMessageObject();
+                if (m != null && m.getId() == msgId) return (ChatMessageCell) child;
+            } else if (child instanceof ViewGroup) {
+                ChatMessageCell found = findBubbleCell((ViewGroup) child, msgId);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
 
-    private class VersionsAdapter extends RecyclerListView.SelectionAdapter {
+    private ChatMessageCell.ChatMessageCellDelegate createEmbeddedCellDelegate(VersionStep step) {
+        return new ChatMessageCell.ChatMessageCellDelegate() {
+            @Override
+            public boolean canPerformActions() {
+                return true;
+            }
+
+            @Override
+            public boolean canPerformReply() {
+                return false;
+            }
+
+            @Override
+            public TextSelectionHelper.ChatListTextSelectionHelper getTextSelectionHelper() {
+                return textSelectionHelper;
+            }
+
+            @Override
+            public void didLongPress(ChatMessageCell cell, float x, float y) {
+                showStepMenu(cell, step, cell);
+            }
+
+            @Override
+            public void didPressOther(ChatMessageCell cell, float otherX, float otherY) {
+                showStepMenu(cell, step, cell);
+            }
+
+            @Override
+            public void didPressSideButton(ChatMessageCell cell) {
+                showStepMenu(cell, step, cell);
+            }
+
+            @Override
+            public void didPressImage(ChatMessageCell cell, float x, float y, boolean fullPreview) {
+                openMedia(cell);
+            }
+
+            @Override
+            public boolean needPlayMessage(ChatMessageCell cell, MessageObject messageObject, boolean muted) {
+                if (messageObject.isVoice() || messageObject.isRoundVideo()) {
+                    boolean result = MediaController.getInstance().playMessage(messageObject, muted);
+                    MediaController.getInstance().setVoiceMessagesPlaylist(null, false);
+                    return result;
+                } else if (messageObject.isMusic()) {
+                    ArrayList<MessageObject> list = new ArrayList<>();
+                    list.add(messageObject);
+                    return MediaController.getInstance().setPlaylist(list, messageObject, 0);
+                }
+                return false;
+            }
+
+            @Override
+            public void didPressUrl(ChatMessageCell cell, CharacterStyle url, boolean longPress) {
+                if (!(url instanceof URLSpan) || getParentActivity() == null) return;
+                String link = ((URLSpan) url).getURL();
+                if (longPress) {
+                    AndroidUtilities.addToClipboard(link);
+                    BulletinFactory.of(VeyraMessageHistoryActivity.this).createCopyLinkBulletin().show();
+                } else {
+                    Browser.openUrl(getParentActivity(), link);
+                }
+            }
+
+            @Override
+            public void didPressBotButton(ChatMessageCell cell, TL_keyboard.KeyboardButtonProto button) {
+                if (button instanceof TL_keyboard.KeyboardInlineButton && getParentActivity() != null) {
+                    TL_keyboard.KeyboardInlineButton inline = (TL_keyboard.KeyboardInlineButton) button;
+                    if (inline.type instanceof TL_keyboard.TL_inlineButtonTypeUrl) {
+                        Browser.openUrl(getParentActivity(), ((TL_keyboard.TL_inlineButtonTypeUrl) inline.type).url);
+                    }
+                }
+            }
+        };
+    }
+
+    // ---- Adapter & Diff Timeline Views ----
+
+    private static final int VIEW_CURRENT = 0;
+    private static final int VIEW_SECTION = 1;
+    private static final int VIEW_TIMELINE = 2;
+    private static final int VIEW_REACTIONS = 3;
+
+    private final class HistoryAdapter extends RecyclerListView.SelectionAdapter {
 
         @Override
         public int getItemCount() {
-            return versionEntries.size() * 2 + (removedReactions.isEmpty() ? 0 : 1 + removedReactions.size());
+            return rows.size();
         }
 
         @Override
         public int getItemViewType(int position) {
-            if (position >= versionEntries.size() * 2) {
-                return VIEW_TYPE_DATE;
-            }
-            return position % 2 == 0 ? VIEW_TYPE_DATE : VIEW_TYPE_MESSAGE;
+            Object row = rows.get(position);
+            if (row instanceof VersionStep) return VIEW_CURRENT;
+            if (row instanceof SectionHeaderRow) return VIEW_SECTION;
+            if (row instanceof TimelineRow) return VIEW_TIMELINE;
+            return VIEW_REACTIONS;
         }
 
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
-            return holder.getItemViewType() == VIEW_TYPE_MESSAGE;
+            return false;
         }
 
         @NonNull
         @Override
         public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            Context context = parent.getContext();
+            Context ctx = parent.getContext();
             View view;
-            if (viewType == VIEW_TYPE_DATE) {
-                ChatActionCell actionCell = new ChatActionCell(context);
-                actionCell.setDelegate(new ChatActionCell.ChatActionCellDelegate() {});
-                view = actionCell;
+            if (viewType == VIEW_CURRENT) {
+                view = new CurrentVersionCard(ctx);
+            } else if (viewType == VIEW_SECTION) {
+                view = new SectionHeaderView(ctx);
+            } else if (viewType == VIEW_TIMELINE) {
+                view = new TimelineVersionCard(ctx);
             } else {
-                ChatMessageCell messageCell = new ChatMessageCell(context, currentAccount);
-                messageCell.setDelegate(new ChatMessageCell.ChatMessageCellDelegate() {
-                    // Without this the cell ignores every press: no download button, no opening media.
-                    @Override
-                    public boolean canPerformActions() {
-                        return true;
-                    }
-
-                    @Override
-                    public boolean canPerformReply() {
-                        return false;
-                    }
-
-                    @Override
-                    public TextSelectionHelper.ChatListTextSelectionHelper getTextSelectionHelper() {
-                        return textSelectionHelper;
-                    }
-
-                    @Override
-                    public void didLongPress(ChatMessageCell cell, float x, float y) {
-                        showMessageOptions(cell);
-                    }
-
-                    @Override
-                    public void didPressOther(ChatMessageCell cell, float otherX, float otherY) {
-                        showMessageOptions(cell);
-                    }
-
-                    @Override
-                    public void didPressSideButton(ChatMessageCell cell) {
-                        showMessageOptions(cell);
-                    }
-
-                    @Override
-                    public void didPressImage(ChatMessageCell cell, float x, float y, boolean fullPreview) {
-                        openMedia(cell);
-                    }
-
-                    @Override
-                    public boolean needPlayMessage(ChatMessageCell cell, MessageObject messageObject, boolean muted) {
-                        if (messageObject.isVoice() || messageObject.isRoundVideo()) {
-                            boolean result = MediaController.getInstance().playMessage(messageObject, muted);
-                            MediaController.getInstance().setVoiceMessagesPlaylist(null, false);
-                            return result;
-                        } else if (messageObject.isMusic()) {
-                            ArrayList<MessageObject> list = new ArrayList<>();
-                            list.add(messageObject);
-                            return MediaController.getInstance().setPlaylist(list, messageObject, 0);
-                        }
-                        return false;
-                    }
-
-                    @Override
-                    public void didPressUrl(ChatMessageCell cell, CharacterStyle url, boolean longPress) {
-                        if (!(url instanceof URLSpan) || getParentActivity() == null) {
-                            return;
-                        }
-                        String link = ((URLSpan) url).getURL();
-                        if (longPress) {
-                            AndroidUtilities.addToClipboard(link);
-                            BulletinFactory.of(VeyraMessageHistoryActivity.this).createCopyLinkBulletin().show();
-                        } else {
-                            Browser.openUrl(getParentActivity(), link);
-                        }
-                    }
-
-                    @Override
-                    public void didPressBotButton(ChatMessageCell cell, TL_keyboard.KeyboardButtonProto button) {
-                        if (button instanceof TL_keyboard.KeyboardInlineButton && getParentActivity() != null) {
-                            TL_keyboard.KeyboardInlineButton inline = (TL_keyboard.KeyboardInlineButton) button;
-                            if (inline.type instanceof TL_keyboard.TL_inlineButtonTypeUrl) {
-                                Browser.openUrl(getParentActivity(), ((TL_keyboard.TL_inlineButtonTypeUrl) inline.type).url);
-                            }
-                        }
-                    }
-                });
-                view = messageCell;
+                view = new ReactionsCardView(ctx);
             }
             view.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             return new RecyclerListView.Holder(view);
@@ -966,55 +1042,546 @@ public class VeyraMessageHistoryActivity extends BaseFragment {
 
         @Override
         public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
-            int reactionPos = position - versionEntries.size() * 2;
-            if (reactionPos >= 0) {
-                ChatActionCell actionCell = (ChatActionCell) holder.itemView;
-                if (reactionPos == 0) {
-                    actionCell.setCustomText("Reactions");
+            Object row = rows.get(position);
+            int type = holder.getItemViewType();
+            if (type == VIEW_CURRENT) {
+                ((CurrentVersionCard) holder.itemView).bind((VersionStep) row);
+            } else if (type == VIEW_SECTION) {
+                SectionHeaderRow sh = (SectionHeaderRow) row;
+                ((SectionHeaderView) holder.itemView).bind(sh.title, sh.trailing);
+            } else if (type == VIEW_TIMELINE) {
+                TimelineRow tr = (TimelineRow) row;
+                ((TimelineVersionCard) holder.itemView).bind(tr.step, tr.isFirst, tr.isLast);
+            } else {
+                ((ReactionsCardView) holder.itemView).bind(((ReactionsCardRow) row).items);
+            }
+        }
+    }
+
+    private static TextView createStatPill(Context ctx, String text, int fg, int bg) {
+        TextView tv = new TextView(ctx);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
+        tv.setTypeface(AndroidUtilities.bold());
+        tv.setSingleLine(true);
+        tv.setTextColor(fg);
+        tv.setText(text);
+        tv.setPadding(AndroidUtilities.dp(6), AndroidUtilities.dp(2), AndroidUtilities.dp(6), AndroidUtilities.dp(2));
+        GradientDrawable d = new GradientDrawable();
+        d.setCornerRadius(AndroidUtilities.dp(8));
+        d.setColor(bg);
+        tv.setBackground(d);
+        return tv;
+    }
+
+    private static void populateDiffBadges(LinearLayout container, VeyraChatHistoryHelper.DiffResult diff) {
+        container.removeAllViews();
+        if (diff == null || !diff.hasChanges()) {
+            container.setVisibility(View.GONE);
+            return;
+        }
+        boolean dark = Theme.isCurrentThemeDark();
+        Context ctx = container.getContext();
+        if (diff.addedWords > 0) {
+            TextView add = createStatPill(ctx, "+" + diff.addedWords,
+                    dark ? 0xFF81C784 : 0xFF1B5E20,
+                    dark ? 0x334CAF50 : 0x222E7D32);
+            container.addView(add, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        }
+        if (diff.removedWords > 0) {
+            TextView rem = createStatPill(ctx, "-" + diff.removedWords,
+                    dark ? 0xFFFF8A80 : 0xFFC62828,
+                    dark ? 0x33FF5252 : 0x22E53935);
+            container.addView(rem, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
+                    diff.addedWords > 0 ? 5 : 0, 0, 0, 0));
+        }
+        container.setVisibility(container.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private static void configureReadableTextView(TextView tv) {
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
+        tv.setLineSpacing(AndroidUtilities.dp(3), 1f);
+        tv.setTextDirection(View.TEXT_DIRECTION_ANY_RTL);
+        tv.setTextIsSelectable(true);
+        tv.setLinksClickable(true);
+    }
+
+    /** Top highlighted card showing the authoritative Current Version and its marked changes vs the previous edit. */
+    private final class CurrentVersionCard extends FrameLayout {
+        private final LinearLayout card;
+        private final LinearLayout badgePill;
+        private final View badgeDot;
+        private final TextView badgeLabel;
+        private final TextView timeView;
+        private final LinearLayout statsRow;
+        private final ImageView copyBtn;
+        private final FrameLayout bubbleHost;
+        private final TextView bodyText;
+        private final TextView mediaChangeBadge;
+        private final View diffDivider;
+        private final LinearLayout diffSection;
+        private final TextView diffTitle;
+        private final TextView diffBody;
+
+        CurrentVersionCard(Context context) {
+            super(context);
+            card = new LinearLayout(context);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(12), AndroidUtilities.dp(14), AndroidUtilities.dp(14));
+
+            LinearLayout header = new LinearLayout(context);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+
+            badgePill = new LinearLayout(context);
+            badgePill.setOrientation(LinearLayout.HORIZONTAL);
+            badgePill.setGravity(Gravity.CENTER_VERTICAL);
+            badgePill.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3.5f), AndroidUtilities.dp(9), AndroidUtilities.dp(3.5f));
+
+            badgeDot = new View(context);
+            badgePill.addView(badgeDot, LayoutHelper.createLinear(6, 6, Gravity.CENTER_VERTICAL, 0, 0, 5, 0));
+
+            badgeLabel = new TextView(context);
+            badgeLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            badgeLabel.setTypeface(AndroidUtilities.bold());
+            badgeLabel.setSingleLine(true);
+            badgePill.addView(badgeLabel, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            header.addView(badgePill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+            timeView = new TextView(context);
+            timeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            timeView.setSingleLine(true);
+            timeView.setEllipsize(TextUtils.TruncateAt.END);
+            header.addView(timeView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 8, 0, 6, 0));
+
+            statsRow = new LinearLayout(context);
+            statsRow.setOrientation(LinearLayout.HORIZONTAL);
+            statsRow.setGravity(Gravity.CENTER_VERTICAL);
+            header.addView(statsRow, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+
+            copyBtn = new ImageView(context);
+            copyBtn.setScaleType(ImageView.ScaleType.CENTER);
+            copyBtn.setImageResource(R.drawable.msg_copy);
+            copyBtn.setContentDescription("Copy");
+            header.addView(copyBtn, LayoutHelper.createLinear(28, 28));
+
+            card.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            bubbleHost = new FrameLayout(context);
+            bubbleHost.setVisibility(GONE);
+            card.addView(bubbleHost, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 0));
+
+            bodyText = new TextView(context);
+            configureReadableTextView(bodyText);
+            card.addView(bodyText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 0));
+
+            mediaChangeBadge = new TextView(context);
+            mediaChangeBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            mediaChangeBadge.setTypeface(AndroidUtilities.bold());
+            mediaChangeBadge.setPadding(AndroidUtilities.dp(9), AndroidUtilities.dp(4), AndroidUtilities.dp(9), AndroidUtilities.dp(4));
+            mediaChangeBadge.setVisibility(GONE);
+            card.addView(mediaChangeBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+
+            diffDivider = new View(context);
+            diffDivider.setVisibility(GONE);
+            card.addView(diffDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 12, 0, 10));
+
+            diffSection = new LinearLayout(context);
+            diffSection.setOrientation(LinearLayout.VERTICAL);
+            diffSection.setVisibility(GONE);
+
+            diffTitle = new TextView(context);
+            diffTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            diffTitle.setTypeface(AndroidUtilities.bold());
+            diffSection.addView(diffTitle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
+            diffBody = new TextView(context);
+            configureReadableTextView(diffBody);
+            diffBody.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+            diffSection.addView(diffBody, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            card.addView(diffSection, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            addView(card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                    Gravity.TOP, 12, 4, 12, 6));
+        }
+
+        void bind(VersionStep step) {
+            boolean dark = Theme.isCurrentThemeDark();
+            int surface = Theme.getColor(Theme.key_windowBackgroundWhite);
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+            int accent = VeyraChatHistoryHelper.COLOR_AFTER;
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(AndroidUtilities.dp(14));
+            bg.setColor(surface);
+            bg.setStroke(AndroidUtilities.dp(1.25f), Theme.multAlpha(accent, dark ? 0.55f : 0.40f));
+            card.setBackground(bg);
+
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(accent);
+            badgeDot.setBackground(dotBg);
+
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setCornerRadius(AndroidUtilities.dp(10));
+            pillBg.setColor(Theme.multAlpha(accent, dark ? 0.24f : 0.14f));
+            badgePill.setBackground(pillBg);
+
+            badgeLabel.setTextColor(dark ? 0xFF81C784 : 0xFF2E7D32);
+            badgeLabel.setText(step.totalVersions > 1 ? "Current Version" : "Message");
+
+            timeView.setTextColor(gray);
+            String dateStr = step.date > 0 ? LocaleController.formatDateTime(step.date, false) : "";
+            String delta = step.totalVersions > 1 ? formatTimeDelta(step.prevDate, step.date) : "";
+            timeView.setText(!TextUtils.isEmpty(delta) ? (dateStr + " (" + delta + ")") : dateStr);
+
+            populateDiffBadges(statsRow, step.diffFromPrev);
+
+            copyBtn.setColorFilter(new PorterDuffColorFilter(gray, PorterDuff.Mode.SRC_IN));
+            copyBtn.setBackground(Theme.createSelectorDrawable(Theme.multAlpha(gray, 0.16f), Theme.RIPPLE_MASK_CIRCLE_20DP));
+            copyBtn.setVisibility(TextUtils.isEmpty(step.rawText) ? GONE : VISIBLE);
+            copyBtn.setOnClickListener(v -> copyVersionText(step.rawText));
+
+            boolean rich = hasRichBubbleContent(step.messageObject);
+            bubbleHost.removeAllViews();
+            if (rich && step.messageObject != null) {
+                ChatMessageCell cell = new ChatMessageCell(getContext(), currentAccount);
+                cell.setDelegate(createEmbeddedCellDelegate(step));
+                cell.isChat = false;
+                cell.isMegagroup = false;
+                cell.isForum = false;
+                cell.setMessageObject(step.messageObject, null, false, false, false);
+                bubbleHost.addView(cell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                bubbleHost.setVisibility(VISIBLE);
+                bodyText.setVisibility(GONE);
+            } else {
+                bubbleHost.setVisibility(GONE);
+                bodyText.setVisibility(VISIBLE);
+                bodyText.setTextColor(black);
+                if (!TextUtils.isEmpty(step.rawText)) {
+                    bodyText.setText(Emoji.replaceEmoji(step.rawText, bodyText.getPaint().getFontMetricsInt(), false));
                 } else {
-                    actionCell.setCustomText(reactionText(removedReactions.get(reactionPos - 1)));
+                    bodyText.setTextColor(gray);
+                    bodyText.setText("(empty message)");
                 }
-                return;
+                bodyText.setOnLongClickListener(v -> {
+                    showStepMenu(v, step, null);
+                    return true;
+                });
             }
-            VersionEntry entry = versionEntries.get(position / 2);
-            if (holder.getItemViewType() == VIEW_TYPE_DATE) {
-                ((ChatActionCell) holder.itemView).setCustomText(getVersionTitle(entry));
-                return;
+
+            if (step.mediaChanged) {
+                String fromM = !TextUtils.isEmpty(step.prevMediaLabel) ? step.prevMediaLabel : "Text only";
+                String toM = !TextUtils.isEmpty(step.mediaLabel) ? step.mediaLabel : "Text only";
+                mediaChangeBadge.setText("Media changed: " + fromM + " \u2192 " + toM);
+                mediaChangeBadge.setTextColor(dark ? 0xFFFFB74D : 0xFFE65100);
+                GradientDrawable mb = new GradientDrawable();
+                mb.setCornerRadius(AndroidUtilities.dp(8));
+                mb.setColor(Theme.multAlpha(VeyraChatHistoryHelper.COLOR_EDITED, dark ? 0.22f : 0.14f));
+                mediaChangeBadge.setBackground(mb);
+                mediaChangeBadge.setVisibility(VISIBLE);
+            } else {
+                mediaChangeBadge.setVisibility(GONE);
             }
-            ChatMessageCell cell = (ChatMessageCell) holder.itemView;
-            // Every version comes from the same sender, so groups use the private-chat layout: no avatar
-            // and no name on each bubble. The sender is shown once in the action bar instead.
-            cell.isChat = false;
-            cell.isMegagroup = false;
-            cell.isForum = false;
-            if (entry.messageObject != null) {
-                cell.setMessageObject(entry.messageObject, null, false, false, false);
+
+            if (step.diffFromPrev != null && step.diffFromPrev.hasChanges()) {
+                diffDivider.setBackgroundColor(Theme.multAlpha(gray, 0.18f));
+                diffDivider.setVisibility(VISIBLE);
+                diffSection.setVisibility(VISIBLE);
+                diffTitle.setTextColor(gray);
+                diffTitle.setText("Changes in this edit");
+                diffBody.setTextColor(black);
+                diffBody.setText(VeyraChatHistoryHelper.buildMarkedDiffSpan(
+                        step.diffFromPrev, dark, diffBody.getPaint().getFontMetricsInt()));
+                diffBody.setOnLongClickListener(v -> {
+                    showStepMenu(v, step, null);
+                    return true;
+                });
+            } else {
+                diffDivider.setVisibility(GONE);
+                diffSection.setVisibility(GONE);
             }
         }
     }
 
-    private VersionEntry findEntry(MessageObject messageObject) {
-        for (int i = 0; i < versionEntries.size(); i++) {
-            if (versionEntries.get(i).messageObject == messageObject) {
-                return versionEntries.get(i);
+    /** Section divider title ("Previous Edits (3)" / "Reaction History"). */
+    private static final class SectionHeaderView extends LinearLayout {
+        private final TextView titleView;
+        private final TextView trailingView;
+
+        SectionHeaderView(Context context) {
+            super(context);
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(AndroidUtilities.dp(18), AndroidUtilities.dp(12), AndroidUtilities.dp(18), AndroidUtilities.dp(6));
+
+            titleView = new TextView(context);
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            titleView.setTypeface(AndroidUtilities.bold());
+            addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+            trailingView = new TextView(context);
+            trailingView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            addView(trailingView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        }
+
+        void bind(String title, String trailing) {
+            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader));
+            titleView.setText(title);
+            if (!TextUtils.isEmpty(trailing)) {
+                trailingView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+                trailingView.setText(trailing);
+                trailingView.setVisibility(VISIBLE);
+            } else {
+                trailingView.setVisibility(GONE);
             }
         }
-        return null;
     }
 
-    private static String getVersionTitle(VersionEntry entry) {
-        String time = entry.date > 0 ? LocaleController.formatDateTime(entry.date, false) : "";
-        String label;
-        if (entry.totalVersions == 1) {
-            label = "Message";
-        } else if (entry.versionIndex == 0) {
-            label = LocaleController.getString(R.string.OriginalMessage);
-        } else if (entry.versionIndex == entry.totalVersions - 1) {
-            label = "Current Version";
-        } else {
-            String delta = formatTimeDelta(entry.prevDate, entry.date);
-            label = "Edit #" + entry.versionIndex + (!TextUtils.isEmpty(delta) ? " (" + delta + ")" : "");
+    /** Previous version timeline card with vertical rail, colored step dot, and marked inline diff. */
+    private final class TimelineVersionCard extends FrameLayout {
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean drawTopLine;
+        private boolean drawBottomLine;
+        private int dotColor;
+
+        private final LinearLayout card;
+        private final TextView versionBadge;
+        private final TextView timeView;
+        private final LinearLayout statsRow;
+        private final ImageView copyBtn;
+        private final FrameLayout bubbleHost;
+        private final TextView bodyText;
+        private final TextView mediaChangeBadge;
+
+        TimelineVersionCard(Context context) {
+            super(context);
+            setWillNotDraw(false);
+            linePaint.setStrokeWidth(AndroidUtilities.dp(2));
+
+            card = new LinearLayout(context);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(AndroidUtilities.dp(13), AndroidUtilities.dp(11), AndroidUtilities.dp(13), AndroidUtilities.dp(12));
+
+            LinearLayout header = new LinearLayout(context);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+
+            versionBadge = new TextView(context);
+            versionBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            versionBadge.setTypeface(AndroidUtilities.bold());
+            versionBadge.setSingleLine(true);
+            versionBadge.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3), AndroidUtilities.dp(8), AndroidUtilities.dp(3));
+            header.addView(versionBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+            timeView = new TextView(context);
+            timeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            timeView.setSingleLine(true);
+            timeView.setEllipsize(TextUtils.TruncateAt.END);
+            header.addView(timeView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 8, 0, 6, 0));
+
+            statsRow = new LinearLayout(context);
+            statsRow.setOrientation(LinearLayout.HORIZONTAL);
+            statsRow.setGravity(Gravity.CENTER_VERTICAL);
+            header.addView(statsRow, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 4, 0));
+
+            copyBtn = new ImageView(context);
+            copyBtn.setScaleType(ImageView.ScaleType.CENTER);
+            copyBtn.setImageResource(R.drawable.msg_copy);
+            copyBtn.setContentDescription("Copy");
+            header.addView(copyBtn, LayoutHelper.createLinear(26, 26));
+
+            card.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            bubbleHost = new FrameLayout(context);
+            bubbleHost.setVisibility(GONE);
+            card.addView(bubbleHost, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+
+            bodyText = new TextView(context);
+            configureReadableTextView(bodyText);
+            bodyText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+            card.addView(bodyText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+
+            mediaChangeBadge = new TextView(context);
+            mediaChangeBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            mediaChangeBadge.setTypeface(AndroidUtilities.bold());
+            mediaChangeBadge.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(3), AndroidUtilities.dp(8), AndroidUtilities.dp(3));
+            mediaChangeBadge.setVisibility(GONE);
+            card.addView(mediaChangeBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+
+            // Leave a clean 30dp left timeline rail for the connecting line and milestone dot.
+            addView(card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                    Gravity.TOP, 34, 4, 12, 6));
         }
-        return TextUtils.isEmpty(time) ? label : label + " • " + time;
+
+        void bind(VersionStep step, boolean isFirst, boolean isLast) {
+            boolean dark = Theme.isCurrentThemeDark();
+            int surface = Theme.getColor(Theme.key_windowBackgroundWhite);
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+
+            boolean isOriginal = step.versionIndex == 0;
+            dotColor = isOriginal ? VeyraChatHistoryHelper.COLOR_INFO : VeyraChatHistoryHelper.COLOR_EDITED;
+            drawTopLine = !isFirst;
+            drawBottomLine = !isLast;
+            linePaint.setColor(Theme.multAlpha(gray, 0.28f));
+            dotPaint.setColor(dotColor);
+
+            GradientDrawable cardBg = new GradientDrawable();
+            cardBg.setCornerRadius(AndroidUtilities.dp(13));
+            cardBg.setColor(surface);
+            cardBg.setStroke(AndroidUtilities.dp(0.75f), Theme.multAlpha(gray, 0.16f));
+            card.setBackground(cardBg);
+
+            GradientDrawable badgeBg = new GradientDrawable();
+            badgeBg.setCornerRadius(AndroidUtilities.dp(9));
+            badgeBg.setColor(Theme.multAlpha(dotColor, dark ? 0.24f : 0.13f));
+            versionBadge.setBackground(badgeBg);
+            versionBadge.setTextColor(isOriginal
+                    ? (dark ? 0xFF64B5F6 : 0xFF1565C0)
+                    : (dark ? 0xFFFFB74D : 0xFFE65100));
+            versionBadge.setText(isOriginal
+                    ? LocaleController.getString(R.string.OriginalMessage)
+                    : ("Edit #" + step.versionIndex));
+
+            timeView.setTextColor(gray);
+            String dateStr = step.date > 0 ? LocaleController.formatDateTime(step.date, false) : "";
+            String delta = !isOriginal ? formatTimeDelta(step.prevDate, step.date) : "";
+            timeView.setText(!TextUtils.isEmpty(delta) ? (dateStr + " (" + delta + ")") : dateStr);
+
+            populateDiffBadges(statsRow, step.diffFromPrev);
+
+            copyBtn.setColorFilter(new PorterDuffColorFilter(gray, PorterDuff.Mode.SRC_IN));
+            copyBtn.setBackground(Theme.createSelectorDrawable(Theme.multAlpha(gray, 0.16f), Theme.RIPPLE_MASK_CIRCLE_20DP));
+            copyBtn.setVisibility(TextUtils.isEmpty(step.rawText) ? GONE : VISIBLE);
+            copyBtn.setOnClickListener(v -> copyVersionText(step.rawText));
+
+            boolean rich = hasRichBubbleContent(step.messageObject);
+            bubbleHost.removeAllViews();
+            if (rich && step.messageObject != null) {
+                ChatMessageCell cell = new ChatMessageCell(getContext(), currentAccount);
+                cell.setDelegate(createEmbeddedCellDelegate(step));
+                cell.isChat = false;
+                cell.isMegagroup = false;
+                cell.isForum = false;
+                cell.setMessageObject(step.messageObject, null, false, false, false);
+                bubbleHost.addView(cell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                bubbleHost.setVisibility(VISIBLE);
+            } else {
+                bubbleHost.setVisibility(GONE);
+            }
+
+            // Show marked word-level diff on intermediate edits; show clean verbatim text on Original.
+            if (!isOriginal && step.diffFromPrev != null && step.diffFromPrev.hasChanges()) {
+                bodyText.setVisibility(VISIBLE);
+                bodyText.setTextColor(black);
+                bodyText.setText(VeyraChatHistoryHelper.buildMarkedDiffSpan(
+                        step.diffFromPrev, dark, bodyText.getPaint().getFontMetricsInt()));
+            } else if (!rich) {
+                bodyText.setVisibility(VISIBLE);
+                bodyText.setTextColor(black);
+                if (!TextUtils.isEmpty(step.rawText)) {
+                    bodyText.setText(Emoji.replaceEmoji(step.rawText, bodyText.getPaint().getFontMetricsInt(), false));
+                } else {
+                    bodyText.setTextColor(gray);
+                    bodyText.setText("(empty message)");
+                }
+            } else {
+                bodyText.setVisibility(GONE);
+            }
+            bodyText.setOnLongClickListener(v -> {
+                showStepMenu(v, step, null);
+                return true;
+            });
+
+            if (step.mediaChanged) {
+                String fromM = !TextUtils.isEmpty(step.prevMediaLabel) ? step.prevMediaLabel : "Text only";
+                String toM = !TextUtils.isEmpty(step.mediaLabel) ? step.mediaLabel : "Text only";
+                mediaChangeBadge.setText("Media: " + fromM + " \u2192 " + toM);
+                mediaChangeBadge.setTextColor(dark ? 0xFFFFB74D : 0xFFE65100);
+                GradientDrawable mb = new GradientDrawable();
+                mb.setCornerRadius(AndroidUtilities.dp(8));
+                mb.setColor(Theme.multAlpha(VeyraChatHistoryHelper.COLOR_EDITED, dark ? 0.22f : 0.14f));
+                mediaChangeBadge.setBackground(mb);
+                mediaChangeBadge.setVisibility(VISIBLE);
+            } else {
+                mediaChangeBadge.setVisibility(GONE);
+            }
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float railX = AndroidUtilities.dp(19);
+            float dotY = AndroidUtilities.dp(24);
+            float dotR = AndroidUtilities.dpf2(4.5f);
+            float gap = AndroidUtilities.dp(4);
+            if (drawTopLine) {
+                canvas.drawLine(railX, 0, railX, dotY - dotR - gap, linePaint);
+            }
+            if (drawBottomLine) {
+                canvas.drawLine(railX, dotY + dotR + gap, railX, getHeight(), linePaint);
+            }
+            canvas.drawCircle(railX, dotY, dotR, dotPaint);
+        }
+    }
+
+    /** Rounded card rendering reaction add/remove history cleanly below edits. */
+    private static final class ReactionsCardView extends FrameLayout {
+        private final LinearLayout list;
+
+        ReactionsCardView(Context context) {
+            super(context);
+            list = new LinearLayout(context);
+            list.setOrientation(LinearLayout.VERTICAL);
+            list.setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(10), AndroidUtilities.dp(14), AndroidUtilities.dp(10));
+            addView(list, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                    Gravity.TOP, 12, 2, 12, 8));
+        }
+
+        void bind(ArrayList<ReactionItem> items) {
+            int surface = Theme.getColor(Theme.key_windowBackgroundWhite);
+            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(AndroidUtilities.dp(14));
+            bg.setColor(surface);
+            bg.setStroke(AndroidUtilities.dp(0.75f), Theme.multAlpha(gray, 0.16f));
+            list.setBackground(bg);
+
+            list.removeAllViews();
+            Context ctx = getContext();
+            for (int i = 0; i < items.size(); i++) {
+                ReactionItem r = items.get(i);
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, AndroidUtilities.dp(6), 0, AndroidUtilities.dp(6));
+
+                View dot = new View(ctx);
+                GradientDrawable dotBg = new GradientDrawable();
+                dotBg.setShape(GradientDrawable.OVAL);
+                dotBg.setColor(r.added ? VeyraChatHistoryHelper.COLOR_AFTER : VeyraChatHistoryHelper.COLOR_DELETED);
+                dot.setBackground(dotBg);
+                row.addView(dot, LayoutHelper.createLinear(7, 7, Gravity.CENTER_VERTICAL, 0, 0, 10, 0));
+
+                TextView tv = new TextView(ctx);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+                tv.setTextColor(black);
+                tv.setText(formatReactionLine(r, tv.getPaint().getFontMetricsInt()));
+                row.addView(tv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+                list.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                if (i + 1 < items.size()) {
+                    View div = new View(ctx);
+                    div.setBackgroundColor(Theme.multAlpha(gray, 0.14f));
+                    list.addView(div, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 17, 0, 0, 0));
+                }
+            }
+        }
     }
 }

@@ -18140,6 +18140,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 final long editDialogId = message.dialog_id;
                 final int editMessageId = message.id;
                 final String editNewText = message.message;
+                final TLRPC.Message editNewMessage = message; // Veyra: preserve post-edit snapshot for Edit History
                 final boolean editIsOutgoing = message.out;
                 final TLGen_MessageReactions editReactions = message.reactions; // Veyra
                 final boolean editHidden = message.edit_hide; // Veyra
@@ -18158,7 +18159,8 @@ public class MessagesController extends BaseController implements NotificationCe
                                 editMessageId,
                                 oldMessage.edit_date > 0 ? oldMessage.edit_date : oldMessage.date,
                                 oldMessage.message,
-                                oldMessage
+                                oldMessage,
+                                editNewMessage
                         );
                         org.veyra.client.VeyraActionLog.onMessageEdited(currentAccount, editDialogId, editMessageId, oldMessage.message, editNewText); // Veyra: Action Log
                         org.veyra.client.VeyraGroupLog.onMessageEdited(currentAccount, editDialogId, oldMessage, editNewText); // Veyra: Group Action Log
